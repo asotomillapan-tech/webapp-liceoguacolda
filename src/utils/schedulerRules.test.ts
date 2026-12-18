@@ -5,7 +5,9 @@ import {
   areBlocksConsecutiveOnDay,
   autoGenerateSchedule,
   blockHasCustomDaySchedule,
+  calculateTeacherHoursBreakdown,
   deleteCourseFromSchoolData,
+  formatHoursDecimalEs,
   getBlockScheduleForDay,
   getCourseCoverageStats,
   getCurrentTimeInsertionIndex,
@@ -13,6 +15,8 @@ import {
   getDefaultRoomForSubject,
   getSortedBlocksForDay,
   getSubjectWorkshopSpecialty,
+  getTeacherAssignedPedagogicalHours,
+  getTeacherHoursBreakdown,
   isAfternoonBlock,
   parseTimeToMinutes,
   shiftTimeString,
@@ -907,4 +911,106 @@ test("validateAssignment enforces GASTRONOMIA_WORKSHOP_SAME_DAY, WORKSHOP_CLASH,
   assert.equal(normPractical.consecutiveHours, true);
   assert.equal(normPractical.preferAfternoon, true);
 });
+
+test("calculateTeacherHoursBreakdown splits 65% pedagogical / 35% non-teaching with selectable rounding priority", () => {
+  // Exact user example: 10 chronological hours -> 6,5 / 3,5
+  const tenPed = calculateTeacherHoursBreakdown(10, "pedagogical");
+  assert.equal(tenPed.rawPedagogicalHours, 6.5);
+  assert.equal(tenPed.rawNonTeachingHours, 3.5);
+  assert.equal(tenPed.pedagogicalHours, 7);
+  assert.equal(tenPed.nonTeachingHours, 3);
+  assert.equal(formatHoursDecimalEs(tenPed.rawPedagogicalHours), "6,5");
+  assert.equal(formatHoursDecimalEs(tenPed.rawNonTeachingHours), "3,5");
+
+  const tenNon = calculateTeacherHoursBreakdown(10, "non_teaching");
+  assert.equal(tenNon.pedagogicalHours, 6);
+  assert.equal(tenNon.nonTeachingHours, 4);
+
+  // Exact multiples of 20 (no decimal drift)
+  for (const exact of [20, 40]) {
+    const a = calculateTeacherHoursBreakdown(exact, "pedagogical");
+    const b = calculateTeacherHoursBreakdown(exact, "non_teaching");
+    assert.equal(a.pedagogicalHours, (exact * 65) / 100);
+    assert.equal(a.nonTeachingHours, (exact * 35) / 100);
+    assert.equal(b.pedagogicalHours, a.pedagogicalHours);
+    assert.equal(b.nonTeachingHours, a.nonTeachingHours);
+  }
+
+  // Standard 44h contract (28,6 / 15,4)
+  const fullPed = calculateTeacherHoursBreakdown(44, "pedagogical");
+  assert.equal(fullPed.pedagogicalHours, 29);
+  assert.equal(fullPed.nonTeachingHours, 15);
+  const fullNon = calculateTeacherHoursBreakdown(44, "non_teaching");
+  assert.equal(fullNon.pedagogicalHours, 28);
+  assert.equal(fullNon.nonTeachingHours, 16);
+
+  // Invariant: pedagogical + nonTeaching ALWAYS equals chronologicalHours across 1..60
+  for (let h = 1; h <= 60; h++) {
+    const p = calculateTeacherHoursBreakdown(h, "pedagogical");
+    const n = calculateTeacherHoursBreakdown(h, "non_teaching");
+    assert.equal(p.pedagogicalHours + p.nonTeachingHours, h);
+    assert.equal(n.pedagogicalHours + n.nonTeachingHours, h);
+    assert.ok(p.pedagogicalHours >= n.pedagogicalHours);
+    assert.ok(n.nonTeachingHours >= p.nonTeachingHours);
+  }
+});
+
+test("validateFullSchedule enforces 65% pedagogical hour capacity according to rounding priority and storage preserves settings", () => {
+  const data = createInitialGuacoldaData();
+  // Set t-rel-2 to 10 chronological hours and assign 7 pedagogical hours (3x2h + 1x1h = 7h)
+  const testEntries = [
+    { id: "c1", courseId: "4A", day: "lunes" as const, blockId: "b1", subjectId: "sub-rel", teacherId: "t-rel-2" },
+    { id: "c2", courseId: "4B", day: "martes" as const, blockId: "b1", subjectId: "sub-rel", teacherId: "t-rel-2" },
+    { id: "c3", courseId: "4C", day: "miercoles" as const, blockId: "b1", subjectId: "sub-rel", teacherId: "t-rel-2" },
+    { id: "c4", courseId: "4D", day: "jueves" as const, blockId: "b4", subjectId: "sub-rel", teacherId: "t-rel-2" },
+  ];
+  assert.equal(
+    getTeacherAssignedPedagogicalHours(testEntries, data.blocks, "t-rel-2"),
+    7
+  );
+
+  const dataPrioritizePed = {
+    ...data,
+    entries: testEntries,
+    teachers: data.teachers.map((t) =>
+      t.id === "t-rel-2"
+        ? { ...t, chronologicalHours: 10, hoursRoundingPriority: "pedagogical" as const }
+        : t
+    ),
+  };
+  assert.equal(
+    validateFullSchedule(dataPrioritizePed).some(
+      (v) => v.code === "TEACHER_OVER_CAPACITY" && v.teacherId === "t-rel-2"
+    ),
+    false,
+    "7 pedagogical hours should fit within 10 chronological hours when prioritizing pedagogical rounding (7 ped / 3 non-teaching)"
+  );
+
+  const dataPrioritizeNon = {
+    ...data,
+    entries: testEntries,
+    teachers: data.teachers.map((t) =>
+      t.id === "t-rel-2"
+        ? { ...t, chronologicalHours: 10, hoursRoundingPriority: "non_teaching" as const }
+        : t
+    ),
+  };
+  assert.equal(
+    validateFullSchedule(dataPrioritizeNon).some(
+      (v) => v.code === "TEACHER_OVER_CAPACITY" && v.teacherId === "t-rel-2"
+    ),
+    true,
+    "7 pedagogical hours should exceed 10 chronological hours when prioritizing non-teaching rounding (6 ped / 4 non-teaching)"
+  );
+
+  // Storage preserves chronologicalHours & hoursRoundingPriority
+  const normalized = normalizeSchoolData(dataPrioritizeNon);
+  assert.ok(normalized);
+  const normTeacher = normalized.teachers.find((t) => t.id === "t-rel-2")!;
+  assert.equal(normTeacher.chronologicalHours, 10);
+  assert.equal(normTeacher.hoursRoundingPriority, "non_teaching");
+  assert.equal(getTeacherHoursBreakdown(normTeacher).pedagogicalHours, 6);
+  assert.equal(getTeacherHoursBreakdown(normTeacher).nonTeachingHours, 4);
+});
+
 

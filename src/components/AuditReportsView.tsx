@@ -29,6 +29,8 @@ import {
   getCourseCoverageStats,
   getHomeroomTeacherForCourse,
   getTeacherAssignedBlocks,
+  getTeacherAssignedPedagogicalHours,
+  getTeacherHoursBreakdown,
   validateFullSchedule,
 } from "../utils/schedulerRules";
 import {
@@ -213,15 +215,25 @@ export function AuditReportsView({
       };
     });
 
-    const teacherLoads = data.teachers.map((t) => ({
-      docente: t.name,
-      rol: t.role === "diferencial" ? "Educación Diferencial" : "Asignatura",
-      asignados: getTeacherAssignedBlocks(data.entries, t.id).length,
-      maximo: t.maxWeeklyBlocks,
-      dias_disponibles: DAYS_OF_WEEK.filter(
-        (d) => (t.availability[d.id]?.length ?? 0) > 0
-      ).length,
-    }));
+    const teacherLoads = data.teachers.map((t) => {
+      const breakdown = getTeacherHoursBreakdown(t);
+      const assignedHours = getTeacherAssignedPedagogicalHours(
+        data.entries,
+        data.blocks,
+        t.id
+      );
+      return {
+        docente: t.name,
+        rol: t.role === "diferencial" ? "Educación Diferencial" : "Asignatura",
+        horas_pedagogicas_asignadas: assignedHours,
+        horas_pedagogicas_max: breakdown.pedagogicalHours,
+        horas_no_lectivas: breakdown.nonTeachingHours,
+        horas_cronologicas: breakdown.chronologicalHours,
+        dias_disponibles: DAYS_OF_WEEK.filter(
+          (d) => (t.availability[d.id]?.length ?? 0) > 0
+        ).length,
+      };
+    });
 
     return {
       conflictos_normativos_activos: hardErrors.map((e) => e.message),
@@ -274,6 +286,10 @@ export function AuditReportsView({
       const assigned = teacher
         ? getTeacherAssignedBlocks(data.entries, teacher.id).length
         : 0;
+      const assignedHours = teacher
+        ? getTeacherAssignedPedagogicalHours(data.entries, data.blocks, teacher.id)
+        : 0;
+      const breakdown = teacher ? getTeacherHoursBreakdown(teacher) : null;
 
       const response = await fetch("/api/decisions/evaluate-request", {
         method: "POST",
@@ -286,7 +302,10 @@ export function AuditReportsView({
             es_profesor_jefe: Boolean(teacher?.homeroomCourseId),
             jefatura: teacher?.homeroomCourseId ?? null,
             bloques_asignados: assigned,
-            max_bloques: teacher?.maxWeeklyBlocks ?? 16,
+            horas_pedagogicas_asignadas: assignedHours,
+            horas_pedagogicas_max: breakdown?.pedagogicalHours ?? 29,
+            horas_no_lectivas: breakdown?.nonTeachingHours ?? 15,
+            horas_cronologicas: breakdown?.chronologicalHours ?? 44,
           },
         }),
       });
@@ -526,10 +545,12 @@ export function AuditReportsView({
               </p>
             ) : (
               filteredTeachers.map((teacher) => {
-                const assigned = getTeacherAssignedBlocks(
+                const assignedHours = getTeacherAssignedPedagogicalHours(
                   data.entries,
+                  data.blocks,
                   teacher.id
                 );
+                const breakdown = getTeacherHoursBreakdown(teacher);
                 const homeroom = teacher.homeroomCourseId
                   ? data.courses.find((c) => c.id === teacher.homeroomCourseId)
                   : undefined;
@@ -544,7 +565,8 @@ export function AuditReportsView({
                           {teacher.name}
                         </p>
                         <span className="font-mono text-[11px] font-semibold text-[#6B7280] tabular-nums shrink-0">
-                          {assigned.length}/{teacher.maxWeeklyBlocks} blq.
+                          {assignedHours}/{breakdown.pedagogicalHours} hrs ped. ·{" "}
+                          {breakdown.chronologicalHours}h cron.
                         </span>
                       </div>
                       <p className="text-xs text-[#6B7280] truncate mt-0.5">

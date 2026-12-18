@@ -9,7 +9,11 @@ import {
   TimeBlock,
 } from "../types/schedule";
 import { createInitialGuacoldaData } from "../data/seedGuacolda";
-import { isBlockEnabledOnDay, parseTimeToMinutes } from "./schedulerRules";
+import {
+  deriveChronologicalHoursFromLegacyBlocks,
+  isBlockEnabledOnDay,
+  parseTimeToMinutes,
+} from "./schedulerRules";
 
 const STORAGE_KEY = "liceo_guacolda_horarios_v4";
 const META_KEY = "liceo_guacolda_horarios_meta_v4";
@@ -178,6 +182,18 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
         if (!Array.isArray(list)) return getDefaultClassBlockIdsForDay(dayKey);
         return list.filter((id): id is string => typeof id === "string");
       };
+      const safeMaxBlocks =
+        typeof t.maxWeeklyBlocks === "number" && t.maxWeeklyBlocks > 0
+          ? Math.min(40, Math.round(t.maxWeeklyBlocks))
+          : 16;
+      const chronologicalHours =
+        typeof t.chronologicalHours === "number" && t.chronologicalHours > 0
+          ? Math.min(60, Math.max(1, Math.round(t.chronologicalHours)))
+          : deriveChronologicalHoursFromLegacyBlocks(safeMaxBlocks);
+      const hoursRoundingPriority =
+        t.hoursRoundingPriority === "non_teaching"
+          ? ("non_teaching" as const)
+          : ("pedagogical" as const);
       return {
         ...t,
         email: typeof t.email === "string" ? t.email : "",
@@ -194,10 +210,9 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
             : typeof t.homeroomCourseId === "string" && t.homeroomCourseId.trim()
               ? t.homeroomCourseId
               : null,
-        maxWeeklyBlocks:
-          typeof t.maxWeeklyBlocks === "number" && t.maxWeeklyBlocks > 0
-            ? Math.min(40, Math.round(t.maxWeeklyBlocks))
-            : 16,
+        chronologicalHours,
+        hoursRoundingPriority,
+        maxWeeklyBlocks: safeMaxBlocks,
         availability: {
           lunes: safeDay("lunes"),
           martes: safeDay("martes"),

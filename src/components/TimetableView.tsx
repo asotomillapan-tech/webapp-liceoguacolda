@@ -30,7 +30,8 @@ import {
   getCourseCoverageStats,
   getHomeroomTeacherForCourse,
   getSortedBlocks,
-  getTeacherAssignedBlocks,
+  getTeacherAssignedPedagogicalHours,
+  getTeacherHoursBreakdown,
   isBlockEnabledOnDay,
   isTeacherAvailable,
   validateFullSchedule,
@@ -196,12 +197,21 @@ export function TimetableView({
     ? getHomeroomTeacherForCourse(data.teachers, selectedCourse.id)
     : undefined;
 
-  const teacherAssignedList = useMemo(
+  const teacherAssignedHours = useMemo(
     () =>
       selectedTeacher
-        ? getTeacherAssignedBlocks(data.entries, selectedTeacher.id)
-        : [],
-    [data.entries, selectedTeacher]
+        ? getTeacherAssignedPedagogicalHours(
+            data.entries,
+            data.blocks,
+            selectedTeacher.id
+          )
+        : 0,
+    [data.entries, data.blocks, selectedTeacher]
+  );
+
+  const teacherHoursBreakdown = useMemo(
+    () => (selectedTeacher ? getTeacherHoursBreakdown(selectedTeacher) : null),
+    [selectedTeacher]
   );
 
   const teacherAvailableTotal = useMemo(() => {
@@ -587,10 +597,14 @@ export function TimetableView({
               <span aria-hidden="true" className="text-black/20">
                 ·
               </span>
-              <span className="font-mono tabular-nums font-semibold text-[#111318]">
-                {teacherAssignedList.length}/{selectedTeacher.maxWeeklyBlocks}{" "}
-                bloques ({teacherAvailableTotal} disp.)
-              </span>
+              {teacherHoursBreakdown && (
+                <span className="font-mono tabular-nums font-semibold text-[#111318]">
+                  {teacherAssignedHours}/{teacherHoursBreakdown.pedagogicalHours}{" "}
+                  hrs ped. ({teacherHoursBreakdown.chronologicalHours}h cron. ·{" "}
+                  {teacherHoursBreakdown.nonTeachingHours}h no lect. ·{" "}
+                  {teacherAvailableTotal} blq. disp.)
+                </span>
+              )}
             </div>
           ) : null}
 

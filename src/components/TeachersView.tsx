@@ -11,6 +11,7 @@ import {
 import {
   DAYS_OF_WEEK,
   DayOfWeek,
+  HoursRoundingPriority,
   SPECIALTY_LABELS,
   SchoolData,
   Teacher,
@@ -19,10 +20,13 @@ import {
 } from "../types/schedule";
 import {
   blockHasCustomDaySchedule,
+  calculateTeacherHoursBreakdown,
+  formatHoursDecimalEs,
   getBlockScheduleForDay,
   getClassBlocks,
   getClassBlocksForDay,
-  getTeacherAssignedBlocks,
+  getTeacherAssignedPedagogicalHours,
+  getTeacherHoursBreakdown,
   isBlockEnabledOnDay,
 } from "../utils/schedulerRules";
 import { exportTeacherSchedulePDF } from "../utils/exporters";
@@ -89,7 +93,9 @@ export function TeachersView({
       subjectIds: [],
       courseIds: [],
       homeroomCourseId: null,
-      maxWeeklyBlocks: 16,
+      chronologicalHours: 44,
+      hoursRoundingPriority: "pedagogical",
+      maxWeeklyBlocks: 15,
       availability: {
         lunes: idsForDay("lunes"),
         martes: idsForDay("martes"),
@@ -210,10 +216,12 @@ export function TeachersView({
                 </tr>
               ) : (
                 filteredTeachers.map((teacher) => {
-                  const assigned = getTeacherAssignedBlocks(
+                  const assignedHours = getTeacherAssignedPedagogicalHours(
                     data.entries,
+                    data.blocks,
                     teacher.id
-                  ).length;
+                  );
+                  const hoursBreakdown = getTeacherHoursBreakdown(teacher);
                   const maxAvail = DAYS_OF_WEEK.reduce(
                     (sum, d) =>
                       sum + getClassBlocksForDay(data.blocks, d.id).length,
@@ -300,15 +308,15 @@ export function TeachersView({
                       <td className="px-4 py-3.5 align-top text-right font-mono tabular-nums">
                         <span
                           className={
-                            assigned > teacher.maxWeeklyBlocks
+                            assignedHours > hoursBreakdown.pedagogicalHours
                               ? "text-red-700 font-bold"
                               : "text-slate-800"
                           }
                         >
-                          {assigned} / {teacher.maxWeeklyBlocks}
+                          {assignedHours} / {hoursBreakdown.pedagogicalHours} hrs ped.
                         </span>
-                        <p className="text-[11px] text-slate-400 font-sans">
-                          bloques
+                        <p className="text-[11px] text-slate-400 font-sans mt-0.5">
+                          {hoursBreakdown.chronologicalHours}h cron. · {hoursBreakdown.nonTeachingHours}h no lect.
                         </p>
                       </td>
                       <td className="px-5 py-3.5 align-top text-right">
@@ -327,9 +335,15 @@ export function TeachersView({
                           <button
                             type="button"
                             onClick={() => {
+                              const currentBreakdown =
+                                getTeacherHoursBreakdown(teacher);
                               setIsCreating(false);
                               setEditingTeacher({
                                 ...teacher,
+                                chronologicalHours:
+                                  currentBreakdown.chronologicalHours,
+                                hoursRoundingPriority:
+                                  currentBreakdown.roundingPriority,
                                 subjectIds: [...teacher.subjectIds],
                                 courseIds: [...(teacher.courseIds ?? [])],
                                 availability: {
@@ -520,6 +534,32 @@ function TeacherEditorModal({
     }));
   };
 
+  const initialBreakdown = getTeacherHoursBreakdown(form);
+  const hoursBreakdown = calculateTeacherHoursBreakdown(
+    form.chronologicalHours ?? initialBreakdown.chronologicalHours,
+    form.hoursRoundingPriority ?? initialBreakdown.roundingPriority
+  );
+
+  const updateChronologicalContract = (
+    nextHours: number,
+    nextPriority: HoursRoundingPriority
+  ) => {
+    const safeHours = Math.max(1, Math.min(60, Math.round(nextHours || 1)));
+    const nextBreakdown = calculateTeacherHoursBreakdown(
+      safeHours,
+      nextPriority
+    );
+    setForm((prev) => ({
+      ...prev,
+      chronologicalHours: nextBreakdown.chronologicalHours,
+      hoursRoundingPriority: nextBreakdown.roundingPriority,
+      maxWeeklyBlocks: Math.max(
+        1,
+        Math.ceil(nextBreakdown.pedagogicalHours / 2)
+      ),
+    }));
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.name.trim()) {
@@ -531,6 +571,12 @@ function TeacherEditorModal({
       ...form,
       name: form.name.trim(),
       email: form.email.trim() || "docente@liceoguacolda.cl",
+      chronologicalHours: hoursBreakdown.chronologicalHours,
+      hoursRoundingPriority: hoursBreakdown.roundingPriority,
+      maxWeeklyBlocks: Math.max(
+        1,
+        Math.ceil(hoursBreakdown.pedagogicalHours / 2)
+      ),
       homeroomCourseId:
         form.role === "diferencial" ? null : form.homeroomCourseId,
     });
@@ -646,63 +692,162 @@ function TeacherEditorModal({
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            <div>
+              <label
+                htmlFor="teacher-homeroom"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Profesor Jefe de
+              </label>
+              <select
+                id="teacher-homeroom"
+                disabled={form.role === "diferencial"}
+                value={form.homeroomCourseId ?? ""}
+                onChange={(e) => {
+                  const nextHr = e.target.value || null;
+                  setForm((prev) => ({
+                    ...prev,
+                    homeroomCourseId: nextHr,
+                    courseIds:
+                      nextHr &&
+                      prev.courseIds.length > 0 &&
+                      !prev.courseIds.includes(nextHr)
+                        ? [...prev.courseIds, nextHr]
+                        : prev.courseIds,
+                  }));
+                }}
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100 disabled:text-slate-400 focus:border-[#0E4D64] focus:outline-none"
+              >
+                <option value="">Sin jefatura</option>
+                {data.courses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Chronological Contract Hours (65% Pedagogical / 35% Non-Teaching) */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+              <div className="md:col-span-4">
                 <label
-                  htmlFor="teacher-max"
+                  htmlFor="teacher-chrono-hours"
                   className="block text-xs font-semibold text-slate-700 mb-1"
                 >
-                  Máx. bloques/sem
+                  Horas cronológicas / sem
                 </label>
                 <input
-                  id="teacher-max"
+                  id="teacher-chrono-hours"
                   type="number"
                   min={1}
-                  max={35}
-                  value={form.maxWeeklyBlocks}
+                  max={60}
+                  value={hoursBreakdown.chronologicalHours}
                   onChange={(e) =>
-                    setForm({
-                      ...form,
-                      maxWeeklyBlocks: Math.max(1, Number(e.target.value) || 1),
-                    })
+                    updateChronologicalContract(
+                      Number(e.target.value) || 1,
+                      hoursBreakdown.roundingPriority
+                    )
                   }
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-[#0E4D64] focus:outline-none"
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="teacher-homeroom"
-                  className="block text-xs font-semibold text-slate-700 mb-1"
+              <div className="md:col-span-8">
+                <span className="block text-xs font-semibold text-slate-700 mb-1">
+                  Priorizar aproximación hacia arriba en
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Prioridad de redondeo 65% pedagógicas / 35% no lectivas"
+                  className="grid grid-cols-2 gap-2"
                 >
-                  Profesor Jefe de
-                </label>
-                <select
-                  id="teacher-homeroom"
-                  disabled={form.role === "diferencial"}
-                  value={form.homeroomCourseId ?? ""}
-                  onChange={(e) => {
-                    const nextHr = e.target.value || null;
-                    setForm((prev) => ({
-                      ...prev,
-                      homeroomCourseId: nextHr,
-                      courseIds:
-                        nextHr &&
-                        prev.courseIds.length > 0 &&
-                        !prev.courseIds.includes(nextHr)
-                          ? [...prev.courseIds, nextHr]
-                          : prev.courseIds,
-                    }));
-                  }}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 disabled:bg-slate-100 disabled:text-slate-400 focus:border-[#0E4D64] focus:outline-none"
-                >
-                  <option value="">Sin jefatura</option>
-                  {data.courses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={
+                      hoursBreakdown.roundingPriority === "pedagogical"
+                    }
+                    onClick={() =>
+                      updateChronologicalContract(
+                        hoursBreakdown.chronologicalHours,
+                        "pedagogical"
+                      )
+                    }
+                    className={`min-h-[38px] px-3 py-1.5 rounded-md border text-xs font-semibold transition-colors text-left ${
+                      hoursBreakdown.roundingPriority === "pedagogical"
+                        ? "bg-[#EDF5F7] border-[#0E4D64]/50 text-[#0E4D64]"
+                        : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    Horas pedagógicas (65%)
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={
+                      hoursBreakdown.roundingPriority === "non_teaching"
+                    }
+                    onClick={() =>
+                      updateChronologicalContract(
+                        hoursBreakdown.chronologicalHours,
+                        "non_teaching"
+                      )
+                    }
+                    className={`min-h-[38px] px-3 py-1.5 rounded-md border text-xs font-semibold transition-colors text-left ${
+                      hoursBreakdown.roundingPriority === "non_teaching"
+                        ? "bg-[#EDF5F7] border-[#0E4D64]/50 text-[#0E4D64]"
+                        : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    Horas no lectivas (35%)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <div className="rounded-md bg-white border border-slate-200 px-3 py-2 flex items-baseline justify-between gap-2">
+                <span className="text-xs font-medium text-slate-600">
+                  Horas pedagógicas (65%)
+                </span>
+                <div className="text-right font-mono tabular-nums">
+                  <span
+                    data-testid="pedagogical-hours-value"
+                    className="text-sm font-bold text-[#0E4D64]"
+                  >
+                    {hoursBreakdown.pedagogicalHours} hrs
+                  </span>
+                  <span className="ml-1.5 text-[11px] text-slate-400 font-sans">
+                    (
+                    {Number.isInteger(hoursBreakdown.rawPedagogicalHours)
+                      ? "exactas"
+                      : `${formatHoursDecimalEs(hoursBreakdown.rawPedagogicalHours)} sin aprox.`}
+                    )
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-md bg-white border border-slate-200 px-3 py-2 flex items-baseline justify-between gap-2">
+                <span className="text-xs font-medium text-slate-600">
+                  Horas no lectivas (35%)
+                </span>
+                <div className="text-right font-mono tabular-nums">
+                  <span
+                    data-testid="nonteaching-hours-value"
+                    className="text-sm font-bold text-slate-800"
+                  >
+                    {hoursBreakdown.nonTeachingHours} hrs
+                  </span>
+                  <span className="ml-1.5 text-[11px] text-slate-400 font-sans">
+                    (
+                    {Number.isInteger(hoursBreakdown.rawNonTeachingHours)
+                      ? "exactas"
+                      : `${formatHoursDecimalEs(hoursBreakdown.rawNonTeachingHours)} sin aprox.`}
+                    )
+                  </span>
+                </div>
               </div>
             </div>
           </div>

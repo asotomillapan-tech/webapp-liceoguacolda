@@ -14,6 +14,8 @@ import {
   getHomeroomTeacherForCourse,
   getSortedBlocks,
   getTeacherAssignedBlocks,
+  getTeacherAssignedPedagogicalHours,
+  getTeacherHoursBreakdown,
 } from "./schedulerRules";
 
 // Lazy-load heavy PDF & Excel libraries only when the user triggers a download
@@ -318,7 +320,12 @@ function renderScheduleAutoTable(
 }
 
 function formatTeacherPdfSubtitle(data: SchoolData, teacher: Teacher): string {
-  const assigned = getTeacherAssignedBlocks(data.entries, teacher.id);
+  const assignedHours = getTeacherAssignedPedagogicalHours(
+    data.entries,
+    data.blocks,
+    teacher.id
+  );
+  const breakdown = getTeacherHoursBreakdown(teacher);
   const roleLabel =
     teacher.role === "diferencial"
       ? "Profesor/a de Educación Diferencial (PIE)"
@@ -326,7 +333,7 @@ function formatTeacherPdfSubtitle(data: SchoolData, teacher: Teacher): string {
   const homeroomCourse = teacher.homeroomCourseId
     ? data.courses.find((c) => c.id === teacher.homeroomCourseId)
     : undefined;
-  return `${roleLabel}${homeroomCourse ? `  ·  Jefatura: ${homeroomCourse.name}` : ""}  ·  Bloques asignados: ${assigned.length} / ${teacher.maxWeeklyBlocks}`;
+  return `${roleLabel}${homeroomCourse ? `  ·  Jefatura: ${homeroomCourse.name}` : ""}  ·  Lectivas: ${assignedHours} / ${breakdown.pedagogicalHours} hrs ped.  ·  No lectivas: ${breakdown.nonTeachingHours} hrs  ·  Contrato: ${breakdown.chronologicalHours} hrs cron.`;
 }
 
 export async function exportCourseSchedulePDF(
@@ -513,6 +520,12 @@ export async function exportSchoolWorkbookExcel(
     const coursesList = (t.courseIds ?? [])
       .map((cid) => courseMap.get(cid)?.name ?? cid)
       .join(", ");
+    const assignedHours = getTeacherAssignedPedagogicalHours(
+      data.entries,
+      data.blocks,
+      t.id
+    );
+    const breakdown = getTeacherHoursBreakdown(t);
     return {
       Docente: t.name,
       Tipo:
@@ -522,8 +535,15 @@ export async function exportSchoolWorkbookExcel(
       Jefatura: homeroom,
       "Cursos Asignados": coursesList || "Todos los cursos",
       Asignaturas: subjectsList,
+      "Horas Cronológicas": breakdown.chronologicalHours,
+      "Hrs Pedagógicas (65%)": breakdown.pedagogicalHours,
+      "Hrs No Lectivas (35%)": breakdown.nonTeachingHours,
+      "Prioridad Redondeo":
+        breakdown.roundingPriority === "non_teaching"
+          ? "Horas no lectivas"
+          : "Horas pedagógicas",
+      "Hrs Ped. Asignadas": assignedHours,
       "Bloques Asignados": assigned.length,
-      "Máx. Bloques Semanales": t.maxWeeklyBlocks,
       "Bloques Disponibles": totalAvail,
       Observaciones: t.notes ?? "",
     };
@@ -536,7 +556,11 @@ export async function exportSchoolWorkbookExcel(
     { wch: 30 },
     { wch: 42 },
     { wch: 18 },
-    { wch: 22 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 18 },
     { wch: 20 },
     { wch: 40 },
   ];

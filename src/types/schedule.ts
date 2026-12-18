@@ -168,6 +168,8 @@ export interface Course {
 
 export type TeacherRole = "asignatura" | "diferencial";
 
+export type HoursRoundingPriority = "pedagogical" | "non_teaching";
+
 export interface Teacher {
   id: string;
   name: string;
@@ -176,6 +178,8 @@ export interface Teacher {
   subjectIds: string[];
   courseIds: string[];
   homeroomCourseId: string | null;
+  chronologicalHours?: number;
+  hoursRoundingPriority?: HoursRoundingPriority;
   maxWeeklyBlocks: number;
   availability: Record<DayOfWeek, string[]>;
   notes?: string;

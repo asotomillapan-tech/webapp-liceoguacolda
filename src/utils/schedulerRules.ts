@@ -3,6 +3,7 @@ import {
   DAYS_OF_WEEK,
   DayBlockSchedule,
   DayOfWeek,
+  HoursRoundingPriority,
   RuleViolation,
   SPECIALTY_WORKSHOP_LABELS,
   ScheduleEntry,
@@ -771,20 +772,116 @@ export function validateFullSchedule(data: SchoolData): RuleViolation[] {
     }
   }
 
-  // Check teacher capacity warnings
+  // Check teacher capacity warnings against 65% pedagogical hours
   for (const teacher of data.teachers) {
-    const assigned = getTeacherAssignedBlocks(data.entries, teacher.id).length;
-    if (assigned > teacher.maxWeeklyBlocks) {
+    const breakdown = getTeacherHoursBreakdown(teacher);
+    const assignedHours = getTeacherAssignedPedagogicalHours(
+      data.entries,
+      data.blocks,
+      teacher.id
+    );
+    if (assignedHours > breakdown.pedagogicalHours) {
       allViolations.push({
         code: "TEACHER_OVER_CAPACITY",
         severity: "warning",
-        message: `${teacher.name} tiene ${assigned} bloques asignados (máximo configurado: ${teacher.maxWeeklyBlocks}).`,
+        message: `${teacher.name} tiene ${assignedHours} hrs pedagógicas asignadas (máximo lectivo: ${breakdown.pedagogicalHours} hrs de ${breakdown.chronologicalHours} hrs cronológicas).`,
         teacherId: teacher.id,
       });
     }
   }
 
   return allViolations;
+}
+
+export interface TeacherHoursBreakdown {
+  chronologicalHours: number;
+  roundingPriority: HoursRoundingPriority;
+  rawPedagogicalHours: number;
+  rawNonTeachingHours: number;
+  pedagogicalHours: number;
+  nonTeachingHours: number;
+}
+
+/**
+ * Splits weekly chronological contract hours into 65% pedagogical (lectivas)
+ * and 35% non-teaching (no lectivas), using exact integer arithmetic and
+ * rounding up in favor of the chosen priority category.
+ */
+export function calculateTeacherHoursBreakdown(
+  chronologicalHours: number,
+  roundingPriority: HoursRoundingPriority = "pedagogical"
+): TeacherHoursBreakdown {
+  const safeChrono = Math.max(
+    1,
+    Math.min(60, Math.round(Number.isFinite(chronologicalHours) ? chronologicalHours : 44))
+  );
+  const rawPedagogicalHours = (safeChrono * 65) / 100;
+  const rawNonTeachingHours = (safeChrono * 35) / 100;
+
+  let pedagogicalHours: number;
+  let nonTeachingHours: number;
+
+  if (roundingPriority === "non_teaching") {
+    nonTeachingHours = Math.floor((safeChrono * 35 + 99) / 100);
+    pedagogicalHours = safeChrono - nonTeachingHours;
+  } else {
+    pedagogicalHours = Math.floor((safeChrono * 65 + 99) / 100);
+    nonTeachingHours = safeChrono - pedagogicalHours;
+  }
+
+  return {
+    chronologicalHours: safeChrono,
+    roundingPriority,
+    rawPedagogicalHours,
+    rawNonTeachingHours,
+    pedagogicalHours,
+    nonTeachingHours,
+  };
+}
+
+export function deriveChronologicalHoursFromLegacyBlocks(
+  maxWeeklyBlocks: number
+): number {
+  const safeBlocks = Math.max(1, Math.round(maxWeeklyBlocks || 16));
+  return Math.min(44, Math.max(1, Math.round((safeBlocks * 2) / 0.65)));
+}
+
+export function getTeacherHoursBreakdown(
+  teacher: Pick<
+    Teacher,
+    "chronologicalHours" | "hoursRoundingPriority" | "maxWeeklyBlocks"
+  >
+): TeacherHoursBreakdown {
+  const chrono =
+    typeof teacher.chronologicalHours === "number" &&
+    teacher.chronologicalHours > 0
+      ? teacher.chronologicalHours
+      : deriveChronologicalHoursFromLegacyBlocks(teacher.maxWeeklyBlocks);
+  const priority: HoursRoundingPriority =
+    teacher.hoursRoundingPriority === "non_teaching"
+      ? "non_teaching"
+      : "pedagogical";
+  return calculateTeacherHoursBreakdown(chrono, priority);
+}
+
+export function formatHoursDecimalEs(value: number): string {
+  if (Number.isInteger(value)) return String(value);
+  return Number(value.toFixed(2)).toString().replace(".", ",");
+}
+
+export function getTeacherAssignedPedagogicalHours(
+  entries: ScheduleEntry[],
+  blocks: TimeBlock[],
+  teacherId: string
+): number {
+  const blockHoursMap = new Map(blocks.map((b) => [b.id, b.pedagogicalHours]));
+  let total = 0;
+  for (const entry of entries) {
+    if (entry.teacherId === teacherId || entry.supportTeacherId === teacherId) {
+      total += blockHoursMap.get(entry.blockId) ?? 2;
+    }
+  }
+  return total;
 }
 
 export function getTeacherAssignedBlocks(
@@ -1111,11 +1208,14 @@ export function autoGenerateSchedule(
     const canSupport = (candidateSupportId: string): boolean => {
       const st = data.teachers.find((t) => t.id === candidateSupportId);
       if (!st || st.role !== "diferencial") return false;
-      const currentLoad = getTeacherAssignedBlocks(
+      const currentHours = getTeacherAssignedPedagogicalHours(
         entriesSnapshot,
+        data.blocks,
         st.id
-      ).length;
-      if (currentLoad >= st.maxWeeklyBlocks) return false;
+      );
+      const slotHours = blockHoursMap.get(blockId) ?? 2;
+      const maxPedHours = getTeacherHoursBreakdown(st).pedagogicalHours;
+      if (currentHours + slotHours > maxPedHours) return false;
       const check = validateAssignment(
         { ...data, entries: entriesSnapshot },
         {
