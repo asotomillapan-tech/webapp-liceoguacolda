@@ -30,7 +30,8 @@ import {
   getHomeroomTeacherForCourse,
   getTeacherAssignedBlocks,
   getTeacherAssignedPedagogicalHours,
-  getTeacherHoursBreakdown,
+  formatMinutesAsHoursMinutes,
+  getTeacherMineducHoursBreakdown,
   validateFullSchedule,
 } from "../utils/schedulerRules";
 import {
@@ -216,19 +217,24 @@ export function AuditReportsView({
     });
 
     const teacherLoads = data.teachers.map((t) => {
-      const breakdown = getTeacherHoursBreakdown(t);
-      const assignedHours = getTeacherAssignedPedagogicalHours(
+      const breakdown = getTeacherMineducHoursBreakdown(
+        t,
         data.entries,
-        data.blocks,
-        t.id
+        data.blocks
       );
       return {
         docente: t.name,
         rol: t.role === "diferencial" ? "Educación Diferencial" : "Asignatura",
-        horas_pedagogicas_asignadas: assignedHours,
-        horas_pedagogicas_max: breakdown.pedagogicalHours,
-        horas_no_lectivas: breakdown.nonTeachingHours,
+        horas_pedagogicas_aula: breakdown.lectivasHours,
+        horas_pie: breakdown.pieHours,
+        horas_pedagogicas_totales: breakdown.totalLectivasHours,
+        horas_pedagogicas_max_mineduc: breakdown.mineducMaxPedagogicalHours,
+        recreos_semanales: formatMinutesAsHoursMinutes(breakdown.breakMinutes),
+        horas_no_lectivas: formatMinutesAsHoursMinutes(
+          breakdown.nonTeachingMinutes
+        ),
         horas_cronologicas: breakdown.chronologicalHours,
+        supera_tope_mineduc: breakdown.exceedsMineducMax,
         dias_disponibles: DAYS_OF_WEEK.filter(
           (d) => (t.availability[d.id]?.length ?? 0) > 0
         ).length,
@@ -289,7 +295,9 @@ export function AuditReportsView({
       const assignedHours = teacher
         ? getTeacherAssignedPedagogicalHours(data.entries, data.blocks, teacher.id)
         : 0;
-      const breakdown = teacher ? getTeacherHoursBreakdown(teacher) : null;
+      const breakdown = teacher
+        ? getTeacherMineducHoursBreakdown(teacher, data.entries, data.blocks)
+        : null;
 
       const response = await fetch("/api/decisions/evaluate-request", {
         method: "POST",
@@ -302,9 +310,17 @@ export function AuditReportsView({
             es_profesor_jefe: Boolean(teacher?.homeroomCourseId),
             jefatura: teacher?.homeroomCourseId ?? null,
             bloques_asignados: assigned,
-            horas_pedagogicas_asignadas: assignedHours,
-            horas_pedagogicas_max: breakdown?.pedagogicalHours ?? 29,
-            horas_no_lectivas: breakdown?.nonTeachingHours ?? 15,
+            horas_pedagogicas_asignadas:
+              breakdown?.totalLectivasHours ?? assignedHours,
+            horas_pie: breakdown?.pieHours ?? 0,
+            horas_pedagogicas_max_mineduc:
+              breakdown?.mineducMaxPedagogicalHours ?? 38,
+            recreos_semanales: breakdown
+              ? formatMinutesAsHoursMinutes(breakdown.breakMinutes)
+              : "0h 00m",
+            horas_no_lectivas: breakdown
+              ? formatMinutesAsHoursMinutes(breakdown.nonTeachingMinutes)
+              : "0h 00m",
             horas_cronologicas: breakdown?.chronologicalHours ?? 44,
           },
         }),
@@ -545,12 +561,11 @@ export function AuditReportsView({
               </p>
             ) : (
               filteredTeachers.map((teacher) => {
-                const assignedHours = getTeacherAssignedPedagogicalHours(
+                const breakdown = getTeacherMineducHoursBreakdown(
+                  teacher,
                   data.entries,
-                  data.blocks,
-                  teacher.id
+                  data.blocks
                 );
-                const breakdown = getTeacherHoursBreakdown(teacher);
                 const homeroom = teacher.homeroomCourseId
                   ? data.courses.find((c) => c.id === teacher.homeroomCourseId)
                   : undefined;
@@ -560,20 +575,42 @@ export function AuditReportsView({
                     className="rounded-2xl bg-[#F6F7F9] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <p className="font-display text-sm font-bold text-[#111318] truncate">
                           {teacher.name}
                         </p>
-                        <span className="font-mono text-[11px] font-semibold text-[#6B7280] tabular-nums shrink-0">
-                          {assignedHours}/{breakdown.pedagogicalHours} hrs ped. ·{" "}
-                          {breakdown.chronologicalHours}h cron.
+                        <span
+                          className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                            breakdown.hasNegativeNonTeaching
+                              ? "text-red-700"
+                              : breakdown.exceedsMineducMax
+                                ? "text-amber-700"
+                                : "text-[#6B7280]"
+                          }`}
+                        >
+                          {breakdown.totalLectivasHours}/
+                          {breakdown.mineducMaxPedagogicalHours} hrs ped. ·{" "}
+                          {breakdown.chronologicalHours}h cron. · Rec.{" "}
+                          {formatMinutesAsHoursMinutes(breakdown.breakMinutes)}{" "}
+                          · No lect.{" "}
+                          {formatMinutesAsHoursMinutes(
+                            breakdown.nonTeachingMinutes
+                          )}
                         </span>
                       </div>
                       <p className="text-xs text-[#6B7280] truncate mt-0.5">
                         {teacher.role === "diferencial"
                           ? "Educación Diferencial (PIE)"
                           : "Profesor de Asignatura"}
+                        {breakdown.pieHours > 0
+                          ? ` · ${breakdown.pieHours} hrs PIE`
+                          : ""}
                         {homeroom ? ` · Jefatura ${homeroom.name}` : ""}
+                        {breakdown.exceedsMineducMax
+                          ? " · Sobre tope MINEDUC"
+                          : breakdown.hasNegativeNonTeaching
+                            ? " · Déficit no lectivo"
+                            : ""}
                       </p>
                     </div>
 

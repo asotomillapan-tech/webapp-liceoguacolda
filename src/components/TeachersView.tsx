@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   CalendarCheck2,
+  ChevronDown,
+  ChevronUp,
   Download,
   Pencil,
   Plus,
@@ -11,7 +14,6 @@ import {
 import {
   DAYS_OF_WEEK,
   DayOfWeek,
-  HoursRoundingPriority,
   SPECIALTY_LABELS,
   SchoolData,
   Teacher,
@@ -19,14 +21,14 @@ import {
   subjectMatchesPlan,
 } from "../types/schedule";
 import {
+  MINEDUC_65_35_MAX_PED_HOURS,
+  PEDAGOGICAL_HOUR_MINUTES,
   blockHasCustomDaySchedule,
-  calculateTeacherHoursBreakdown,
-  formatHoursDecimalEs,
+  formatMinutesAsHoursMinutes,
   getBlockScheduleForDay,
   getClassBlocks,
   getClassBlocksForDay,
-  getTeacherAssignedPedagogicalHours,
-  getTeacherHoursBreakdown,
+  getTeacherMineducHoursBreakdown,
   isBlockEnabledOnDay,
 } from "../utils/schedulerRules";
 import { exportTeacherSchedulePDF } from "../utils/exporters";
@@ -94,8 +96,8 @@ export function TeachersView({
       courseIds: [],
       homeroomCourseId: null,
       chronologicalHours: 44,
-      hoursRoundingPriority: "pedagogical",
-      maxWeeklyBlocks: 15,
+      piePedagogicalHours: 0,
+      maxWeeklyBlocks: 19,
       availability: {
         lunes: idsForDay("lunes"),
         martes: idsForDay("martes"),
@@ -216,12 +218,11 @@ export function TeachersView({
                 </tr>
               ) : (
                 filteredTeachers.map((teacher) => {
-                  const assignedHours = getTeacherAssignedPedagogicalHours(
+                  const hoursBreakdown = getTeacherMineducHoursBreakdown(
+                    teacher,
                     data.entries,
-                    data.blocks,
-                    teacher.id
+                    data.blocks
                   );
-                  const hoursBreakdown = getTeacherHoursBreakdown(teacher);
                   const maxAvail = DAYS_OF_WEEK.reduce(
                     (sum, d) =>
                       sum + getClassBlocksForDay(data.blocks, d.id).length,
@@ -305,19 +306,53 @@ export function TeachersView({
                           {activeDays || "Sin asistencia registrada"}
                         </p>
                       </td>
-                      <td className="px-4 py-3.5 align-top text-right font-mono tabular-nums">
+                      <td className="px-4 py-3.5 align-top text-right font-mono tabular-nums whitespace-nowrap">
                         <span
                           className={
-                            assignedHours > hoursBreakdown.pedagogicalHours
+                            hoursBreakdown.hasNegativeNonTeaching
                               ? "text-red-700 font-bold"
-                              : "text-slate-800"
+                              : hoursBreakdown.exceedsMineducMax
+                                ? "text-amber-700 font-bold"
+                                : "text-slate-800"
                           }
                         >
-                          {assignedHours} / {hoursBreakdown.pedagogicalHours} hrs ped.
+                          {hoursBreakdown.totalLectivasHours} /{" "}
+                          {hoursBreakdown.mineducMaxPedagogicalHours} hrs ped.
                         </span>
-                        <p className="text-[11px] text-slate-400 font-sans mt-0.5">
-                          {hoursBreakdown.chronologicalHours}h cron. · {hoursBreakdown.nonTeachingHours}h no lect.
+                        <p className="text-[11px] text-slate-500 font-sans mt-0.5">
+                          {hoursBreakdown.chronologicalHours}h cron. · Rec.{" "}
+                          {formatMinutesAsHoursMinutes(
+                            hoursBreakdown.breakMinutes
+                          )}
                         </p>
+                        <p
+                          className={`text-[11px] font-sans mt-0.5 ${
+                            hoursBreakdown.hasNegativeNonTeaching
+                              ? "text-red-700 font-semibold"
+                              : hoursBreakdown.exceedsMineducMax
+                                ? "text-amber-700 font-semibold"
+                                : "text-slate-400"
+                          }`}
+                        >
+                          {hoursBreakdown.pieHours > 0
+                            ? `${hoursBreakdown.lectivasHours} aula + ${hoursBreakdown.pieHours} PIE · `
+                            : ""}
+                          No lect.{" "}
+                          {formatMinutesAsHoursMinutes(
+                            hoursBreakdown.nonTeachingMinutes
+                          )}
+                        </p>
+                        {hoursBreakdown.exceedsMineducMax && (
+                          <p className="text-[10px] font-sans font-semibold text-amber-700 mt-0.5">
+                            Sobre tope MINEDUC
+                          </p>
+                        )}
+                        {!hoursBreakdown.exceedsMineducMax &&
+                          hoursBreakdown.hasNegativeNonTeaching && (
+                            <p className="text-[10px] font-sans font-semibold text-red-700 mt-0.5">
+                              Déficit no lectivo
+                            </p>
+                          )}
                       </td>
                       <td className="px-5 py-3.5 align-top text-right">
                         <div className="inline-flex items-center gap-1">
@@ -336,14 +371,17 @@ export function TeachersView({
                             type="button"
                             onClick={() => {
                               const currentBreakdown =
-                                getTeacherHoursBreakdown(teacher);
+                                getTeacherMineducHoursBreakdown(
+                                  teacher,
+                                  data.entries,
+                                  data.blocks
+                                );
                               setIsCreating(false);
                               setEditingTeacher({
                                 ...teacher,
                                 chronologicalHours:
                                   currentBreakdown.chronologicalHours,
-                                hoursRoundingPriority:
-                                  currentBreakdown.roundingPriority,
+                                piePedagogicalHours: currentBreakdown.pieHours,
                                 subjectIds: [...teacher.subjectIds],
                                 courseIds: [...(teacher.courseIds ?? [])],
                                 availability: {
@@ -444,6 +482,7 @@ function TeacherEditorModal({
 }: TeacherEditorModalProps) {
   const [form, setForm] = useState<Teacher>(teacher);
   const [error, setError] = useState<string>("");
+  const [showMineducTable, setShowMineducTable] = useState(false);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -534,29 +573,53 @@ function TeacherEditorModal({
     }));
   };
 
-  const initialBreakdown = getTeacherHoursBreakdown(form);
-  const hoursBreakdown = calculateTeacherHoursBreakdown(
-    form.chronologicalHours ?? initialBreakdown.chronologicalHours,
-    form.hoursRoundingPriority ?? initialBreakdown.roundingPriority
+  const hoursBreakdown = useMemo(
+    () => getTeacherMineducHoursBreakdown(form, data.entries, data.blocks),
+    [form, data.entries, data.blocks]
   );
 
-  const updateChronologicalContract = (
-    nextHours: number,
-    nextPriority: HoursRoundingPriority
-  ) => {
-    const safeHours = Math.max(1, Math.min(60, Math.round(nextHours || 1)));
-    const nextBreakdown = calculateTeacherHoursBreakdown(
-      safeHours,
-      nextPriority
-    );
+  const breakDaysSummary = useMemo(
+    () =>
+      DAYS_OF_WEEK.filter((d) => hoursBreakdown.breakMinutesByDay[d.id] > 0)
+        .map((d) => `${d.short} ${hoursBreakdown.breakMinutesByDay[d.id]}m`)
+        .join(" · "),
+    [hoursBreakdown.breakMinutesByDay]
+  );
+
+  const updateContractHours = (rawValue: string) => {
+    const parsed = parseInt(rawValue, 10);
+    const safeHours = Number.isFinite(parsed)
+      ? Math.max(1, Math.min(60, parsed))
+      : 1;
     setForm((prev) => ({
       ...prev,
-      chronologicalHours: nextBreakdown.chronologicalHours,
-      hoursRoundingPriority: nextBreakdown.roundingPriority,
-      maxWeeklyBlocks: Math.max(
-        1,
-        Math.ceil(nextBreakdown.pedagogicalHours / 2)
-      ),
+      chronologicalHours: safeHours,
+    }));
+  };
+
+  const updateLectivasHours = (rawValue: string) => {
+    if (rawValue.trim() === "") {
+      setForm((prev) => ({ ...prev, lectivasHours: undefined }));
+      return;
+    }
+    const parsed = parseInt(rawValue, 10);
+    const safeLectivas = Number.isFinite(parsed)
+      ? Math.max(0, Math.min(80, parsed))
+      : 0;
+    setForm((prev) => ({
+      ...prev,
+      lectivasHours: safeLectivas,
+    }));
+  };
+
+  const updatePieHours = (rawValue: string) => {
+    const parsed = parseInt(rawValue, 10);
+    const safePie = Number.isFinite(parsed)
+      ? Math.max(0, Math.min(60, parsed))
+      : 0;
+    setForm((prev) => ({
+      ...prev,
+      piePedagogicalHours: safePie,
     }));
   };
 
@@ -567,15 +630,17 @@ function TeacherEditorModal({
       return;
     }
     setError("");
+    const { lectivasHours, ...rest } = form;
     onSave({
-      ...form,
+      ...rest,
       name: form.name.trim(),
       email: form.email.trim() || "docente@liceoguacolda.cl",
       chronologicalHours: hoursBreakdown.chronologicalHours,
-      hoursRoundingPriority: hoursBreakdown.roundingPriority,
+      ...(lectivasHours !== undefined ? { lectivasHours } : {}),
+      piePedagogicalHours: hoursBreakdown.pieHours,
       maxWeeklyBlocks: Math.max(
         1,
-        Math.ceil(hoursBreakdown.pedagogicalHours / 2)
+        Math.ceil(hoursBreakdown.mineducMaxPedagogicalHours / 2)
       ),
       homeroomCourseId:
         form.role === "diferencial" ? null : form.homeroomCourseId,
@@ -728,15 +793,43 @@ function TeacherEditorModal({
             </div>
           </div>
 
-          {/* Chronological Contract Hours (65% Pedagogical / 35% Non-Teaching) */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-4">
+          {/* Official MINEDUC Contract Hours (45 min blocks + PIE + inter-class breaks) */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-800">
+                  Carga horaria contractual (tabla oficial MINEDUC · bloques de 45 min)
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  No lectivas = contrato − (horas lectivas × 45m + recreos entre clases asignadas). Almuerzo excluido.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMineducTable((prev) => !prev)}
+                aria-expanded={showMineducTable}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0E4D64] hover:underline whitespace-nowrap shrink-0"
+              >
+                <span>
+                  {showMineducTable
+                    ? "Ocultar tabla MINEDUC"
+                    : "Ver tabla oficial MINEDUC"}
+                </span>
+                {showMineducTable ? (
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
                 <label
                   htmlFor="teacher-chrono-hours"
                   className="block text-xs font-semibold text-slate-700 mb-1"
                 >
-                  Horas cronológicas / sem
+                  Horas por contrato (cron.)
                 </label>
                 <input
                   id="teacher-chrono-hours"
@@ -744,112 +837,261 @@ function TeacherEditorModal({
                   min={1}
                   max={60}
                   value={hoursBreakdown.chronologicalHours}
-                  onChange={(e) =>
-                    updateChronologicalContract(
-                      Number(e.target.value) || 1,
-                      hoursBreakdown.roundingPriority
-                    )
-                  }
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
+                  onChange={(e) => updateContractHours(e.target.value)}
+                  className="w-full min-h-[40px] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
                 />
               </div>
 
-              <div className="md:col-span-8">
-                <span className="block text-xs font-semibold text-slate-700 mb-1">
-                  Priorizar aproximación hacia arriba en
-                </span>
-                <div
-                  role="radiogroup"
-                  aria-label="Prioridad de redondeo 65% pedagógicas / 35% no lectivas"
-                  className="grid grid-cols-2 gap-2"
+              <div>
+                <div className="flex items-baseline justify-between gap-2 mb-1">
+                  <label
+                    htmlFor="teacher-lectivas-hours"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Lectivas aula (45 min)
+                  </label>
+                  {form.lectivasHours !== undefined && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          lectivasHours: undefined,
+                        }))
+                      }
+                      className="text-[10px] font-semibold text-[#0E4D64] hover:underline whitespace-nowrap"
+                    >
+                      Usar horario ({hoursBreakdown.scheduledClassHours})
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="teacher-lectivas-hours"
+                  type="number"
+                  min={0}
+                  max={80}
+                  value={hoursBreakdown.lectivasHours}
+                  onChange={(e) => updateLectivasHours(e.target.value)}
+                  className="w-full min-h-[40px] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  {form.lectivasHours === undefined
+                    ? `Desde horario actual (${hoursBreakdown.scheduledClassHours} hrs ped.)`
+                    : `En horario actual: ${hoursBreakdown.scheduledClassHours} hrs ped.`}
+                </p>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="teacher-pie-hours"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
                 >
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={
-                      hoursBreakdown.roundingPriority === "pedagogical"
-                    }
-                    onClick={() =>
-                      updateChronologicalContract(
-                        hoursBreakdown.chronologicalHours,
-                        "pedagogical"
-                      )
-                    }
-                    className={`min-h-[38px] px-3 py-1.5 rounded-md border text-xs font-semibold transition-colors text-left ${
-                      hoursBreakdown.roundingPriority === "pedagogical"
-                        ? "bg-[#EDF5F7] border-[#0E4D64]/50 text-[#0E4D64]"
-                        : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    Horas pedagógicas (65%)
-                  </button>
-                  <button
-                    type="button"
-                    role="radio"
-                    aria-checked={
-                      hoursBreakdown.roundingPriority === "non_teaching"
-                    }
-                    onClick={() =>
-                      updateChronologicalContract(
-                        hoursBreakdown.chronologicalHours,
-                        "non_teaching"
-                      )
-                    }
-                    className={`min-h-[38px] px-3 py-1.5 rounded-md border text-xs font-semibold transition-colors text-left ${
-                      hoursBreakdown.roundingPriority === "non_teaching"
-                        ? "bg-[#EDF5F7] border-[#0E4D64]/50 text-[#0E4D64]"
-                        : "bg-white border-slate-300 text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    Horas no lectivas (35%)
-                  </button>
-                </div>
+                  Horas PIE (45 min)
+                </label>
+                <input
+                  id="teacher-pie-hours"
+                  type="number"
+                  min={0}
+                  max={60}
+                  value={hoursBreakdown.pieHours}
+                  onChange={(e) => updatePieHours(e.target.value)}
+                  className="w-full min-h-[40px] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  {form.role === "diferencial"
+                    ? "Horas PIE adicionales (si corresponde)"
+                    : "Se suman a las horas lectivas"}
+                </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-              <div className="rounded-md bg-white border border-slate-200 px-3 py-2 flex items-baseline justify-between gap-2">
-                <span className="text-xs font-medium text-slate-600">
-                  Horas pedagógicas (65%)
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="rounded-md bg-white border border-slate-200 px-3 py-2.5">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  Lectivas totales
                 </span>
-                <div className="text-right font-mono tabular-nums">
-                  <span
-                    data-testid="pedagogical-hours-value"
-                    className="text-sm font-bold text-[#0E4D64]"
-                  >
-                    {hoursBreakdown.pedagogicalHours} hrs
-                  </span>
-                  <span className="ml-1.5 text-[11px] text-slate-400 font-sans">
-                    (
-                    {Number.isInteger(hoursBreakdown.rawPedagogicalHours)
-                      ? "exactas"
-                      : `${formatHoursDecimalEs(hoursBreakdown.rawPedagogicalHours)} sin aprox.`}
-                    )
-                  </span>
-                </div>
+                <span
+                  data-testid="mineduc-lectivas-total"
+                  className={`block text-sm font-bold font-mono tabular-nums mt-0.5 ${
+                    hoursBreakdown.exceedsMineducMax
+                      ? "text-amber-700"
+                      : "text-[#0E4D64]"
+                  }`}
+                >
+                  {formatMinutesAsHoursMinutes(hoursBreakdown.lectivasMinutes)}
+                </span>
+                <span className="block text-[10px] text-slate-500 font-mono tabular-nums mt-0.5">
+                  {hoursBreakdown.totalLectivasHours} hrs ped.
+                  {hoursBreakdown.pieHours > 0
+                    ? ` (${hoursBreakdown.lectivasHours}+${hoursBreakdown.pieHours} PIE)`
+                    : ""}
+                </span>
               </div>
 
-              <div className="rounded-md bg-white border border-slate-200 px-3 py-2 flex items-baseline justify-between gap-2">
-                <span className="text-xs font-medium text-slate-600">
-                  Horas no lectivas (35%)
+              <div className="rounded-md bg-white border border-slate-200 px-3 py-2.5">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  Recreos (horario)
                 </span>
-                <div className="text-right font-mono tabular-nums">
-                  <span
-                    data-testid="nonteaching-hours-value"
-                    className="text-sm font-bold text-slate-800"
-                  >
-                    {hoursBreakdown.nonTeachingHours} hrs
-                  </span>
-                  <span className="ml-1.5 text-[11px] text-slate-400 font-sans">
-                    (
-                    {Number.isInteger(hoursBreakdown.rawNonTeachingHours)
-                      ? "exactas"
-                      : `${formatHoursDecimalEs(hoursBreakdown.rawNonTeachingHours)} sin aprox.`}
-                    )
-                  </span>
-                </div>
+                <span
+                  data-testid="mineduc-breaks-total"
+                  className="block text-sm font-bold font-mono tabular-nums text-slate-800 mt-0.5"
+                >
+                  {formatMinutesAsHoursMinutes(hoursBreakdown.breakMinutes)}
+                </span>
+                <span className="block text-[10px] text-slate-500 mt-0.5">
+                  {breakDaysSummary || "Sin recreos intermedios"}
+                </span>
+              </div>
+
+              <div className="rounded-md bg-white border border-slate-200 px-3 py-2.5">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  Horas no lectivas
+                </span>
+                <span
+                  data-testid="mineduc-nonteaching-total"
+                  className={`block text-sm font-bold font-mono tabular-nums mt-0.5 ${
+                    hoursBreakdown.hasNegativeNonTeaching
+                      ? "text-red-700"
+                      : "text-slate-900"
+                  }`}
+                >
+                  {formatMinutesAsHoursMinutes(
+                    hoursBreakdown.nonTeachingMinutes
+                  )}
+                </span>
+                <span className="block text-[10px] text-slate-500 mt-0.5">
+                  {hoursBreakdown.hasNegativeNonTeaching
+                    ? "Excede horas de contrato"
+                    : "Diferencia disponible"}
+                </span>
+              </div>
+
+              <div className="rounded-md bg-white border border-slate-200 px-3 py-2.5">
+                <span className="block text-[11px] font-medium text-slate-500">
+                  Máx. oficial MINEDUC
+                </span>
+                <span
+                  data-testid="mineduc-max-cap"
+                  className="block text-sm font-bold font-mono tabular-nums text-slate-800 mt-0.5"
+                >
+                  {hoursBreakdown.mineducMaxPedagogicalHours} hrs ped.
+                </span>
+                <span className="block text-[10px] text-slate-500 font-mono tabular-nums mt-0.5">
+                  {formatMinutesAsHoursMinutes(
+                    hoursBreakdown.mineducMaxPedagogicalHours *
+                      PEDAGOGICAL_HOUR_MINUTES
+                  )}{" "}
+                  en {hoursBreakdown.chronologicalHours}h
+                </span>
               </div>
             </div>
+
+            {hoursBreakdown.exceedsMineducMax && (
+              <div
+                role="status"
+                data-testid="mineduc-warning-max"
+                className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+              >
+                <AlertTriangle
+                  className="h-4 w-4 shrink-0 mt-0.5 text-amber-700"
+                  aria-hidden="true"
+                />
+                <p>
+                  <strong className="font-semibold">
+                    Advertencia MINEDUC:
+                  </strong>{" "}
+                  las {hoursBreakdown.totalLectivasHours} hrs pedagógicas lectivas
+                  {hoursBreakdown.pieHours > 0
+                    ? ` (${hoursBreakdown.lectivasHours} aula + ${hoursBreakdown.pieHours} PIE)`
+                    : ""}{" "}
+                  superan el máximo oficial de{" "}
+                  {hoursBreakdown.mineducMaxPedagogicalHours} hrs para un
+                  contrato de {hoursBreakdown.chronologicalHours} hrs. Puedes
+                  guardar igualmente.
+                </p>
+              </div>
+            )}
+
+            {hoursBreakdown.hasNegativeNonTeaching && (
+              <div
+                role="status"
+                data-testid="mineduc-warning-negative"
+                className="flex items-start gap-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900"
+              >
+                <AlertTriangle
+                  className="h-4 w-4 shrink-0 mt-0.5 text-red-700"
+                  aria-hidden="true"
+                />
+                <p>
+                  <strong className="font-semibold">
+                    Déficit de horas no lectivas:
+                  </strong>{" "}
+                  la suma de clases (
+                  {formatMinutesAsHoursMinutes(hoursBreakdown.lectivasMinutes)})
+                  y recreos (
+                  {formatMinutesAsHoursMinutes(hoursBreakdown.breakMinutes)})
+                  supera el contrato de {hoursBreakdown.chronologicalHours}h en{" "}
+                  {formatMinutesAsHoursMinutes(
+                    Math.abs(hoursBreakdown.nonTeachingMinutes)
+                  )}
+                  .
+                </p>
+              </div>
+            )}
+
+            {showMineducTable && (
+              <div className="border border-slate-200 rounded-md bg-white overflow-hidden">
+                <div className="max-h-52 overflow-y-auto">
+                  <table className="w-full text-[11px] border-collapse">
+                    <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-3 py-1.5 text-left font-semibold">
+                          Contrato (cron.)
+                        </th>
+                        <th className="px-3 py-1.5 text-right font-semibold">
+                          Máx. lectivas (45 min)
+                        </th>
+                        <th className="px-3 py-1.5 text-right font-semibold">
+                          Tiempo aula (cron.)
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
+                      {Array.from({ length: 44 }, (_, i) => 44 - i).map(
+                        (contractH) => {
+                          const maxPed = MINEDUC_65_35_MAX_PED_HOURS[contractH];
+                          const isCurrent =
+                            contractH === hoursBreakdown.chronologicalHours;
+                          return (
+                            <tr
+                              key={contractH}
+                              className={
+                                isCurrent
+                                  ? "bg-[#EDF5F7] text-[#0E4D64] font-semibold"
+                                  : "text-slate-700"
+                              }
+                            >
+                              <td className="px-3 py-1 text-left">
+                                {contractH} h
+                                {isCurrent ? " (actual)" : ""}
+                              </td>
+                              <td className="px-3 py-1 text-right">
+                                {maxPed} hrs ped.
+                              </td>
+                              <td className="px-3 py-1 text-right">
+                                {formatMinutesAsHoursMinutes(
+                                  maxPed * PEDAGOGICAL_HOUR_MINUTES
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        }
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Assigned Courses */}

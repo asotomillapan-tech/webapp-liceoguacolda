@@ -194,6 +194,18 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
         t.hoursRoundingPriority === "non_teaching"
           ? ("non_teaching" as const)
           : ("pedagogical" as const);
+      const lectivasHours =
+        typeof t.lectivasHours === "number" &&
+        Number.isFinite(t.lectivasHours) &&
+        t.lectivasHours >= 0
+          ? Math.min(80, Math.round(t.lectivasHours))
+          : undefined;
+      const piePedagogicalHours =
+        typeof t.piePedagogicalHours === "number" &&
+        Number.isFinite(t.piePedagogicalHours) &&
+        t.piePedagogicalHours >= 0
+          ? Math.min(60, Math.round(t.piePedagogicalHours))
+          : 0;
       return {
         ...t,
         email: typeof t.email === "string" ? t.email : "",
@@ -211,6 +223,8 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
               ? t.homeroomCourseId
               : null,
         chronologicalHours,
+        ...(lectivasHours !== undefined ? { lectivasHours } : {}),
+        piePedagogicalHours,
         hoursRoundingPriority,
         maxWeeklyBlocks: safeMaxBlocks,
         availability: {

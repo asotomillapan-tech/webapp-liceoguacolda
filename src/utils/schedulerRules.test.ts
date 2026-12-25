@@ -5,18 +5,23 @@ import {
   areBlocksConsecutiveOnDay,
   autoGenerateSchedule,
   blockHasCustomDaySchedule,
+  calculateMineducTeacherHoursBreakdown,
   calculateTeacherHoursBreakdown,
   deleteCourseFromSchoolData,
   formatHoursDecimalEs,
+  formatMinutesAsHoursMinutes,
   getBlockScheduleForDay,
   getCourseCoverageStats,
   getCurrentTimeInsertionIndex,
   getDayTimeSpan,
   getDefaultRoomForSubject,
+  getMineducMaxPedagogicalHours,
   getSortedBlocksForDay,
   getSubjectWorkshopSpecialty,
   getTeacherAssignedPedagogicalHours,
   getTeacherHoursBreakdown,
+  getTeacherMineducHoursBreakdown,
+  getTeacherScheduledBreakMinutes,
   isAfternoonBlock,
   parseTimeToMinutes,
   shiftTimeString,
@@ -955,9 +960,89 @@ test("calculateTeacherHoursBreakdown splits 65% pedagogical / 35% non-teaching w
   }
 });
 
-test("validateFullSchedule enforces 65% pedagogical hour capacity according to rounding priority and storage preserves settings", () => {
+test("official MINEDUC calculation converts 45m blocks, subtracts breaks and PIE from contract, and matches Ley 20.903 table", () => {
+  // Official MINEDUC Ley 20.903 65/35 table key anchors
+  assert.equal(getMineducMaxPedagogicalHours(44), 38);
+  assert.equal(getMineducMaxPedagogicalHours(43), 37);
+  assert.equal(getMineducMaxPedagogicalHours(42), 36);
+  assert.equal(getMineducMaxPedagogicalHours(41), 35);
+  assert.equal(getMineducMaxPedagogicalHours(40), 35);
+  assert.equal(getMineducMaxPedagogicalHours(33), 29);
+  assert.equal(getMineducMaxPedagogicalHours(30), 26);
+  assert.equal(getMineducMaxPedagogicalHours(23), 20);
+  assert.equal(getMineducMaxPedagogicalHours(15), 13);
+  assert.equal(getMineducMaxPedagogicalHours(10), 8);
+  assert.equal(getMineducMaxPedagogicalHours(8), 7);
+  assert.equal(getMineducMaxPedagogicalHours(1), 0);
+
+  // User exact example: 44h contract, 38 hrs ped. (28h 30m), 3h 00m breaks -> 12h 30m non-teaching
+  const ex = calculateMineducTeacherHoursBreakdown({
+    chronologicalHours: 44,
+    lectivasHours: 38,
+    pieHours: 0,
+    breakMinutes: 180,
+  });
+  assert.equal(ex.totalLectivasHours, 38);
+  assert.equal(ex.lectivasMinutes, 1710);
+  assert.equal(formatMinutesAsHoursMinutes(ex.lectivasMinutes), "28h 30m");
+  assert.equal(formatMinutesAsHoursMinutes(ex.breakMinutes), "3h 00m");
+  assert.equal(ex.nonTeachingMinutes, 750);
+  assert.equal(formatMinutesAsHoursMinutes(ex.nonTeachingMinutes), "12h 30m");
+  assert.equal(ex.exceedsMineducMax, false);
+  assert.equal(ex.hasNegativeNonTeaching, false);
+
+  // Regular teacher with PIE hours included inside lectivas
+  const withPie = calculateMineducTeacherHoursBreakdown({
+    chronologicalHours: 44,
+    lectivasHours: 36,
+    pieHours: 4,
+    breakMinutes: 120,
+  });
+  assert.equal(withPie.totalLectivasHours, 40);
+  assert.equal(formatMinutesAsHoursMinutes(withPie.lectivasMinutes), "30h 00m");
+  assert.equal(formatMinutesAsHoursMinutes(withPie.nonTeachingMinutes), "12h 00m");
+  assert.equal(withPie.exceedsMineducMax, true);
+  assert.equal(withPie.hasNegativeNonTeaching, false);
+
+  // Negative non-teaching detection
+  const negative = calculateMineducTeacherHoursBreakdown({
+    chronologicalHours: 10,
+    lectivasHours: 14,
+    pieHours: 0,
+    breakMinutes: 30,
+  });
+  assert.equal(negative.hasNegativeNonTeaching, true);
+  assert.equal(formatMinutesAsHoursMinutes(negative.nonTeachingMinutes), "-1h 00m");
+});
+
+test("getTeacherScheduledBreakMinutes counts only break blocks between assigned classes, excludes lunch, and honors per-day schedules", () => {
   const data = createInitialGuacoldaData();
-  // Set t-rel-2 to 10 chronological hours and assign 7 pedagogical hours (3x2h + 1x1h = 7h)
+  // Customize r1 on martes from 10m to 20m (09:30-09:50)
+  const customBlocks = data.blocks.map((b) =>
+    b.id === "r1" ? updateBlockDaySchedule(b, "martes", { startTime: "09:30", endTime: "09:50", enabled: true }) : b
+  );
+  // Lunes: b1 and b2 -> includes r1 (10m) only
+  // Martes: b1 and b5 -> includes r1 (20m) + r2 (15m) = 35m, strictly EXCLUDES alm (45m lunch)
+  // Miercoles: only b1 -> 0m
+  const testEntries = [
+    { id: "e1", courseId: "1A", day: "lunes" as const, blockId: "b1", subjectId: "sub-len", teacherId: "t-len-1" },
+    { id: "e2", courseId: "1A", day: "lunes" as const, blockId: "b2", subjectId: "sub-len", teacherId: "t-len-1" },
+    { id: "e3", courseId: "1A", day: "martes" as const, blockId: "b1", subjectId: "sub-len", teacherId: "t-len-1" },
+    { id: "e4", courseId: "1A", day: "martes" as const, blockId: "b5", subjectId: "sub-len", teacherId: "t-len-1" },
+    { id: "e5", courseId: "1A", day: "miercoles" as const, blockId: "b1", subjectId: "sub-len", teacherId: "t-len-1" },
+  ];
+
+  const breaks = getTeacherScheduledBreakMinutes(testEntries, customBlocks, "t-len-1");
+  assert.equal(breaks.byDay.lunes, 10);
+  assert.equal(breaks.byDay.martes, 35);
+  assert.equal(breaks.byDay.miercoles, 0);
+  assert.equal(breaks.totalMinutes, 45);
+});
+
+test("validateFullSchedule warns when lectivas + PIE exceed official MINEDUC max and storage persists new fields", () => {
+  const data = createInitialGuacoldaData();
+  // t-rel-2 on 10h contract (MINEDUC max = 8 hrs ped.)
+  // 4 classes = 7 hrs ped. (within max 8)
   const testEntries = [
     { id: "c1", courseId: "4A", day: "lunes" as const, blockId: "b1", subjectId: "sub-rel", teacherId: "t-rel-2" },
     { id: "c2", courseId: "4B", day: "martes" as const, blockId: "b1", subjectId: "sub-rel", teacherId: "t-rel-2" },
@@ -969,48 +1054,52 @@ test("validateFullSchedule enforces 65% pedagogical hour capacity according to r
     7
   );
 
-  const dataPrioritizePed = {
+  const withinCap = {
     ...data,
     entries: testEntries,
     teachers: data.teachers.map((t) =>
       t.id === "t-rel-2"
-        ? { ...t, chronologicalHours: 10, hoursRoundingPriority: "pedagogical" as const }
+        ? { ...t, chronologicalHours: 10, lectivasHours: undefined, piePedagogicalHours: 1 }
         : t
     ),
   };
   assert.equal(
-    validateFullSchedule(dataPrioritizePed).some(
+    validateFullSchedule(withinCap).some(
       (v) => v.code === "TEACHER_OVER_CAPACITY" && v.teacherId === "t-rel-2"
     ),
     false,
-    "7 pedagogical hours should fit within 10 chronological hours when prioritizing pedagogical rounding (7 ped / 3 non-teaching)"
+    "7 aula + 1 PIE = 8 hrs ped. should fit within official MINEDUC max of 8 for 10h contract"
   );
 
-  const dataPrioritizeNon = {
+  const overCap = {
     ...data,
     entries: testEntries,
     teachers: data.teachers.map((t) =>
       t.id === "t-rel-2"
-        ? { ...t, chronologicalHours: 10, hoursRoundingPriority: "non_teaching" as const }
+        ? { ...t, chronologicalHours: 10, lectivasHours: 7, piePedagogicalHours: 2 }
         : t
     ),
   };
-  assert.equal(
-    validateFullSchedule(dataPrioritizeNon).some(
-      (v) => v.code === "TEACHER_OVER_CAPACITY" && v.teacherId === "t-rel-2"
-    ),
-    true,
-    "7 pedagogical hours should exceed 10 chronological hours when prioritizing non-teaching rounding (6 ped / 4 non-teaching)"
+  const warnings = validateFullSchedule(overCap).filter(
+    (v) => v.code === "TEACHER_OVER_CAPACITY" && v.teacherId === "t-rel-2"
   );
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].severity, "warning");
+  assert.match(warnings[0].message, /9 hrs pedagógicas lectivas/);
+  assert.match(warnings[0].message, /máximo oficial MINEDUC de 8 hrs/);
 
-  // Storage preserves chronologicalHours & hoursRoundingPriority
-  const normalized = normalizeSchoolData(dataPrioritizeNon);
+  // Storage preserves lectivasHours & piePedagogicalHours
+  const normalized = normalizeSchoolData(overCap);
   assert.ok(normalized);
   const normTeacher = normalized.teachers.find((t) => t.id === "t-rel-2")!;
   assert.equal(normTeacher.chronologicalHours, 10);
-  assert.equal(normTeacher.hoursRoundingPriority, "non_teaching");
-  assert.equal(getTeacherHoursBreakdown(normTeacher).pedagogicalHours, 6);
-  assert.equal(getTeacherHoursBreakdown(normTeacher).nonTeachingHours, 4);
+  assert.equal(normTeacher.lectivasHours, 7);
+  assert.equal(normTeacher.piePedagogicalHours, 2);
+  const normBreakdown = getTeacherMineducHoursBreakdown(
+    normTeacher,
+    normalized.entries,
+    normalized.blocks
+  );
+  assert.equal(normBreakdown.totalLectivasHours, 9);
+  assert.equal(normBreakdown.exceedsMineducMax, true);
 });
-
-

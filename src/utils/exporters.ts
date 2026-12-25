@@ -14,8 +14,8 @@ import {
   getHomeroomTeacherForCourse,
   getSortedBlocks,
   getTeacherAssignedBlocks,
-  getTeacherAssignedPedagogicalHours,
-  getTeacherHoursBreakdown,
+  formatMinutesAsHoursMinutes,
+  getTeacherMineducHoursBreakdown,
 } from "./schedulerRules";
 
 // Lazy-load heavy PDF & Excel libraries only when the user triggers a download
@@ -320,12 +320,11 @@ function renderScheduleAutoTable(
 }
 
 function formatTeacherPdfSubtitle(data: SchoolData, teacher: Teacher): string {
-  const assignedHours = getTeacherAssignedPedagogicalHours(
+  const breakdown = getTeacherMineducHoursBreakdown(
+    teacher,
     data.entries,
-    data.blocks,
-    teacher.id
+    data.blocks
   );
-  const breakdown = getTeacherHoursBreakdown(teacher);
   const roleLabel =
     teacher.role === "diferencial"
       ? "Profesor/a de Educación Diferencial (PIE)"
@@ -333,7 +332,11 @@ function formatTeacherPdfSubtitle(data: SchoolData, teacher: Teacher): string {
   const homeroomCourse = teacher.homeroomCourseId
     ? data.courses.find((c) => c.id === teacher.homeroomCourseId)
     : undefined;
-  return `${roleLabel}${homeroomCourse ? `  ·  Jefatura: ${homeroomCourse.name}` : ""}  ·  Lectivas: ${assignedHours} / ${breakdown.pedagogicalHours} hrs ped.  ·  No lectivas: ${breakdown.nonTeachingHours} hrs  ·  Contrato: ${breakdown.chronologicalHours} hrs cron.`;
+  const pieNote =
+    breakdown.pieHours > 0
+      ? ` (${breakdown.lectivasHours} aula + ${breakdown.pieHours} PIE)`
+      : "";
+  return `${roleLabel}${homeroomCourse ? `  ·  Jefatura: ${homeroomCourse.name}` : ""}  ·  Lectivas: ${breakdown.totalLectivasHours}/${breakdown.mineducMaxPedagogicalHours} hrs ped.${pieNote}  ·  Recreos: ${formatMinutesAsHoursMinutes(breakdown.breakMinutes)}  ·  No lectivas: ${formatMinutesAsHoursMinutes(breakdown.nonTeachingMinutes)}  ·  Contrato: ${breakdown.chronologicalHours}h`;
 }
 
 export async function exportCourseSchedulePDF(
@@ -520,12 +523,16 @@ export async function exportSchoolWorkbookExcel(
     const coursesList = (t.courseIds ?? [])
       .map((cid) => courseMap.get(cid)?.name ?? cid)
       .join(", ");
-    const assignedHours = getTeacherAssignedPedagogicalHours(
+    const breakdown = getTeacherMineducHoursBreakdown(
+      t,
       data.entries,
-      data.blocks,
-      t.id
+      data.blocks
     );
-    const breakdown = getTeacherHoursBreakdown(t);
+    const estadoMineduc = breakdown.hasNegativeNonTeaching
+      ? "Déficit no lectivo"
+      : breakdown.exceedsMineducMax
+        ? "Sobre tope MINEDUC"
+        : "Conforme";
     return {
       Docente: t.name,
       Tipo:
@@ -535,14 +542,15 @@ export async function exportSchoolWorkbookExcel(
       Jefatura: homeroom,
       "Cursos Asignados": coursesList || "Todos los cursos",
       Asignaturas: subjectsList,
-      "Horas Cronológicas": breakdown.chronologicalHours,
-      "Hrs Pedagógicas (65%)": breakdown.pedagogicalHours,
-      "Hrs No Lectivas (35%)": breakdown.nonTeachingHours,
-      "Prioridad Redondeo":
-        breakdown.roundingPriority === "non_teaching"
-          ? "Horas no lectivas"
-          : "Horas pedagógicas",
-      "Hrs Ped. Asignadas": assignedHours,
+      "Contrato (Hrs Cron.)": breakdown.chronologicalHours,
+      "Lectivas Aula (45m)": breakdown.lectivasHours,
+      "Horas PIE (45m)": breakdown.pieHours,
+      "Total Lectivas (45m)": breakdown.totalLectivasHours,
+      "Máx. Oficial MINEDUC": breakdown.mineducMaxPedagogicalHours,
+      "Tiempo Lectivo": formatMinutesAsHoursMinutes(breakdown.lectivasMinutes),
+      "Recreos (Horario)": formatMinutesAsHoursMinutes(breakdown.breakMinutes),
+      "No Lectivas": formatMinutesAsHoursMinutes(breakdown.nonTeachingMinutes),
+      "Estado MINEDUC": estadoMineduc,
       "Bloques Asignados": assigned.length,
       "Bloques Disponibles": totalAvail,
       Observaciones: t.notes ?? "",
@@ -556,10 +564,14 @@ export async function exportSchoolWorkbookExcel(
     { wch: 30 },
     { wch: 42 },
     { wch: 18 },
-    { wch: 20 },
-    { wch: 20 },
-    { wch: 20 },
     { wch: 18 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 20 },
     { wch: 18 },
     { wch: 20 },
     { wch: 40 },

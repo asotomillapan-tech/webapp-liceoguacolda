@@ -179,6 +179,8 @@ export interface Teacher {
   courseIds: string[];
   homeroomCourseId: string | null;
   chronologicalHours?: number;
+  lectivasHours?: number;
+  piePedagogicalHours?: number;
   hoursRoundingPriority?: HoursRoundingPriority;
   maxWeeklyBlocks: number;
   availability: Record<DayOfWeek, string[]>;

@@ -30,8 +30,8 @@ import {
   getCourseCoverageStats,
   getHomeroomTeacherForCourse,
   getSortedBlocks,
-  getTeacherAssignedPedagogicalHours,
-  getTeacherHoursBreakdown,
+  formatMinutesAsHoursMinutes,
+  getTeacherMineducHoursBreakdown,
   isBlockEnabledOnDay,
   isTeacherAvailable,
   validateFullSchedule,
@@ -197,21 +197,16 @@ export function TimetableView({
     ? getHomeroomTeacherForCourse(data.teachers, selectedCourse.id)
     : undefined;
 
-  const teacherAssignedHours = useMemo(
+  const teacherHoursBreakdown = useMemo(
     () =>
       selectedTeacher
-        ? getTeacherAssignedPedagogicalHours(
+        ? getTeacherMineducHoursBreakdown(
+            selectedTeacher,
             data.entries,
-            data.blocks,
-            selectedTeacher.id
+            data.blocks
           )
-        : 0,
-    [data.entries, data.blocks, selectedTeacher]
-  );
-
-  const teacherHoursBreakdown = useMemo(
-    () => (selectedTeacher ? getTeacherHoursBreakdown(selectedTeacher) : null),
-    [selectedTeacher]
+        : null,
+    [selectedTeacher, data.entries, data.blocks]
   );
 
   const teacherAvailableTotal = useMemo(() => {
@@ -598,11 +593,34 @@ export function TimetableView({
                 ·
               </span>
               {teacherHoursBreakdown && (
-                <span className="font-mono tabular-nums font-semibold text-[#111318]">
-                  {teacherAssignedHours}/{teacherHoursBreakdown.pedagogicalHours}{" "}
-                  hrs ped. ({teacherHoursBreakdown.chronologicalHours}h cron. ·{" "}
-                  {teacherHoursBreakdown.nonTeachingHours}h no lect. ·{" "}
-                  {teacherAvailableTotal} blq. disp.)
+                <span
+                  className={`font-mono tabular-nums font-semibold ${
+                    teacherHoursBreakdown.hasNegativeNonTeaching
+                      ? "text-red-700"
+                      : teacherHoursBreakdown.exceedsMineducMax
+                        ? "text-amber-700"
+                        : "text-[#111318]"
+                  }`}
+                >
+                  {teacherHoursBreakdown.totalLectivasHours}/
+                  {teacherHoursBreakdown.mineducMaxPedagogicalHours} hrs ped.
+                  {teacherHoursBreakdown.pieHours > 0
+                    ? ` (${teacherHoursBreakdown.lectivasHours}+${teacherHoursBreakdown.pieHours} PIE)`
+                    : ""}{" "}
+                  · {teacherHoursBreakdown.chronologicalHours}h cron. · Rec.{" "}
+                  {formatMinutesAsHoursMinutes(
+                    teacherHoursBreakdown.breakMinutes
+                  )}{" "}
+                  · No lect.{" "}
+                  {formatMinutesAsHoursMinutes(
+                    teacherHoursBreakdown.nonTeachingMinutes
+                  )}{" "}
+                  · {teacherAvailableTotal} blq. disp.
+                  {teacherHoursBreakdown.exceedsMineducMax
+                    ? " · Sobre tope MINEDUC"
+                    : teacherHoursBreakdown.hasNegativeNonTeaching
+                      ? " · Déficit no lectivo"
+                      : ""}
                 </span>
               )}
             </div>

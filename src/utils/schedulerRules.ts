@@ -772,19 +772,29 @@ export function validateFullSchedule(data: SchoolData): RuleViolation[] {
     }
   }
 
-  // Check teacher capacity warnings against 65% pedagogical hours
+  // Check teacher capacity warnings against official MINEDUC table (45 min + PIE + breaks)
   for (const teacher of data.teachers) {
-    const breakdown = getTeacherHoursBreakdown(teacher);
-    const assignedHours = getTeacherAssignedPedagogicalHours(
+    const breakdown = getTeacherMineducHoursBreakdown(
+      teacher,
       data.entries,
-      data.blocks,
-      teacher.id
+      data.blocks
     );
-    if (assignedHours > breakdown.pedagogicalHours) {
+    const pieSuffix =
+      breakdown.pieHours > 0
+        ? ` (${breakdown.lectivasHours} aula + ${breakdown.pieHours} PIE)`
+        : "";
+    if (breakdown.exceedsMineducMax) {
       allViolations.push({
         code: "TEACHER_OVER_CAPACITY",
         severity: "warning",
-        message: `${teacher.name} tiene ${assignedHours} hrs pedagógicas asignadas (máximo lectivo: ${breakdown.pedagogicalHours} hrs de ${breakdown.chronologicalHours} hrs cronológicas).`,
+        message: `${teacher.name} suma ${breakdown.totalLectivasHours} hrs pedagógicas lectivas${pieSuffix}, superando el máximo oficial MINEDUC de ${breakdown.mineducMaxPedagogicalHours} hrs para un contrato de ${breakdown.chronologicalHours} hrs.`,
+        teacherId: teacher.id,
+      });
+    } else if (breakdown.hasNegativeNonTeaching) {
+      allViolations.push({
+        code: "TEACHER_OVER_CAPACITY",
+        severity: "warning",
+        message: `${teacher.name} presenta horas no lectivas negativas (${formatMinutesAsHoursMinutes(breakdown.nonTeachingMinutes)}): sus clases (${formatMinutesAsHoursMinutes(breakdown.lectivasMinutes)}) más recreos (${formatMinutesAsHoursMinutes(breakdown.breakMinutes)}) exceden su contrato de ${breakdown.chronologicalHours}h.`,
         teacherId: teacher.id,
       });
     }
@@ -867,6 +877,305 @@ export function getTeacherHoursBreakdown(
 export function formatHoursDecimalEs(value: number): string {
   if (Number.isInteger(value)) return String(value);
   return Number(value.toFixed(2)).toString().replace(".", ",");
+}
+
+export const PEDAGOGICAL_HOUR_MINUTES = 45;
+
+/**
+ * Official Chilean MINEDUC table (Ley N.º 20.903, 65/35 general proportion)
+ * mapping weekly chronological contract hours (1..44) to maximum pedagogical
+ * lectivas hours (45 min each).
+ */
+export const MINEDUC_65_35_MAX_PED_HOURS: Record<number, number> = {
+  44: 38,
+  43: 37,
+  42: 36,
+  41: 35,
+  40: 35,
+  39: 34,
+  38: 33,
+  37: 32,
+  36: 31,
+  35: 30,
+  34: 29,
+  33: 29,
+  32: 28,
+  31: 27,
+  30: 26,
+  29: 25,
+  28: 24,
+  27: 23,
+  26: 22,
+  25: 21,
+  24: 20,
+  23: 20,
+  22: 19,
+  21: 18,
+  20: 17,
+  19: 16,
+  18: 15,
+  17: 14,
+  16: 13,
+  15: 13,
+  14: 12,
+  13: 11,
+  12: 10,
+  11: 9,
+  10: 8,
+  9: 7,
+  8: 7,
+  7: 6,
+  6: 5,
+  5: 4,
+  4: 3,
+  3: 2,
+  2: 1,
+  1: 0,
+};
+
+export function getMineducMaxPedagogicalHours(
+  chronologicalHours: number
+): number {
+  const safe = Math.max(
+    0,
+    Math.min(60, Math.round(Number.isFinite(chronologicalHours) ? chronologicalHours : 0))
+  );
+  if (safe === 0) return 0;
+  if (safe <= 44) return MINEDUC_65_35_MAX_PED_HOURS[safe] ?? 0;
+  return Math.floor((safe * 38) / 44);
+}
+
+export function formatMinutesAsHoursMinutes(totalMinutes: number): string {
+  const rounded = Math.round(Number.isFinite(totalMinutes) ? totalMinutes : 0);
+  const sign = rounded < 0 ? "-" : "";
+  const abs = Math.abs(rounded);
+  const hours = Math.floor(abs / 60);
+  const minutes = abs % 60;
+  return `${sign}${hours}h ${String(minutes).padStart(2, "0")}m`;
+}
+
+export interface TeacherBreakCalculation {
+  totalMinutes: number;
+  byDay: Record<DayOfWeek, number>;
+}
+
+/**
+ * Sums minutes of "break" blocks (strictly excluding "lunch" and "class")
+ * located between the teacher's first and last assigned class block on each day,
+ * honoring per-day custom bell schedules.
+ */
+export function getTeacherScheduledBreakMinutes(
+  entries: ScheduleEntry[],
+  blocks: TimeBlock[],
+  teacherId: string
+): TeacherBreakCalculation {
+  const sortedBlocks = [...blocks].sort((a, b) => a.order - b.order);
+  const blockIndexMap = new Map(sortedBlocks.map((b, idx) => [b.id, idx]));
+
+  const byDay: Record<DayOfWeek, number> = {
+    lunes: 0,
+    martes: 0,
+    miercoles: 0,
+    jueves: 0,
+    viernes: 0,
+  };
+
+  let totalMinutes = 0;
+
+  for (const { id: day } of DAYS_OF_WEEK) {
+    let minIdx = Infinity;
+    let maxIdx = -1;
+
+    for (const entry of entries) {
+      if (entry.day !== day) continue;
+      if (entry.teacherId !== teacherId && entry.supportTeacherId !== teacherId) {
+        continue;
+      }
+      const idx = blockIndexMap.get(entry.blockId);
+      if (idx === undefined) continue;
+      const block = sortedBlocks[idx];
+      if (!block || !isBlockEnabledOnDay(block, day)) continue;
+      if (idx < minIdx) minIdx = idx;
+      if (idx > maxIdx) maxIdx = idx;
+    }
+
+    if (maxIdx <= minIdx) continue;
+
+    let dayBreakMinutes = 0;
+    for (let i = minIdx + 1; i < maxIdx; i++) {
+      const candidate = sortedBlocks[i];
+      if (candidate.kind !== "break") continue;
+      if (!isBlockEnabledOnDay(candidate, day)) continue;
+      const sched = getBlockScheduleForDay(candidate, day);
+      const start = parseTimeToMinutes(sched.startTime);
+      const end = parseTimeToMinutes(sched.endTime);
+      if (start !== null && end !== null && end > start) {
+        dayBreakMinutes += end - start;
+      }
+    }
+
+    byDay[day] = dayBreakMinutes;
+    totalMinutes += dayBreakMinutes;
+  }
+
+  return { totalMinutes, byDay };
+}
+
+export interface MineducTeacherHoursBreakdown {
+  chronologicalHours: number;
+  contractMinutes: number;
+  lectivasHours: number;
+  pieHours: number;
+  totalLectivasHours: number;
+  scheduledClassHours: number;
+  lectivasMinutes: number;
+  breakMinutes: number;
+  breakMinutesByDay: Record<DayOfWeek, number>;
+  nonTeachingMinutes: number;
+  mineducMaxPedagogicalHours: number;
+  exceedsMineducMax: boolean;
+  hasNegativeNonTeaching: boolean;
+  hasManualLectivas: boolean;
+}
+
+export function calculateMineducTeacherHoursBreakdown(params: {
+  chronologicalHours: number;
+  lectivasHours: number;
+  pieHours: number;
+  breakMinutes: number;
+  scheduledClassHours?: number;
+  breakMinutesByDay?: Record<DayOfWeek, number>;
+  hasManualLectivas?: boolean;
+}): MineducTeacherHoursBreakdown {
+  const safeChrono = Math.max(
+    1,
+    Math.min(
+      60,
+      Math.round(
+        Number.isFinite(params.chronologicalHours)
+          ? params.chronologicalHours
+          : 44
+      )
+    )
+  );
+  const safeLectivas = Math.max(
+    0,
+    Math.min(
+      80,
+      Math.round(Number.isFinite(params.lectivasHours) ? params.lectivasHours : 0)
+    )
+  );
+  const safePie = Math.max(
+    0,
+    Math.min(
+      60,
+      Math.round(Number.isFinite(params.pieHours) ? params.pieHours : 0)
+    )
+  );
+  const safeBreakMinutes = Math.max(
+    0,
+    Math.round(Number.isFinite(params.breakMinutes) ? params.breakMinutes : 0)
+  );
+  const scheduledClassHours = Math.max(
+    0,
+    Math.round(
+      Number.isFinite(params.scheduledClassHours ?? safeLectivas)
+        ? (params.scheduledClassHours ?? safeLectivas)
+        : safeLectivas
+    )
+  );
+
+  const contractMinutes = safeChrono * 60;
+  const totalLectivasHours = safeLectivas + safePie;
+  const lectivasMinutes = totalLectivasHours * PEDAGOGICAL_HOUR_MINUTES;
+  const nonTeachingMinutes = contractMinutes - (lectivasMinutes + safeBreakMinutes);
+  const mineducMaxPedagogicalHours = getMineducMaxPedagogicalHours(safeChrono);
+
+  return {
+    chronologicalHours: safeChrono,
+    contractMinutes,
+    lectivasHours: safeLectivas,
+    pieHours: safePie,
+    totalLectivasHours,
+    scheduledClassHours,
+    lectivasMinutes,
+    breakMinutes: safeBreakMinutes,
+    breakMinutesByDay: params.breakMinutesByDay ?? {
+      lunes: 0,
+      martes: 0,
+      miercoles: 0,
+      jueves: 0,
+      viernes: 0,
+    },
+    nonTeachingMinutes,
+    mineducMaxPedagogicalHours,
+    exceedsMineducMax: totalLectivasHours > mineducMaxPedagogicalHours,
+    hasNegativeNonTeaching: nonTeachingMinutes < 0,
+    hasManualLectivas: Boolean(params.hasManualLectivas),
+  };
+}
+
+export function getTeacherMineducHoursBreakdown(
+  teacher: Pick<
+    Teacher,
+    | "id"
+    | "chronologicalHours"
+    | "lectivasHours"
+    | "piePedagogicalHours"
+    | "maxWeeklyBlocks"
+  >,
+  entries: ScheduleEntry[],
+  blocks: TimeBlock[],
+  overrides?: {
+    chronologicalHours?: number;
+    lectivasHours?: number;
+    piePedagogicalHours?: number;
+  }
+): MineducTeacherHoursBreakdown {
+  const scheduledClassHours = getTeacherAssignedPedagogicalHours(
+    entries,
+    blocks,
+    teacher.id
+  );
+  const breakCalc = getTeacherScheduledBreakMinutes(entries, blocks, teacher.id);
+
+  const chrono =
+    overrides?.chronologicalHours !== undefined
+      ? overrides.chronologicalHours
+      : typeof teacher.chronologicalHours === "number" &&
+          teacher.chronologicalHours > 0
+        ? teacher.chronologicalHours
+        : deriveChronologicalHoursFromLegacyBlocks(teacher.maxWeeklyBlocks);
+
+  const hasManualLectivas =
+    overrides?.lectivasHours !== undefined
+      ? true
+      : typeof teacher.lectivasHours === "number" && teacher.lectivasHours >= 0;
+
+  const lectivas =
+    overrides?.lectivasHours !== undefined
+      ? overrides.lectivasHours
+      : typeof teacher.lectivasHours === "number" && teacher.lectivasHours >= 0
+        ? teacher.lectivasHours
+        : scheduledClassHours;
+
+  const pie =
+    overrides?.piePedagogicalHours !== undefined
+      ? overrides.piePedagogicalHours
+      : typeof teacher.piePedagogicalHours === "number" &&
+          teacher.piePedagogicalHours >= 0
+        ? teacher.piePedagogicalHours
+        : 0;
+
+  return calculateMineducTeacherHoursBreakdown({
+    chronologicalHours: chrono,
+    lectivasHours: lectivas,
+    pieHours: pie,
+    breakMinutes: breakCalc.totalMinutes,
+    scheduledClassHours,
+    breakMinutesByDay: breakCalc.byDay,
+    hasManualLectivas,
+  });
 }
 
 export function getTeacherAssignedPedagogicalHours(
@@ -1214,7 +1523,18 @@ export function autoGenerateSchedule(
         st.id
       );
       const slotHours = blockHoursMap.get(blockId) ?? 2;
-      const maxPedHours = getTeacherHoursBreakdown(st).pedagogicalHours;
+      const chronoHours =
+        typeof st.chronologicalHours === "number" && st.chronologicalHours > 0
+          ? st.chronologicalHours
+          : deriveChronologicalHoursFromLegacyBlocks(st.maxWeeklyBlocks);
+      const pieExtra =
+        typeof st.piePedagogicalHours === "number" && st.piePedagogicalHours > 0
+          ? st.piePedagogicalHours
+          : 0;
+      const maxPedHours = Math.max(
+        0,
+        getMineducMaxPedagogicalHours(chronoHours) - pieExtra
+      );
       if (currentHours + slotHours > maxPedHours) return false;
       const check = validateAssignment(
         { ...data, entries: entriesSnapshot },
