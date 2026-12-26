@@ -286,7 +286,7 @@ export function OverviewView({ data, lastSavedAt }: OverviewViewProps) {
       {
         specialty: "atencion_parvulos",
         title: "At. Párvulos",
-        subtitle: "4º Medio TP",
+        subtitle: "Párvulos · 3º y 4º",
         ...BENTO_PALETTE[4],
       },
     ];

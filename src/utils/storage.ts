@@ -8,8 +8,15 @@ import {
   SubjectPlanType,
   TimeBlock,
 } from "../types/schedule";
-import { createInitialGuacoldaData } from "../data/seedGuacolda";
 import {
+  DEFAULT_COURSES,
+  DEFAULT_REQUIREMENTS,
+  DEFAULT_SUBJECTS,
+  DEFAULT_TEACHERS,
+  createInitialGuacoldaData,
+} from "../data/seedGuacolda";
+import {
+  autoGenerateSchedule,
   deriveChronologicalHoursFromLegacyBlocks,
   isBlockEnabledOnDay,
   parseTimeToMinutes,
@@ -18,6 +25,7 @@ import {
 const STORAGE_KEY = "liceo_guacolda_horarios_v4";
 const META_KEY = "liceo_guacolda_horarios_meta_v4";
 const SNAPSHOTS_KEY = "liceo_guacolda_snapshots_v1";
+const MIG_3D_PARVULOS_KEY = "liceo_guacolda_mig_3d_parvulos_v1";
 
 const IDB_NAME = "LiceoGuacoldaHorariosDB";
 const IDB_VERSION = 1;
@@ -300,6 +308,163 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
   };
 }
 
+/**
+ * Non-destructive migration that ensures 3º Medio Atención de Párvulos exists as
+ * 3º Medio D (id: "3D", 42h official plan).
+ * - If a previous snapshot stored it as "3C", renames it in-place to "3D" preserving all entries.
+ * - If no 3º Medio Atención de Párvulos course exists yet, adds "3D" from the official seed.
+ */
+export function migrateAddThirdYearParvulos(data: SchoolData): {
+  data: SchoolData;
+  changed: boolean;
+} {
+  const has3D = data.courses.some((c) => c.id === "3D");
+  const legacy3C = data.courses.find(
+    (c) => c.id === "3C" && c.grade === 3 && c.specialty === "atencion_parvulos"
+  );
+  if (legacy3C && !has3D) {
+    const courses = data.courses.map((c) =>
+      c.id === "3C" ? { ...c, id: "3D", name: "3º Medio D", section: "D" } : c
+    );
+    const teachers = data.teachers.map((t) => {
+      const nextCourseIds = t.courseIds.map((cid) => (cid === "3C" ? "3D" : cid));
+      const nextHomeroom = t.homeroomCourseId === "3C" ? "3D" : t.homeroomCourseId;
+      const nextNotes = t.notes
+        ?.replace(/3º Medio C/g, "3º Medio D")
+        .replace(/3ºC/g, "3ºD");
+      return {
+        ...t,
+        courseIds: nextCourseIds,
+        homeroomCourseId: nextHomeroom,
+        notes: nextNotes,
+      };
+    });
+    const requirements = data.requirements.map((r) =>
+      r.courseId === "3C" ? { ...r, courseId: "3D" } : r
+    );
+    const entries = data.entries.map((e) =>
+      e.courseId === "3C" ? { ...e, courseId: "3D" } : e
+    );
+    return {
+      data: {
+        ...data,
+        courses,
+        teachers,
+        requirements,
+        entries,
+      },
+      changed: true,
+    };
+  }
+
+  const hasThirdYearParvulos = data.courses.some(
+    (c) => c.grade === 3 && c.specialty === "atencion_parvulos"
+  );
+  if (hasThirdYearParvulos) {
+    return { data, changed: false };
+  }
+
+  const course3D = DEFAULT_COURSES.find((c) => c.id === "3D");
+  if (!course3D) return { data, changed: false };
+
+  const courses = [...data.courses, { ...course3D }];
+
+  // Ensure all required subjects (sub-p3-* and sub-tp-csm) exist
+  const existingSubjectIds = new Set(data.subjects.map((s) => s.id));
+  const required3DReqs = DEFAULT_REQUIREMENTS.filter((r) => r.courseId === "3D");
+  const neededSubjectIds = new Set(required3DReqs.map((r) => r.subjectId));
+  const missingSubjects = DEFAULT_SUBJECTS.filter(
+    (s) => neededSubjectIds.has(s.id) && !existingSubjectIds.has(s.id)
+  ).map((s) => ({ ...s, planTypes: [...s.planTypes] }));
+  const subjects = [...data.subjects, ...missingSubjects];
+
+  // Ensure t-par-2 exists and existing teachers mapped to 3D include "3D" in courseIds
+  const seedTeacher3DMap = new Set(
+    DEFAULT_TEACHERS.filter((t) => t.courseIds.includes("3D")).map((t) => t.id)
+  );
+  const existingTeacherIds = new Set(data.teachers.map((t) => t.id));
+  const teachers = data.teachers.map((t) => {
+    if (!seedTeacher3DMap.has(t.id)) return t;
+    const nextCourseIds =
+      t.courseIds.length > 0 && !t.courseIds.includes("3D")
+        ? [...t.courseIds, "3D"]
+        : t.courseIds;
+    const nextSubjectIds =
+      t.id === "t-pie-3" && !t.subjectIds.includes("sub-p3-mat")
+        ? [...t.subjectIds, "sub-p3-mat"]
+        : t.subjectIds;
+    return {
+      ...t,
+      courseIds: nextCourseIds,
+      subjectIds: nextSubjectIds,
+    };
+  });
+
+  const seedPar2 = DEFAULT_TEACHERS.find((t) => t.id === "t-par-2");
+  if (seedPar2 && !existingTeacherIds.has(seedPar2.id)) {
+    const enabledForDay = (day: DayOfWeek) =>
+      data.blocks
+        .filter((b) => b.kind === "class" && isBlockEnabledOnDay(b, day))
+        .map((b) => b.id);
+    teachers.push({
+      ...seedPar2,
+      subjectIds: [...seedPar2.subjectIds],
+      courseIds: [...seedPar2.courseIds],
+      availability: {
+        lunes: enabledForDay("lunes"),
+        martes: enabledForDay("martes"),
+        miercoles: enabledForDay("miercoles"),
+        jueves: enabledForDay("jueves"),
+        viernes: enabledForDay("viernes"),
+      },
+    });
+  }
+
+  // Append 3D official requirements (avoid duplicates if partially present)
+  const existing3DSubjs = new Set(
+    data.requirements.filter((r) => r.courseId === "3D").map((r) => r.subjectId)
+  );
+  const addedReqs = required3DReqs
+    .filter((r) => !existing3DSubjs.has(r.subjectId))
+    .map((r) => ({ ...r }));
+  const requirements = [...data.requirements, ...addedReqs];
+
+  const merged: SchoolData = {
+    ...data,
+    courses,
+    subjects,
+    teachers,
+    requirements,
+  };
+
+  // Fill only missing slots so existing placed schedules stay untouched
+  const filled = autoGenerateSchedule(merged, { keepExisting: true });
+  return {
+    data: {
+      ...merged,
+      entries: filled.entries,
+    },
+    changed: true,
+  };
+}
+
+function applyOneTime3DMigration(data: SchoolData): SchoolData {
+  if (typeof window === "undefined") return data;
+  try {
+    if (window.localStorage.getItem(MIG_3D_PARVULOS_KEY) === "1") {
+      return data;
+    }
+    const { data: migrated, changed } = migrateAddThirdYearParvulos(data);
+    window.localStorage.setItem(MIG_3D_PARVULOS_KEY, "1");
+    if (changed) {
+      saveSchoolData(migrated);
+    }
+    return migrated;
+  } catch {
+    return data;
+  }
+}
+
 export function parseSchoolDataBackupJson(jsonText: string): SchoolData | null {
   try {
     const parsed = JSON.parse(jsonText);
@@ -393,7 +558,8 @@ export function loadSchoolData(): SchoolData {
       return createInitialGuacoldaData();
     }
     const normalized = normalizeSchoolData(JSON.parse(raw));
-    return normalized ?? createInitialGuacoldaData();
+    if (!normalized) return createInitialGuacoldaData();
+    return applyOneTime3DMigration(normalized);
   } catch {
     return createInitialGuacoldaData();
   }
@@ -409,7 +575,7 @@ export async function hydrateSchoolDataFromLocalDB(): Promise<PersistedEnvelope 
   const normalized = normalizeSchoolData(env.data);
   if (!normalized) return null;
   return {
-    data: normalized,
+    data: applyOneTime3DMigration(normalized),
     savedAt: env.savedAt,
   };
 }

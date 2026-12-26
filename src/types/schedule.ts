@@ -62,7 +62,8 @@ export function getAllowedSpecialtiesForGrade(
   grade: 1 | 2 | 3 | 4
 ): SpecialtyType[] {
   if (grade <= 2) return ["plan_general"];
-  if (grade === 3) return ["gastronomia_cocina", "atencion_enfermeria"];
+  if (grade === 3)
+    return ["gastronomia_cocina", "atencion_enfermeria", "atencion_parvulos"];
   return [
     "gastronomia_cocina",
     "atencion_enfermeria",

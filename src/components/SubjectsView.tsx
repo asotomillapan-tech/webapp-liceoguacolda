@@ -64,7 +64,7 @@ const PLAN_CHECKBOX_META: Record<
   },
   atencion_parvulos: {
     label: "Diferenciado · Atención de Párvulos",
-    scope: "4º Medio",
+    scope: "3º y 4º Medio",
   },
 };
 

@@ -29,11 +29,16 @@ import {
   validateAssignment,
   validateFullSchedule,
 } from "./schedulerRules";
-import { normalizeSchoolData, parseSchoolDataBackupJson } from "./storage";
+import {
+  migrateAddThirdYearParvulos,
+  normalizeSchoolData,
+  parseSchoolDataBackupJson,
+} from "./storage";
+import { getAllowedSpecialtiesForGrade } from "../types/schedule";
 
 test("official Plan de Estudio Guacolda assigns exactly 42 pedagogical hours per course (20h General + 22h Especialidad in 3º–4º)", () => {
   const data = createInitialGuacoldaData();
-  assert.equal(data.courses.length, 8);
+  assert.equal(data.courses.length, 9);
 
   for (const course of data.courses) {
     const cov = getCourseCoverageStats(data, course.id);
@@ -64,7 +69,7 @@ test("official Plan de Estudio Guacolda assigns exactly 42 pedagogical hours per
   }
 });
 
-test("initial Guacolda auto-generated schedule places all 336 pedagogical hours with zero errors and zero over-capacity warnings", () => {
+test("initial Guacolda auto-generated schedule places all 378 pedagogical hours with zero errors and zero over-capacity warnings", () => {
   const data = createInitialGuacoldaData();
   const blockHours = new Map(data.blocks.map((b) => [b.id, b.pedagogicalHours]));
   const totalPlacedHours = data.entries.reduce(
@@ -73,8 +78,8 @@ test("initial Guacolda auto-generated schedule places all 336 pedagogical hours 
   );
   assert.equal(
     totalPlacedHours,
-    336,
-    `Expected 336 total pedagogical hours across 8 courses, got ${totalPlacedHours}`
+    378,
+    `Expected 378 total pedagogical hours across 9 courses, got ${totalPlacedHours}`
   );
 
   const violations = validateFullSchedule(data);
@@ -268,7 +273,7 @@ test("validates Educación Diferencial (PIE) co-teaching clashes and availabilit
   );
 });
 
-test("autoGenerateSchedule rebuilds all 8 Guacolda courses (odd-hour and even-hour subjects) with 0 unplaced and 0 errors", () => {
+test("autoGenerateSchedule rebuilds all 9 Guacolda courses (odd-hour and even-hour subjects) with 0 unplaced and 0 errors", () => {
   const data = createInitialGuacoldaData();
 
   const grade3Specs = new Set(
@@ -276,7 +281,7 @@ test("autoGenerateSchedule rebuilds all 8 Guacolda courses (odd-hour and even-ho
   );
   assert.deepEqual(
     [...grade3Specs].sort(),
-    ["atencion_enfermeria", "gastronomia_cocina"]
+    ["atencion_enfermeria", "atencion_parvulos", "gastronomia_cocina"]
   );
 
   const grade4Specs = new Set(
@@ -1103,3 +1108,107 @@ test("validateFullSchedule warns when lectivas + PIE exceed official MINEDUC max
   assert.equal(normBreakdown.totalLectivasHours, 9);
   assert.equal(normBreakdown.exceedsMineducMax, true);
 });
+
+test("3º Medio D Atención de Párvulos matches official Plan de Estudio 2021, avoids workshop clashes with 4ºD, and migrates legacy caches cleanly", () => {
+  assert.ok(getAllowedSpecialtiesForGrade(3).includes("atencion_parvulos"));
+
+  const data = createInitialGuacoldaData();
+  const course3D = data.courses.find((c) => c.id === "3D");
+  assert.ok(course3D, "Expected 3º Medio D course");
+  assert.equal(course3D.name, "3º Medio D");
+  assert.equal(course3D.section, "D");
+  assert.equal(course3D.grade, 3);
+  assert.equal(course3D.specialty, "atencion_parvulos");
+  assert.equal(course3D.room, "Sala 207");
+
+  // Official Plan de Estudio 2021 (page 3): 20h General + 22h Especialidad = 42h
+  const expectedHours: Record<string, number> = {
+    "sub-len": 3,
+    "sub-map": 2,
+    "sub-ing": 2,
+    "sub-mat": 3,
+    "sub-ciu": 2,
+    "sub-fil": 2,
+    "sub-ccp": 2,
+    "sub-efi": 2,
+    "sub-rel": 1,
+    "sub-ccu": 1,
+    "sub-p3-mat": 6,
+    "sub-p3-mus": 4,
+    "sub-p3-fam": 2,
+    "sub-p3-rec": 4,
+    "sub-p3-sal": 4,
+    "sub-tp-csm": 2,
+  };
+  const reqs3D = data.requirements.filter((r) => r.courseId === "3D");
+  assert.equal(reqs3D.length, Object.keys(expectedHours).length);
+  for (const [subjId, hrs] of Object.entries(expectedHours)) {
+    const req = reqs3D.find((r) => r.subjectId === subjId);
+    assert.ok(req, `Missing requirement ${subjId} for 3D`);
+    assert.equal(req.weeklyHours, hrs, `Expected ${hrs}h for ${subjId} in 3D`);
+  }
+
+  // Sala Taller Párvulos exclusivity between 3D (sub-p3-mat) and 4D (sub-p4-act, sub-p4-hig)
+  const workshopEntries3D = data.entries.filter(
+    (e) => e.courseId === "3D" && e.subjectId === "sub-p3-mat"
+  );
+  const workshopEntries4D = data.entries.filter(
+    (e) =>
+      e.courseId === "4D" &&
+      (e.subjectId === "sub-p4-act" || e.subjectId === "sub-p4-hig")
+  );
+  assert.ok(workshopEntries3D.length > 0);
+  assert.ok(workshopEntries4D.length > 0);
+  const slots4D = new Set(workshopEntries4D.map((e) => `${e.day}|${e.blockId}`));
+  for (const entry3D of workshopEntries3D) {
+    assert.equal(
+      slots4D.has(`${entry3D.day}|${entry3D.blockId}`),
+      false,
+      `3ºD and 4ºD collided in Sala Taller Párvulos at ${entry3D.day} ${entry3D.blockId}`
+    );
+  }
+
+  // Non-destructive migration from an existing 8-course snapshot
+  const legacy8 = deleteCourseFromSchoolData(data, "3D");
+  assert.ok(legacy8);
+  assert.equal(legacy8.courses.length, 8);
+  const migrated = migrateAddThirdYearParvulos(legacy8);
+  assert.equal(migrated.changed, true);
+  assert.equal(migrated.data.courses.length, 9);
+  assert.equal(getCourseCoverageStats(migrated.data, "3D").percent, 100);
+  // Running again is a no-op
+  const secondPass = migrateAddThirdYearParvulos(migrated.data);
+  assert.equal(secondPass.changed, false);
+
+  // In-place rename migration from a legacy cached 3C Atención de Párvulos snapshot
+  const legacyWith3C = {
+    ...data,
+    courses: data.courses.map((c) =>
+      c.id === "3D" ? { ...c, id: "3C", name: "3º Medio C", section: "C" } : c
+    ),
+    teachers: data.teachers.map((t) => ({
+      ...t,
+      courseIds: t.courseIds.map((cid) => (cid === "3D" ? "3C" : cid)),
+      homeroomCourseId: t.homeroomCourseId === "3D" ? "3C" : t.homeroomCourseId,
+    })),
+    requirements: data.requirements.map((r) =>
+      r.courseId === "3D" ? { ...r, courseId: "3C" } : r
+    ),
+    entries: data.entries.map((e) =>
+      e.courseId === "3D" ? { ...e, courseId: "3C" } : e
+    ),
+  };
+  const renamed = migrateAddThirdYearParvulos(legacyWith3C);
+  assert.equal(renamed.changed, true);
+  assert.equal(renamed.data.courses.some((c) => c.id === "3C"), false);
+  const renamedCourse = renamed.data.courses.find((c) => c.id === "3D");
+  assert.ok(renamedCourse);
+  assert.equal(renamedCourse.name, "3º Medio D");
+  assert.equal(renamedCourse.section, "D");
+  assert.equal(getCourseCoverageStats(renamed.data, "3D").percent, 100);
+  assert.equal(
+    renamed.data.teachers.find((t) => t.id === "t-par-2")?.homeroomCourseId,
+    "3D"
+  );
+});
+
