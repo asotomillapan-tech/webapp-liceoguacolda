@@ -4,9 +4,11 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
   BarChart3,
+  Bell,
   BookOpen,
   Calendar,
   CalendarCheck,
+  CalendarDays,
   ChevronLeft,
   ClipboardList,
   Clock,
@@ -21,10 +23,18 @@ import {
   SlidersHorizontal,
   Users,
 } from "lucide-react";
-import { SYSTEM_ROLE_LABELS, SystemRole, ViewSimulationState } from "../types/schedule";
+import {
+  AcademicCalendarEvent,
+  InstitutionalNotification,
+  PersonalNote,
+  SYSTEM_ROLE_LABELS,
+  SystemRole,
+  ViewSimulationState,
+} from "../types/schedule";
 import { AuthUser, DbMode } from "../utils/api";
 import { OfflineIndicator, PWAInstallButton } from "./PWAInstallButton";
 import { GuacoldaCrest } from "./GuacoldaCrest";
+import { NotificationBellDrawer } from "./NotificationCenter";
 
 interface AppShellProps {
   currentUser: AuthUser;
@@ -36,6 +46,12 @@ interface AppShellProps {
   notice: string | null;
   activeView: ViewSimulationState;
   activeTeacherName: string | null;
+  notifications: InstitutionalNotification[];
+  calendarEvents: AcademicCalendarEvent[];
+  personalNotes: PersonalNote[];
+  todayIso: string;
+  onNotificationsChanged: (next: InstitutionalNotification[]) => void;
+  onNotify: (msg: string) => void;
   onResetView: () => void;
   onLogout: () => void;
   children: ReactNode;
@@ -45,6 +61,7 @@ const MANAGEMENT_ROUTES = [
   { path: "/profesores", label: "Profesores", icon: Users },
   { path: "/asignaturas", label: "Asignaturas", icon: BookOpen },
   { path: "/jornada", label: "Jornada", icon: Clock },
+  { path: "/notificaciones", label: "Notificaciones", icon: Bell },
   { path: "/configuracion", label: "Cuentas y Vista", icon: SlidersHorizontal },
 ] as const;
 
@@ -249,6 +266,24 @@ function getRouteMeta(pathname: string, roleMode: SystemRole): {
       dockId: "gestion",
     };
   }
+  if (pathname.startsWith("/calendario")) {
+    return {
+      title: "Calendario Escolar",
+      subtitle: "Inicio/término del año, días sin clases y cambios de actividades",
+      showBack: true,
+      isManagement: false,
+      dockId: null,
+    };
+  }
+  if (pathname.startsWith("/notificaciones")) {
+    return {
+      title: "Notificaciones y Avisos",
+      subtitle: "Envíos inmediatos, programados y plantillas institucionales",
+      showBack: true,
+      isManagement: true,
+      dockId: "gestion",
+    };
+  }
   if (pathname.startsWith("/reportes")) {
     return {
       title: "Descargas y Respaldo",
@@ -302,6 +337,12 @@ export function AppShell({
   notice,
   activeView,
   activeTeacherName,
+  notifications,
+  calendarEvents,
+  personalNotes,
+  todayIso,
+  onNotificationsChanged,
+  onNotify,
   onResetView,
   onLogout,
   children,
@@ -408,6 +449,16 @@ export function AppShell({
               <PWAInstallButton compact />
             </div>
 
+            <NotificationBellDrawer
+              notifications={notifications}
+              calendarEvents={calendarEvents}
+              personalNotes={personalNotes}
+              todayIso={todayIso}
+              showAdminShortcut={showAdminTechStatus}
+              onNotificationsChanged={onNotificationsChanged}
+              onNotify={onNotify}
+            />
+
             {/* Institutional Menu Dropdown */}
             <div className="relative" ref={menuRef}>
               <button
@@ -505,8 +556,24 @@ export function AppShell({
                         <Calendar className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
                         <span>Horarios</span>
                       </Link>
+                      <Link
+                        to="/calendario"
+                        role="menuitem"
+                        className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                      >
+                        <CalendarDays className="h-4 w-4 text-[#A5000E]" aria-hidden="true" />
+                        <span>Calendario Escolar</span>
+                      </Link>
                       {showAdminTechStatus && (
                         <>
+                          <Link
+                            to="/notificaciones"
+                            role="menuitem"
+                            className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                          >
+                            <Bell className="h-4 w-4 text-[#A5000E]" aria-hidden="true" />
+                            <span>Enviar Notificaciones</span>
+                          </Link>
                           <Link
                             to="/configuracion"
                             role="menuitem"

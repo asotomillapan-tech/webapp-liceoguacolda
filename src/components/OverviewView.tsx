@@ -9,6 +9,7 @@ import {
   Calendar,
   CalendarCheck,
   CalendarClock,
+  CalendarDays,
   CheckCircle2,
   ClipboardList,
   Clock,
@@ -20,6 +21,9 @@ import {
   Users,
 } from "lucide-react";
 import {
+  ACADEMIC_EVENT_KIND_LABELS,
+  AcademicCalendarEvent,
+  AcademicCalendarSettings,
   DAYS_OF_WEEK,
   DayOfWeek,
   DailyAttendanceRecord,
@@ -65,6 +69,8 @@ interface OverviewViewProps {
   attendanceRecords?: DailyAttendanceRecord[];
   supportActions?: IndividualSupportAction[];
   personalNotes?: PersonalNote[];
+  calendarSettings?: AcademicCalendarSettings;
+  calendarEvents?: AcademicCalendarEvent[];
   todayIso?: string;
   onPersonalNotesChanged?: (next: PersonalNote[]) => void;
   onToggleReminderStatus?: (action: IndividualSupportAction) => void;
@@ -226,6 +232,8 @@ export function OverviewView({
   attendanceRecords = [],
   supportActions = [],
   personalNotes = [],
+  calendarSettings,
+  calendarEvents = [],
   todayIso,
   onPersonalNotesChanged,
   onToggleReminderStatus,
@@ -536,6 +544,87 @@ export function OverviewView({
 
   const handleSafeNotesChanged = onPersonalNotesChanged ?? (() => {});
   const handleSafeNotify = onNotify ?? (() => {});
+
+  const upcomingCalendarEvents = useMemo(
+    () =>
+      calendarEvents
+        .filter((ev) => ev.endDate >= effectiveTodayIso)
+        .sort((a, b) => a.startDate.localeCompare(b.startDate))
+        .slice(0, 4),
+    [calendarEvents, effectiveTodayIso]
+  );
+
+  const renderAcademicCalendarCard = () => (
+    <div className="rounded-[24px] sm:rounded-[26px] bg-white border border-black/8 p-4 sm:p-5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="h-9 w-9 rounded-xl bg-[#FDF2F2] text-[#A5000E] flex items-center justify-center shrink-0">
+            <CalendarDays className="h-4.5 w-4.5" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="font-display text-sm sm:text-base font-bold text-[#111318]">
+              Calendario Escolar {calendarSettings?.academicYear ?? data.academicYear}
+            </h3>
+            <p className="text-[11px] text-[#6B7280] font-mono tabular-nums truncate">
+              {calendarSettings
+                ? `Ingreso ${formatShortDateEs(calendarSettings.startDate)} · Término ${formatShortDateEs(calendarSettings.endDate)}`
+                : "Fechas institucionales, días sin clases y cambios de actividades"}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate("/calendario")}
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#111318] text-white text-[11px] font-semibold hover:bg-[#262932] transition-colors whitespace-nowrap shrink-0"
+        >
+          <span>{isAdminView ? "Gestionar" : "Ver calendario"}</span>
+          <ArrowRight className="h-3 w-3" aria-hidden="true" />
+        </button>
+      </div>
+
+      {upcomingCalendarEvents.length === 0 ? (
+        <p className="text-xs text-[#6B7280] rounded-2xl bg-[#F6F7F9] px-4 py-3">
+          No hay días sin clases ni cambios de actividades próximos registrados.
+        </p>
+      ) : (
+        <ul className="divide-y divide-black/6 rounded-2xl border border-black/8 overflow-hidden bg-[#FCFCFD]">
+          {upcomingCalendarEvents.map((ev) => {
+            const isActiveToday =
+              ev.startDate <= effectiveTodayIso && ev.endDate >= effectiveTodayIso;
+            const rangeText =
+              ev.startDate === ev.endDate
+                ? formatShortDateEs(ev.startDate)
+                : `${formatShortDateEs(ev.startDate)} – ${formatShortDateEs(ev.endDate)}`;
+            const badgeColor =
+              ev.kind === "sin_clases"
+                ? "text-[#A5000E]"
+                : ev.kind === "cambio_actividades"
+                  ? "text-[#B45309]"
+                  : ev.kind === "reunion"
+                    ? "text-[#5B21B6]"
+                    : "text-[#1D4ED8]";
+            return (
+              <li
+                key={ev.id}
+                className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="font-bold text-[#111318] truncate">{ev.title}</p>
+                  <p className={`text-[11px] font-semibold truncate ${badgeColor}`}>
+                    {ACADEMIC_EVENT_KIND_LABELS[ev.kind]}
+                    {ev.description ? ` · ${ev.description}` : ""}
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] font-semibold text-[#4B5563] tabular-nums whitespace-nowrap shrink-0">
+                  {isActiveToday ? "Hoy" : rangeText}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
 
   const renderDayTabs = () => (
     <div
@@ -940,6 +1029,8 @@ export function OverviewView({
 
           {isProfesorJefe && renderSupportRemindersCard()}
 
+          {renderAcademicCalendarCard()}
+
           {/* Compact Role-Scoped Quick Actions (Zero Turso Status) */}
           <div className="rounded-[24px] bg-[#F6F7F9] p-4 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs font-semibold text-[#4B5563]">
@@ -1291,6 +1382,8 @@ export function OverviewView({
             onNotesChanged={handleSafeNotesChanged}
             onNotify={handleSafeNotify}
           />
+
+          {renderAcademicCalendarCard()}
         </section>
       </div>
     );
@@ -1699,6 +1792,8 @@ export function OverviewView({
           onNotesChanged={handleSafeNotesChanged}
           onNotify={handleSafeNotify}
         />
+
+        {renderAcademicCalendarCard()}
 
         {/* Turso Cloud Persistence Strip — Strictly Admin Only */}
         <div className="rounded-[24px] sm:rounded-[26px] bg-white border border-black/8 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">

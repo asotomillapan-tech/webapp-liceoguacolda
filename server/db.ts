@@ -125,6 +125,55 @@ const SCHEMA_SQL = `
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS academic_calendar_settings (
+    academic_year INTEGER PRIMARY KEY,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS academic_calendar_events (
+    id TEXT PRIMARY KEY,
+    academic_year INTEGER NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('sin_clases', 'cambio_actividades', 'hito', 'reunion')),
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    notify_all INTEGER NOT NULL DEFAULT 1,
+    created_by_user_id TEXT NOT NULL,
+    created_by_name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('evaluaciones', 'cambio_actividades', 'reunion', 'calendario', 'general')),
+    template_key TEXT,
+    audience_type TEXT NOT NULL CHECK (audience_type IN ('all', 'roles', 'users')),
+    target_roles_json TEXT,
+    target_user_ids_json TEXT,
+    scheduled_for TEXT NOT NULL,
+    dispatched INTEGER NOT NULL DEFAULT 0,
+    dispatched_at TEXT,
+    created_by_user_id TEXT NOT NULL,
+    created_by_name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS notification_reads (
+    notification_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    read_at TEXT NOT NULL,
+    PRIMARY KEY (notification_id, user_id),
+    FOREIGN KEY (notification_id) REFERENCES notifications(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
   CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
   CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
@@ -134,6 +183,9 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_support_student ON individual_support_actions(student_id);
   CREATE INDEX IF NOT EXISTS idx_support_status_date ON individual_support_actions(status, scheduled_date);
   CREATE INDEX IF NOT EXISTS idx_personal_notes_user ON personal_notes(user_id, pinned, due_date);
+  CREATE INDEX IF NOT EXISTS idx_calendar_events_year_date ON academic_calendar_events(academic_year, start_date);
+  CREATE INDEX IF NOT EXISTS idx_notifications_dispatch ON notifications(dispatched, scheduled_for);
+  CREATE INDEX IF NOT EXISTS idx_notification_reads_user ON notification_reads(user_id);
 `;
 
 async function migrateUsersTableIfNeeded(db: Client): Promise<void> {

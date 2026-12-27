@@ -1,6 +1,7 @@
 import {
   AttendanceStatus,
   IndividualSupportAction,
+  InstitutionalNotification,
   PersonalNote,
   SemesterNumber,
   SystemRole,
@@ -83,6 +84,19 @@ export type RealtimeServerEvent =
   | {
       type: "user:updated";
       user: AuthUser;
+    }
+  | {
+      type: "calendar:updated";
+      academicYear: number;
+      actorUserId: string;
+    }
+  | {
+      type: "notification:received";
+      notification: InstitutionalNotification;
+    }
+  | {
+      type: "notification:deleted";
+      id: string;
     }
   | {
       type: "session:revoked";

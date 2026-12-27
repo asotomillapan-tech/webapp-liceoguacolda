@@ -16,20 +16,25 @@ import {
 import {
   type AccountRole,
   authenticateRequest,
+  authenticateToken,
   checkLoginRateLimit,
   clearLoginFailures,
+  clearRememberSessionCookie,
   countAdminUsers,
   createSessionForUser,
   createUserAccount,
   deleteUserAccount,
+  extractRememberCookieToken,
   findUserByEmailWithHash,
   getAuthStatus,
   getEnvAdminConfig,
+  hashToken,
   listUsers,
   normalizeAssignedCourseIds,
   normalizeEmail,
   recordLoginFailure,
   revokeSession,
+  setRememberSessionCookie,
   syncEnvAdminAccount,
   updateUserAccount,
   validateRole,
@@ -60,14 +65,33 @@ import {
   validateNoteColor,
 } from "./personalNotes.ts";
 import {
+  createAcademicCalendarEvent,
+  deleteAcademicCalendarEvent,
+  getAcademicCalendarForYear,
+  updateAcademicCalendarEvent,
+  upsertAcademicCalendarSettings,
+} from "./academicCalendar.ts";
+import {
+  createNotificationRecord,
+  deleteNotificationById,
+  dispatchDueScheduledNotifications,
+  listAllAdminNotifications,
+  listNotificationsForUser,
+  markAllNotificationsReadForUser,
+  markNotificationRead,
+} from "./notifications.ts";
+import {
   type StoredSchoolPayload,
   getTeacherHomeroomCourseId,
   getTeacherVisibleCourseIds,
   scopeSchoolDataForUser,
 } from "./schoolScope.ts";
 import {
+  broadcastAcademicCalendarUpdated,
   broadcastAttendanceUpdated,
   broadcastGradeUpdated,
+  broadcastNotificationDeleted,
+  broadcastNotificationDispatched,
   broadcastPersonalNoteEvent,
   broadcastSchoolUpdated,
   broadcastSupportEvent,
@@ -213,6 +237,7 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         return;
       }
 
+      const rememberMe = Boolean(req.body?.rememberMe);
       const user = await createUserAccount({
         email,
         name,
@@ -220,7 +245,12 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         linkedTeacherId: null,
         password,
       });
-      const session = await createSessionForUser(user.id);
+      const session = await createSessionForUser(user.id, { rememberMe });
+      if (rememberMe) {
+        setRememberSessionCookie(req, res, session.token);
+      } else {
+        clearRememberSessionCookie(req, res);
+      }
       res.status(201).json({
         token: session.token,
         expiresAt: session.expiresAt,
@@ -276,7 +306,13 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       }
 
       clearLoginFailures(ipKey);
-      const session = await createSessionForUser(found.user.id);
+      const rememberMe = Boolean(req.body?.rememberMe);
+      const session = await createSessionForUser(found.user.id, { rememberMe });
+      if (rememberMe) {
+        setRememberSessionCookie(req, res, session.token);
+      } else {
+        clearRememberSessionCookie(req, res);
+      }
       res.json({
         token: session.token,
         expiresAt: session.expiresAt,
@@ -284,6 +320,31 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       });
     } catch {
       res.status(500).json({ error: "Error al iniciar sesión." });
+    }
+  });
+
+  // Restore remembered session from HttpOnly cookie (never stored in localStorage)
+  app.get("/api/auth/session", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const cookieToken = extractRememberCookieToken(req);
+      if (!cookieToken) {
+        res.json({ authenticated: false });
+        return;
+      }
+      const session = await authenticateToken(cookieToken);
+      if (!session) {
+        clearRememberSessionCookie(req, res);
+        res.json({ authenticated: false });
+        return;
+      }
+      res.json({
+        authenticated: true,
+        token: cookieToken,
+        user: session.user,
+      });
+    } catch {
+      res.json({ authenticated: false });
     }
   });
 
@@ -295,6 +356,11 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       if (auth) {
         await revokeSession(auth.tokenHash);
       }
+      const cookieToken = extractRememberCookieToken(req);
+      if (cookieToken) {
+        await revokeSession(hashToken(cookieToken));
+      }
+      clearRememberSessionCookie(req, res);
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: "No se pudo cerrar la sesión." });
@@ -1526,6 +1592,280 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: "No se pudo eliminar la nota." });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Academic Calendar (visible to all authenticated roles, editable by Admin)
+  // -------------------------------------------------------------------------
+  app.get("/api/academic-calendar", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const defaultYear = getChileTodayInfo().year;
+      const yearParam =
+        typeof req.query.year === "string"
+          ? Number.parseInt(req.query.year, 10)
+          : defaultYear;
+      const year =
+        Number.isInteger(yearParam) && yearParam >= 2020 && yearParam <= 2050
+          ? yearParam
+          : defaultYear;
+      const calendar = await getAcademicCalendarForYear(year);
+      res.json(calendar);
+    } catch (err) {
+      res.status(503).json({ error: sanitizeDbError(err) });
+    }
+  });
+
+  app.put("/api/academic-calendar/settings", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth || auth.user.role !== "administrador") {
+        res.status(auth ? 403 : 401).json({
+          error: "Solo Administración puede modificar el calendario académico.",
+        });
+        return;
+      }
+      const academicYear = Number(req.body?.academicYear ?? getChileTodayInfo().year);
+      const startDate = String(req.body?.startDate ?? "");
+      const endDate = String(req.body?.endDate ?? "");
+      const settings = await upsertAcademicCalendarSettings({
+        academicYear,
+        startDate,
+        endDate,
+        updatedBy: auth.user.name,
+      });
+      broadcastAcademicCalendarUpdated({
+        academicYear: settings.academicYear,
+        actorUserId: auth.user.id,
+      });
+      res.json({ settings });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "No se pudieron guardar las fechas del año escolar.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.post("/api/academic-calendar/events", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth || auth.user.role !== "administrador") {
+        res.status(auth ? 403 : 401).json({
+          error: "Solo Administración puede crear eventos del calendario académico.",
+        });
+        return;
+      }
+      const event = await createAcademicCalendarEvent({
+        academicYear: Number(req.body?.academicYear ?? getChileTodayInfo().year),
+        startDate: String(req.body?.startDate ?? ""),
+        endDate: req.body?.endDate ? String(req.body.endDate) : undefined,
+        kind: req.body?.kind,
+        title: String(req.body?.title ?? ""),
+        description: typeof req.body?.description === "string" ? req.body.description : "",
+        notifyAll: req.body?.notifyAll !== false,
+        createdByUserId: auth.user.id,
+        createdByName: auth.user.name,
+      });
+      broadcastAcademicCalendarUpdated({
+        academicYear: event.academicYear,
+        actorUserId: auth.user.id,
+      });
+      res.status(201).json({ event });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "No se pudo crear el evento.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.patch("/api/academic-calendar/events/:id", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth || auth.user.role !== "administrador") {
+        res.status(auth ? 403 : 401).json({
+          error: "Solo Administración puede modificar eventos del calendario académico.",
+        });
+        return;
+      }
+      const updated = await updateAcademicCalendarEvent(req.params.id, {
+        startDate: typeof req.body?.startDate === "string" ? req.body.startDate : undefined,
+        endDate: typeof req.body?.endDate === "string" ? req.body.endDate : undefined,
+        kind: req.body?.kind,
+        title: typeof req.body?.title === "string" ? req.body.title : undefined,
+        description: typeof req.body?.description === "string" ? req.body.description : undefined,
+        notifyAll: typeof req.body?.notifyAll === "boolean" ? req.body.notifyAll : undefined,
+      });
+      if (!updated) {
+        res.status(404).json({ error: "Evento no encontrado." });
+        return;
+      }
+      broadcastAcademicCalendarUpdated({
+        academicYear: updated.academicYear,
+        actorUserId: auth.user.id,
+      });
+      res.json({ event: updated });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "No se pudo actualizar el evento.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.delete("/api/academic-calendar/events/:id", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth || auth.user.role !== "administrador") {
+        res.status(auth ? 403 : 401).json({
+          error: "Solo Administración puede eliminar eventos del calendario académico.",
+        });
+        return;
+      }
+      const deleted = await deleteAcademicCalendarEvent(req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: "Evento no encontrado." });
+        return;
+      }
+      broadcastAcademicCalendarUpdated({
+        academicYear: getChileTodayInfo().year,
+        actorUserId: auth.user.id,
+      });
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: "No se pudo eliminar el evento." });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Institutional Notifications (in-app + Web/PWA + Admin broadcast/scheduler)
+  // -------------------------------------------------------------------------
+  app.get("/api/notifications", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const delivered = await dispatchDueScheduledNotifications();
+      for (const n of delivered) {
+        broadcastNotificationDispatched(n);
+      }
+      const notifications = await listNotificationsForUser(auth.user);
+      res.json({ notifications });
+    } catch (err) {
+      res.status(503).json({ error: sanitizeDbError(err) });
+    }
+  });
+
+  app.post("/api/notifications/read-all", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      await markAllNotificationsReadForUser(auth.user);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: "No se pudieron marcar las notificaciones." });
+    }
+  });
+
+  app.post("/api/notifications/:id/read", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      await markNotificationRead(req.params.id, auth.user.id);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: "No se pudo marcar la notificación." });
+    }
+  });
+
+  app.get("/api/admin/notifications", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth || auth.user.role !== "administrador") {
+        res.status(auth ? 403 : 401).json({
+          error: "Solo Administración puede gestionar avisos institucionales.",
+        });
+        return;
+      }
+      const delivered = await dispatchDueScheduledNotifications();
+      for (const n of delivered) {
+        broadcastNotificationDispatched(n);
+      }
+      const notifications = await listAllAdminNotifications();
+      res.json({ notifications });
+    } catch (err) {
+      res.status(503).json({ error: sanitizeDbError(err) });
+    }
+  });
+
+  app.post("/api/admin/notifications", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth || auth.user.role !== "administrador") {
+        res.status(auth ? 403 : 401).json({
+          error: "Solo Administración puede enviar o programar notificaciones.",
+        });
+        return;
+      }
+      const created = await createNotificationRecord({
+        title: String(req.body?.title ?? ""),
+        body: String(req.body?.body ?? ""),
+        category: req.body?.category,
+        templateKey: typeof req.body?.templateKey === "string" ? req.body.templateKey : null,
+        audienceType: req.body?.audienceType ?? "all",
+        targetRoles: Array.isArray(req.body?.targetRoles) ? req.body.targetRoles : null,
+        targetUserIds: Array.isArray(req.body?.targetUserIds) ? req.body.targetUserIds : null,
+        scheduledFor: typeof req.body?.scheduledFor === "string" ? req.body.scheduledFor : null,
+        createdByUserId: auth.user.id,
+        createdByName: auth.user.name,
+      });
+      if (created.dispatched) {
+        broadcastNotificationDispatched(created);
+      }
+      res.status(201).json({ notification: created });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "No se pudo crear la notificación.";
+      res.status(400).json({ error: msg });
+    }
+  });
+
+  app.delete("/api/admin/notifications/:id", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth || auth.user.role !== "administrador") {
+        res.status(auth ? 403 : 401).json({
+          error: "Solo Administración puede eliminar o cancelar notificaciones.",
+        });
+        return;
+      }
+      const deleted = await deleteNotificationById(req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: "Notificación no encontrada." });
+        return;
+      }
+      broadcastNotificationDeleted(req.params.id);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: "No se pudo eliminar la notificación." });
     }
   });
 

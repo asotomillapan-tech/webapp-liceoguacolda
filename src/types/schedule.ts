@@ -328,6 +328,78 @@ export interface PersonalNote {
   updatedAt: string;
 }
 
+export type AcademicCalendarEventKind =
+  | "sin_clases"
+  | "cambio_actividades"
+  | "hito"
+  | "reunion";
+
+export const ACADEMIC_EVENT_KIND_LABELS: Record<AcademicCalendarEventKind, string> = {
+  sin_clases: "Sin clases / Feriado",
+  cambio_actividades: "Cambio de actividades",
+  hito: "Hito académico",
+  reunion: "Reunión / Consejo",
+};
+
+export interface AcademicCalendarSettings {
+  academicYear: number;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface AcademicCalendarEvent {
+  id: string;
+  academicYear: number;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  kind: AcademicCalendarEventKind;
+  title: string;
+  description: string;
+  notifyAll: boolean;
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NotificationCategory =
+  | "evaluaciones"
+  | "cambio_actividades"
+  | "reunion"
+  | "calendario"
+  | "general";
+
+export const NOTIFICATION_CATEGORY_LABELS: Record<NotificationCategory, string> = {
+  evaluaciones: "Evaluaciones y notas",
+  cambio_actividades: "Cambio de actividades",
+  reunion: "Reunión / Consejo",
+  calendario: "Calendario escolar",
+  general: "Aviso institucional",
+};
+
+export type NotificationAudienceType = "all" | "roles" | "users";
+
+export interface InstitutionalNotification {
+  id: string;
+  title: string;
+  body: string;
+  category: NotificationCategory;
+  templateKey: string | null;
+  audienceType: NotificationAudienceType;
+  targetRoles: SystemRole[] | null;
+  targetUserIds: string[] | null;
+  scheduledFor: string;
+  dispatched: boolean;
+  dispatchedAt: string | null;
+  createdByUserId: string;
+  createdByName: string;
+  createdAt: string;
+  isRead?: boolean;
+  readAt?: string | null;
+}
+
 export interface ViewSimulationState {
   mode: SystemRole;
   activeTeacherId: string | null;

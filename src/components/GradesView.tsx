@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  DailyAttendanceRecord,
   GradePeriod,
   SPECIALTY_LABELS,
   SchoolData,
@@ -29,6 +30,11 @@ import {
   ViewSimulationState,
   isSpecialtySubject,
 } from "../types/schedule";
+import {
+  computeStudentAttendanceStats,
+  formatPercent,
+  getLocalChileTodayIso,
+} from "../utils/attendanceRules";
 import {
   StudentCourseSummary,
   buildGradeLookup,
@@ -59,6 +65,8 @@ import { sortCoursesByLevel } from "../utils/schedulerRules";
 interface GradesViewProps {
   data: SchoolData;
   activeView: ViewSimulationState;
+  attendanceRecords?: DailyAttendanceRecord[];
+  todayIso?: string;
   onSetGrade: (
     studentId: string,
     courseId: string,
@@ -135,6 +143,8 @@ function RiskStatusCell({ summary }: { summary: StudentCourseSummary }) {
 export function GradesView({
   data,
   activeView,
+  attendanceRecords = [],
+  todayIso,
   onSetGrade,
   onAddColumn,
   onRemoveLastEmptyColumn,
@@ -1255,9 +1265,33 @@ export function GradesView({
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              <div className="rounded-xl bg-[#F6F7F9] px-4 py-3 text-xs text-[#374151]">
-                {activeInspectedSummary.risk.detail}
-              </div>
+              {(() => {
+                const asOfIso = todayIso || getLocalChileTodayIso();
+                const att = computeStudentAttendanceStats(
+                  attendanceRecords,
+                  activeInspectedSummary.student.id,
+                  { courseId: effectiveCourse.id, untilDateIso: asOfIso }
+                );
+                return (
+                  <div className="rounded-xl bg-[#F6F7F9] px-4 py-3 text-xs text-[#374151] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span>{activeInspectedSummary.risk.detail}</span>
+                    <span
+                      className={`font-mono tabular-nums font-semibold whitespace-nowrap ${
+                        att.totalDays === 0
+                          ? "text-[#6B7280]"
+                          : att.isLowAttendance
+                            ? "text-[#A5000E]"
+                            : "text-[#15803D]"
+                      }`}
+                    >
+                      Asistencia a la fecha:{" "}
+                      {att.totalDays === 0
+                        ? "Sin registros"
+                        : `${formatPercent(att.percent)} (${att.presentCount}/${att.totalDays})`}
+                    </span>
+                  </div>
+                );
+              })()}
               <table className="w-full border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-black/10 text-[#4B5563]">
@@ -1322,7 +1356,9 @@ export function GradesView({
                   void exportStudentReportPDF(
                     data,
                     effectiveCourse.id,
-                    activeInspectedSummary.student.id
+                    activeInspectedSummary.student.id,
+                    attendanceRecords,
+                    todayIso
                   )
                 }
                 className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-1.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-xs font-semibold text-white"

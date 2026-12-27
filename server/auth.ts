@@ -39,7 +39,10 @@ const VALID_ROLES = new Set<AccountRole>([
   "docente",
 ]);
 
-const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours standard session
+const REMEMBER_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days persistent session
+export const REMEMBER_COOKIE_NAME = "guacolda_session";
+export const REMEMBER_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 
 // In-memory login attempt limiter (per IP) to deter brute-force guesses
 const failedLoginBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -210,7 +213,10 @@ export async function getAuthStatus(): Promise<{
   };
 }
 
-export async function createSessionForUser(userId: string): Promise<{
+export async function createSessionForUser(
+  userId: string,
+  options?: { rememberMe?: boolean }
+): Promise<{
   token: string;
   expiresAt: string;
 }> {
@@ -218,7 +224,8 @@ export async function createSessionForUser(userId: string): Promise<{
   const rawToken = crypto.randomBytes(32).toString("base64url");
   const tokenHash = hashToken(rawToken);
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
+  const ttlMs = options?.rememberMe ? REMEMBER_SESSION_TTL_MS : SESSION_TTL_MS;
+  const expiresAt = new Date(now.getTime() + ttlMs).toISOString();
 
   // Opportunistic expired session cleanup
   await db.execute({
@@ -243,6 +250,73 @@ export async function revokeSession(tokenHash: string): Promise<void> {
     sql: "DELETE FROM sessions WHERE token_hash = ?",
     args: [tokenHash],
   });
+}
+
+function isSecureRequest(req: express.Request): boolean {
+  if (req.secure) return true;
+  const proto = req.headers["x-forwarded-proto"];
+  if (typeof proto === "string") {
+    return proto.split(",")[0].trim().toLowerCase() === "https";
+  }
+  return false;
+}
+
+export function setRememberSessionCookie(
+  req: express.Request,
+  res: express.Response,
+  rawToken: string
+): void {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${REMEMBER_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+    "Path=/",
+    "HttpOnly",
+    `Max-Age=${REMEMBER_COOKIE_MAX_AGE_SECONDS}`,
+  ];
+  if (secure) {
+    parts.push("SameSite=None", "Secure", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+
+export function clearRememberSessionCookie(
+  req: express.Request,
+  res: express.Response
+): void {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${REMEMBER_COOKIE_NAME}=`,
+    "Path=/",
+    "HttpOnly",
+    "Max-Age=0",
+  ];
+  if (secure) {
+    parts.push("SameSite=None", "Secure", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+
+export function extractRememberCookieToken(req: express.Request): string | null {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader || typeof cookieHeader !== "string") return null;
+  const pairs = cookieHeader.split(";");
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf("=");
+    if (eqIdx < 0) continue;
+    const key = pair.slice(0, eqIdx).trim();
+    if (key !== REMEMBER_COOKIE_NAME) continue;
+    try {
+      const val = decodeURIComponent(pair.slice(eqIdx + 1).trim());
+      return val.length >= 16 ? val : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function extractBearerToken(req: express.Request): string | null {

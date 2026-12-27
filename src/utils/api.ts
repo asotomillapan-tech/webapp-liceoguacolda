@@ -1,7 +1,13 @@
 import {
+  AcademicCalendarEvent,
+  AcademicCalendarEventKind,
+  AcademicCalendarSettings,
   AttendanceStatus,
   DailyAttendanceRecord,
   IndividualSupportAction,
+  InstitutionalNotification,
+  NotificationAudienceType,
+  NotificationCategory,
   PersonalNote,
   PersonalNoteColor,
   SchoolData,
@@ -99,9 +105,11 @@ export async function bootstrapAdmin(input: {
   email: string;
   name: string;
   password: string;
+  rememberMe?: boolean;
 }): Promise<{ token: string; expiresAt: string; user: AuthUser }> {
   const res = await fetch("/api/auth/bootstrap-admin", {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
@@ -111,19 +119,34 @@ export async function bootstrapAdmin(input: {
 export async function loginWithPassword(input: {
   email: string;
   password: string;
+  rememberMe?: boolean;
 }): Promise<{ token: string; expiresAt: string; user: AuthUser }> {
   const res = await fetch("/api/auth/login", {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
   return parseJsonOrThrow(res);
 }
 
+export async function restoreRememberedSession(): Promise<{
+  authenticated: boolean;
+  token?: string;
+  user?: AuthUser;
+}> {
+  const res = await fetch("/api/auth/session", {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) return { authenticated: false };
+  return parseJsonOrThrow(res);
+}
+
 export async function logoutSession(): Promise<void> {
-  if (!inMemoryToken) return;
   await fetch("/api/auth/logout", {
     method: "POST",
+    credentials: "include",
     headers: getAuthHeaders(),
   }).catch(() => {
     // Best-effort revoke
@@ -418,5 +441,166 @@ export async function deletePersonalNoteApi(id: string): Promise<void> {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+// ---------------------------------------------------------------------------
+// Academic Calendar API
+// ---------------------------------------------------------------------------
+export async function fetchAcademicCalendar(year?: number): Promise<{
+  settings: AcademicCalendarSettings;
+  events: AcademicCalendarEvent[];
+}> {
+  const qs = year ? `?year=${encodeURIComponent(String(year))}` : "";
+  const res = await fetch(`/api/academic-calendar${qs}`, {
+    cache: "no-store",
+    headers: getAuthHeaders(),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function saveAcademicCalendarSettingsApi(input: {
+  academicYear: number;
+  startDate: string;
+  endDate: string;
+}): Promise<AcademicCalendarSettings> {
+  const res = await fetch("/api/academic-calendar/settings", {
+    method: "PUT",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  const body = await parseJsonOrThrow<{ settings: AcademicCalendarSettings }>(res);
+  return body.settings;
+}
+
+export async function createAcademicCalendarEventApi(input: {
+  academicYear: number;
+  startDate: string;
+  endDate?: string;
+  kind: AcademicCalendarEventKind;
+  title: string;
+  description?: string;
+  notifyAll?: boolean;
+}): Promise<AcademicCalendarEvent> {
+  const res = await fetch("/api/academic-calendar/events", {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  const body = await parseJsonOrThrow<{ event: AcademicCalendarEvent }>(res);
+  return body.event;
+}
+
+export async function updateAcademicCalendarEventApi(
+  id: string,
+  patch: {
+    startDate?: string;
+    endDate?: string;
+    kind?: AcademicCalendarEventKind;
+    title?: string;
+    description?: string;
+    notifyAll?: boolean;
+  }
+): Promise<AcademicCalendarEvent> {
+  const res = await fetch(
+    `/api/academic-calendar/events/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      headers: getAuthHeaders(),
+      body: JSON.stringify(patch),
+    }
+  );
+  const body = await parseJsonOrThrow<{ event: AcademicCalendarEvent }>(res);
+  return body.event;
+}
+
+export async function deleteAcademicCalendarEventApi(id: string): Promise<void> {
+  const res = await fetch(
+    `/api/academic-calendar/events/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+      headers: getAuthHeaders(),
+    }
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+// ---------------------------------------------------------------------------
+// Institutional Notifications API
+// ---------------------------------------------------------------------------
+export async function fetchUserNotifications(): Promise<
+  InstitutionalNotification[]
+> {
+  const res = await fetch("/api/notifications", {
+    cache: "no-store",
+    headers: getAuthHeaders(),
+  });
+  const body = await parseJsonOrThrow<{
+    notifications: InstitutionalNotification[];
+  }>(res);
+  return body.notifications;
+}
+
+export async function markNotificationReadApi(id: string): Promise<void> {
+  const res = await fetch(
+    `/api/notifications/${encodeURIComponent(id)}/read`,
+    {
+      method: "POST",
+      headers: getAuthHeaders(),
+    }
+  );
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+export async function markAllNotificationsReadApi(): Promise<void> {
+  const res = await fetch("/api/notifications/read-all", {
+    method: "POST",
+    headers: getAuthHeaders(),
+  });
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+export async function fetchAdminNotifications(): Promise<
+  InstitutionalNotification[]
+> {
+  const res = await fetch("/api/admin/notifications", {
+    cache: "no-store",
+    headers: getAuthHeaders(),
+  });
+  const body = await parseJsonOrThrow<{
+    notifications: InstitutionalNotification[];
+  }>(res);
+  return body.notifications;
+}
+
+export async function createAdminNotificationApi(input: {
+  title: string;
+  body: string;
+  category?: NotificationCategory;
+  templateKey?: string | null;
+  audienceType: NotificationAudienceType;
+  targetRoles?: SystemRole[] | null;
+  targetUserIds?: string[] | null;
+  scheduledFor?: string | null;
+}): Promise<InstitutionalNotification> {
+  const res = await fetch("/api/admin/notifications", {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  const body = await parseJsonOrThrow<{
+    notification: InstitutionalNotification;
+  }>(res);
+  return body.notification;
+}
+
+export async function deleteAdminNotificationApi(id: string): Promise<void> {
+  const res = await fetch(
+    `/api/admin/notifications/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+      headers: getAuthHeaders(),
+    }
+  );
   await parseJsonOrThrow<{ ok: boolean }>(res);
 }

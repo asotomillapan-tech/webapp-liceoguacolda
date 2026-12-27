@@ -139,7 +139,7 @@ export interface StudentAttendanceStats {
 export function computeStudentAttendanceStats(
   records: DailyAttendanceRecord[],
   studentId: string,
-  options?: { courseId?: string; month?: string }
+  options?: { courseId?: string; month?: string; untilDateIso?: string }
 ): StudentAttendanceStats {
   let presentCount = 0;
   let absentCount = 0;
@@ -147,6 +147,7 @@ export function computeStudentAttendanceStats(
     if (r.studentId !== studentId) continue;
     if (options?.courseId && r.courseId !== options.courseId) continue;
     if (options?.month && !r.dateIso.startsWith(options.month)) continue;
+    if (options?.untilDateIso && r.dateIso > options.untilDateIso) continue;
     if (r.status === "P") presentCount += 1;
     else if (r.status === "A") absentCount += 1;
   }

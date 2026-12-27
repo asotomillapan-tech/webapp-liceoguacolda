@@ -38,6 +38,7 @@ export function LoginView({
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,8 +54,8 @@ export function LoginView({
     setSubmitting(true);
     try {
       const res = isSetup
-        ? await bootstrapAdmin({ email, name, password })
-        : await loginWithPassword({ email, password });
+        ? await bootstrapAdmin({ email, name, password, rememberMe })
+        : await loginWithPassword({ email, password, rememberMe });
       setAuthToken(res.token);
       onAuthenticated(res.user);
     } catch (err) {
@@ -276,6 +277,24 @@ export function LoginView({
                     />
                   </div>
                 )}
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none pt-0.5">
+                  <input
+                    id="login-remember-me"
+                    type="checkbox"
+                    checked={rememberMe}
+                    onChange={(e) => setRememberMe(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-black/20 accent-[#A5000E] shrink-0"
+                  />
+                  <span className="text-xs text-[#374151] leading-snug">
+                    <span className="font-semibold text-[#111318] block">
+                      Mantener sesión iniciada
+                    </span>
+                    <span className="text-[11px] text-[#6B7280]">
+                      Mantiene tu acceso abierto en este dispositivo hasta que cierres sesión.
+                    </span>
+                  </span>
+                </label>
 
                 <button
                   type="submit"

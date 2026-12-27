@@ -10,11 +10,14 @@ import {
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  AcademicCalendarEvent,
+  AcademicCalendarSettings,
   Course,
   CourseSubjectRequirement,
   DAYS_OF_WEEK,
   DailyAttendanceRecord,
   IndividualSupportAction,
+  InstitutionalNotification,
   PersonalNote,
   ScheduleEntry,
   SchoolData,
@@ -46,22 +49,31 @@ import {
   AuthStatusResponse,
   AuthUser,
   DbMode,
+  fetchAcademicCalendar,
   fetchAttendanceMeta,
   fetchAttendanceRecords,
   fetchAuthStatus,
   fetchPersonalNotes,
   fetchRemoteSchoolData,
   fetchSupportActions,
+  fetchUserNotifications,
   getAuthToken,
   logoutSession,
+  restoreRememberedSession,
   saveRemoteGradeMutation,
   saveRemoteSchoolData,
+  setAuthToken,
   updateSupportActionApi,
 } from "./utils/api";
 import {
   type RealtimeServerEvent,
   connectRealtimeClient,
 } from "./utils/realtimeClient";
+import {
+  hasNotifiedKey,
+  markNotifiedKey,
+  showWebOrAppNotification,
+} from "./utils/browserNotifications";
 import { getLocalChileTodayIso } from "./utils/attendanceRules";
 import {
   addCourseToSchoolData,
@@ -143,6 +155,16 @@ const SupportHistoryView = lazy(() =>
     default: m.SupportHistoryView,
   }))
 );
+const AcademicCalendarView = lazy(() =>
+  import("./components/AcademicCalendarView").then((m) => ({
+    default: m.AcademicCalendarView,
+  }))
+);
+const AdminNotificationsView = lazy(() =>
+  import("./components/NotificationCenter").then((m) => ({
+    default: m.AdminNotificationsView,
+  }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -185,6 +207,26 @@ export default function App() {
   );
   const [supportActions, setSupportActions] = useState<IndividualSupportAction[]>([]);
   const [personalNotes, setPersonalNotes] = useState<PersonalNote[]>([]);
+  const [academicCalendar, setAcademicCalendar] = useState<{
+    settings: AcademicCalendarSettings;
+    events: AcademicCalendarEvent[];
+  }>(() => {
+    const year = new Date().getFullYear();
+    return {
+      settings: {
+        academicYear: year,
+        startDate: `${year}-03-04`,
+        endDate: `${year}-12-11`,
+        updatedAt: "",
+        updatedBy: null,
+        updatedByName: null,
+      },
+      events: [],
+    };
+  });
+  const [userNotifications, setUserNotifications] = useState<
+    InstitutionalNotification[]
+  >([]);
   const [remoteDataReady, setRemoteDataReady] = useState(false);
 
   const isFirstMountRef = useRef(true);
@@ -226,6 +268,17 @@ export default function App() {
       setAuthStatus(status);
       setDbMode(status.dbMode);
       setTursoConfigured(status.tursoConfigured);
+
+      // Restore remembered session securely from HttpOnly cookie if present
+      if (!status.needsAdminSetup && !getAuthToken()) {
+        const restored = await restoreRememberedSession().catch(() => ({
+          authenticated: false as const,
+        }));
+        if (restored.authenticated && restored.token && restored.user) {
+          setAuthToken(restored.token);
+          setCurrentUser(restored.user);
+        }
+      }
     } catch (err) {
       setAuthStatusError(
         err instanceof Error
@@ -347,6 +400,20 @@ export default function App() {
       // Keep prior personal notes if temporary network error
     }
 
+    try {
+      const cal = await fetchAcademicCalendar(dataRef.current.academicYear);
+      setAcademicCalendar(cal);
+    } catch {
+      // Keep prior academic calendar if temporary network error
+    }
+
+    try {
+      const notifs = await fetchUserNotifications();
+      setUserNotifications(notifs);
+    } catch {
+      // Keep prior notifications if temporary network error
+    }
+
     const canFetchSupport =
       user.role === "administrador" ||
       user.role === "coordinador_convivencia" ||
@@ -363,8 +430,11 @@ export default function App() {
     }
   }, []);
 
+  const autoHydratedUserIdRef = useRef<string | null>(null);
+
   const handleAuthenticated = useCallback(
     (user: AuthUser) => {
+      autoHydratedUserIdRef.current = user.id;
       schoolVersionRef.current = 0;
       remoteLoadedRef.current = false;
       setRemoteDataReady(user.role === "administrador");
@@ -375,19 +445,72 @@ export default function App() {
     [pullFromRemote, pullAttendanceAndSupport]
   );
 
+  // Trigger initial remote hydrate if currentUser was auto-restored from HttpOnly cookie
+  useEffect(() => {
+    if (!currentUser) {
+      autoHydratedUserIdRef.current = null;
+      return;
+    }
+    if (autoHydratedUserIdRef.current === currentUser.id) return;
+    autoHydratedUserIdRef.current = currentUser.id;
+    if (!remoteLoadedRef.current) {
+      setRemoteDataReady(currentUser.role === "administrador");
+      void pullFromRemote(currentUser, true);
+      void pullAttendanceAndSupport(currentUser);
+    }
+  }, [currentUser, pullFromRemote, pullAttendanceAndSupport]);
+
   const handleLogout = useCallback(async () => {
     await logoutSession();
     setCurrentUser(null);
+    autoHydratedUserIdRef.current = null;
     remoteLoadedRef.current = false;
     schoolVersionRef.current = 0;
     setRemoteDataReady(false);
     setAttendanceRecords([]);
     setSupportActions([]);
     setPersonalNotes([]);
+    setUserNotifications([]);
     setSyncMessage(null);
     setSyncStatus("idle");
     void loadAuthStatus();
   }, [loadAuthStatus]);
+
+  // Web/App (PWA) Notification watcher for each user's due personal notes & today's academic calendar events
+  useEffect(() => {
+    if (!currentUser) return;
+    const today = attendanceTodayIso;
+
+    for (const note of personalNotes) {
+      if (note.completed || !note.dueDate || note.dueDate !== today) continue;
+      const key = `note:${currentUser.id}:${note.id}`;
+      if (!hasNotifiedKey(key, today)) {
+        markNotifiedKey(key, today);
+        void showWebOrAppNotification({
+          title: `Recordatorio hoy: ${note.title}`,
+          body: note.content || "Tienes una nota programada para hoy en Intranet Liceo Guacolda.",
+          tag: `guacolda-note-${note.id}`,
+        });
+      }
+    }
+
+    for (const ev of academicCalendar.events) {
+      if (!ev.notifyAll) continue;
+      if (ev.startDate <= today && ev.endDate >= today) {
+        const key = `cal:${currentUser.id}:${ev.id}`;
+        if (!hasNotifiedKey(key, today)) {
+          markNotifiedKey(key, today);
+          void showWebOrAppNotification({
+            title: `Calendario Escolar: ${ev.title}`,
+            body:
+              ev.description ||
+              "Actividad o modificación vigente hoy en el Calendario Escolar del Liceo Guacolda.",
+            tag: `guacolda-cal-${ev.id}`,
+          });
+        }
+      }
+    }
+  }, [currentUser, personalNotes, academicCalendar.events, attendanceTodayIso]);
 
   // Real-Time WebSocket synchronization across all connected users
   useEffect(() => {
@@ -552,6 +675,32 @@ export default function App() {
         }
         case "note:deleted": {
           setPersonalNotes((prev) => prev.filter((n) => n.id !== evt.id));
+          break;
+        }
+        case "calendar:updated": {
+          void fetchAcademicCalendar(evt.academicYear)
+            .then(setAcademicCalendar)
+            .catch(() => {
+              // Ignore transient error
+            });
+          break;
+        }
+        case "notification:received": {
+          setUserNotifications((prev) =>
+            prev.some((n) => n.id === evt.notification.id)
+              ? prev
+              : [evt.notification, ...prev]
+          );
+          showNotice(`Nuevo aviso: ${evt.notification.title}`);
+          void showWebOrAppNotification({
+            title: evt.notification.title,
+            body: evt.notification.body,
+            tag: `guacolda-notif-${evt.notification.id}`,
+          });
+          break;
+        }
+        case "notification:deleted": {
+          setUserNotifications((prev) => prev.filter((n) => n.id !== evt.id));
           break;
         }
         case "user:updated": {
@@ -1367,6 +1516,12 @@ export default function App() {
       notice={notice}
       activeView={effectiveView}
       activeTeacherName={activeTeacherName}
+      notifications={userNotifications}
+      calendarEvents={academicCalendar.events}
+      personalNotes={personalNotes}
+      todayIso={attendanceTodayIso}
+      onNotificationsChanged={setUserNotifications}
+      onNotify={showNotice}
       onResetView={() =>
         handleChangeView({ mode: "administrador", activeTeacherId: null })
       }
@@ -1394,6 +1549,8 @@ export default function App() {
                     attendanceRecords={attendanceRecords}
                     supportActions={supportActions}
                     personalNotes={personalNotes}
+                    calendarSettings={academicCalendar.settings}
+                    calendarEvents={academicCalendar.events}
                     todayIso={attendanceTodayIso}
                     onPersonalNotesChanged={setPersonalNotes}
                     onToggleReminderStatus={handleToggleReminderStatus}
@@ -1460,6 +1617,8 @@ export default function App() {
                     <GradesView
                       data={data}
                       activeView={effectiveView}
+                      attendanceRecords={attendanceRecords}
+                      todayIso={attendanceTodayIso}
                       onSetGrade={handleSetGrade}
                       onAddColumn={handleAddGradeColumn}
                       onRemoveLastEmptyColumn={handleRemoveLastEmptyColumn}
@@ -1479,7 +1638,35 @@ export default function App() {
                 path="/estadisticas"
                 element={
                   canViewStats ? (
-                    <StatisticsView data={data} activeView={effectiveView} />
+                    <StatisticsView
+                      data={data}
+                      activeView={effectiveView}
+                      attendanceRecords={attendanceRecords}
+                      todayIso={attendanceTodayIso}
+                    />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
+                }
+              />
+              <Route
+                path="/calendario"
+                element={
+                  <AcademicCalendarView
+                    settings={academicCalendar.settings}
+                    events={academicCalendar.events}
+                    canEdit={isRealAdmin && effectiveView.mode === "administrador"}
+                    todayIso={attendanceTodayIso}
+                    onCalendarChanged={setAcademicCalendar}
+                    onNotify={showNotice}
+                  />
+                }
+              />
+              <Route
+                path="/notificaciones"
+                element={
+                  isRealAdmin && effectiveView.mode === "administrador" ? (
+                    <AdminNotificationsView onNotify={showNotice} />
                   ) : (
                     <Navigate to="/" replace />
                   )

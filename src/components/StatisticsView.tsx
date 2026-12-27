@@ -6,6 +6,7 @@ import {
   Download,
 } from "lucide-react";
 import {
+  DailyAttendanceRecord,
   GradePeriod,
   SPECIALTY_LABELS,
   SchoolData,
@@ -27,9 +28,16 @@ import { sortCoursesByLevel } from "../utils/schedulerRules";
 interface StatisticsViewProps {
   data: SchoolData;
   activeView: ViewSimulationState;
+  attendanceRecords?: DailyAttendanceRecord[];
+  todayIso?: string;
 }
 
-export function StatisticsView({ data, activeView }: StatisticsViewProps) {
+export function StatisticsView({
+  data,
+  activeView,
+  attendanceRecords = [],
+  todayIso,
+}: StatisticsViewProps) {
   const isAdmin =
     activeView.mode === "administrador" ||
     activeView.mode === "inspector_general" ||
@@ -473,7 +481,9 @@ export function StatisticsView({ data, activeView }: StatisticsViewProps) {
                               void exportStudentReportPDF(
                                 data,
                                 activeCourse.id,
-                                s.student.id
+                                s.student.id,
+                                attendanceRecords,
+                                todayIso
                               )
                             }
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-medium text-[#111318]"

@@ -5,6 +5,11 @@ import { getSchoolStateVersion } from "./db.ts";
 import type { AttendanceStatus, SupportActionRow } from "./attendance.ts";
 import type { PersonalNoteRow } from "./personalNotes.ts";
 import {
+  type NotificationRow,
+  dispatchDueScheduledNotifications,
+  doesNotificationTargetUser,
+} from "./notifications.ts";
+import {
   type StoredSchoolPayload,
   canUserReadCourseAttendance,
   canUserReadGradePair,
@@ -63,8 +68,23 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
   }, 25_000);
   heartbeat.unref?.();
 
+  // Periodically deliver due scheduled notifications in real time to connected recipients
+  const notificationTick = setInterval(() => {
+    void dispatchDueScheduledNotifications()
+      .then((delivered) => {
+        for (const n of delivered) {
+          broadcastNotificationDispatched(n);
+        }
+      })
+      .catch(() => {
+        // Ignore transient DB errors in background tick
+      });
+  }, 30_000);
+  notificationTick.unref?.();
+
   wss.on("close", () => {
     clearInterval(heartbeat);
+    clearInterval(notificationTick);
     for (const c of clients) {
       if (c.authTimer) clearTimeout(c.authTimer);
     }
@@ -305,5 +325,50 @@ export function broadcastUserAccountUpdated(params: {
       type: "user:updated",
       user: params.user,
     });
+  }
+}
+
+export function broadcastAcademicCalendarUpdated(params: {
+  academicYear: number;
+  actorUserId: string;
+}): void {
+  const event = {
+    type: "calendar:updated",
+    academicYear: params.academicYear,
+    actorUserId: params.actorUserId,
+  };
+  for (const client of clients) {
+    if (!client.authenticated || !client.user) continue;
+    safeSend(client.ws, event);
+  }
+}
+
+export function broadcastNotificationDispatched(
+  notification: NotificationRow
+): void {
+  const event = {
+    type: "notification:received",
+    notification: {
+      ...notification,
+      isRead: false,
+      readAt: null,
+    },
+  };
+  for (const client of clients) {
+    if (!client.authenticated || !client.user) continue;
+    if (doesNotificationTargetUser(notification, client.user)) {
+      safeSend(client.ws, event);
+    }
+  }
+}
+
+export function broadcastNotificationDeleted(id: string): void {
+  const event = {
+    type: "notification:deleted",
+    id,
+  };
+  for (const client of clients) {
+    if (!client.authenticated || !client.user) continue;
+    safeSend(client.ws, event);
   }
 }

@@ -1,12 +1,18 @@
 import type { jsPDF as JsPDFType } from "jspdf";
 import {
   Course,
+  DailyAttendanceRecord,
   GradePeriod,
   SPECIALTY_LABELS,
   SchoolData,
   Student,
   Subject,
 } from "../types/schedule";
+import {
+  computeStudentAttendanceStats,
+  formatPercent,
+  getLocalChileTodayIso,
+} from "./attendanceRules";
 import {
   calculateSemesterSubjectAverage,
   computeCourseStatistics,
@@ -109,12 +115,21 @@ function drawFooter(doc: JsPDFType) {
 export async function exportStudentReportPDF(
   data: SchoolData,
   courseId: string,
-  studentId: string
+  studentId: string,
+  attendanceRecords: DailyAttendanceRecord[] = [],
+  asOfDateIso?: string
 ): Promise<void> {
   const course = data.courses.find((c) => c.id === courseId);
   const gb = getGradebook(data);
   const student = gb.students.find((s) => s.id === studentId);
   if (!course || !student) return;
+
+  const issuanceDateIso = asOfDateIso || getLocalChileTodayIso();
+  const attendanceStats = computeStudentAttendanceStats(
+    attendanceRecords,
+    student.id,
+    { courseId: course.id, untilDateIso: issuanceDateIso }
+  );
 
   const { jsPDF, autoTable } = await loadPdfTools();
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "letter" });
@@ -211,7 +226,7 @@ export async function exportStudentReportPDF(
       ?.finalY ?? 150;
 
   doc.setFillColor(246, 247, 249);
-  doc.roundedRect(14, finalY + 6, 188, 26, 2, 2, "F");
+  doc.roundedRect(14, finalY + 6, 188, 36, 2, 2, "F");
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10);
@@ -224,18 +239,45 @@ export async function exportStudentReportPDF(
     finalY + 14
   );
 
+  // Attendance percentage up to issuance date
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(9.5);
+  if (attendanceStats.totalDays === 0) {
+    doc.setTextColor(75, 85, 99);
+    doc.text(
+      `Asistencia acumulada al ${formatDateCl()}: Sin registros`,
+      19,
+      finalY + 21
+    );
+  } else {
+    doc.setTextColor(
+      attendanceStats.isLowAttendance ? 185 : 21,
+      attendanceStats.isLowAttendance ? 28 : 128,
+      attendanceStats.isLowAttendance ? 28 : 61
+    );
+    const attDetail = `${attendanceStats.presentCount} presentes de ${attendanceStats.totalDays} días registrados${
+      attendanceStats.isLowAttendance ? " · Bajo mínimo 85% (Decreto 67)" : ""
+    }`;
+    doc.text(
+      `Asistencia al ${formatDateCl()}: ${formatPercent(attendanceStats.percent)}  (${attDetail})`,
+      19,
+      finalY + 21
+    );
+  }
+
+  doc.setFont("helvetica", "bold");
   doc.setFontSize(9);
   doc.setTextColor(
     summary.risk.isAtRisk ? 185 : 21,
     summary.risk.isAtRisk ? 28 : 128,
     summary.risk.isAtRisk ? 28 : 61
   );
-  doc.text(`Situación Decreto de Evaluación: ${summary.risk.label}`, 19, finalY + 21);
+  doc.text(`Situación Decreto de Evaluación: ${summary.risk.label}`, 19, finalY + 29);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(75, 85, 99);
-  doc.text(summary.risk.detail, 19, finalY + 27);
+  doc.text(summary.risk.detail, 19, finalY + 35);
 
   if (summary.hasPartialS1Only) {
     doc.setFontSize(7.5);
@@ -243,12 +285,12 @@ export async function exportStudentReportPDF(
     doc.text(
       "* Promedio anual provisorio calculado con el promedio truncado del 1º Semestre.",
       14,
-      finalY + 38
+      finalY + 47
     );
   }
 
   // Signature lines
-  const sigY = Math.min(248, finalY + 62);
+  const sigY = Math.min(252, finalY + 68);
   doc.setDrawColor(156, 163, 175);
   doc.line(25, sigY, 85, sigY);
   doc.line(125, sigY, 185, sigY);
