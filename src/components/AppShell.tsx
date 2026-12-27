@@ -9,33 +9,41 @@ import {
   ChevronLeft,
   ClipboardList,
   Clock,
+  Database,
   Download,
   Eye,
   LayoutGrid,
+  LogOut,
   Menu,
   ShieldCheck,
   SlidersHorizontal,
   Users,
 } from "lucide-react";
 import { SYSTEM_ROLE_LABELS, ViewSimulationState } from "../types/schedule";
+import { AuthUser, DbMode } from "../utils/api";
 import { OfflineIndicator, PWAInstallButton } from "./PWAInstallButton";
 import { GuacoldaCrest } from "./GuacoldaCrest";
 
 interface AppShellProps {
+  currentUser: AuthUser;
+  dbMode: DbMode;
+  tursoConfigured: boolean;
+  syncStatus: "idle" | "saving" | "saved" | "error";
   violationCount: number;
   lastSavedAt: string | null;
   notice: string | null;
   activeView: ViewSimulationState;
   activeTeacherName: string | null;
   onResetView: () => void;
+  onLogout: () => void;
   children: ReactNode;
 }
 
 const MANAGEMENT_ROUTES = [
   { path: "/profesores", label: "Profesores", icon: Users },
-  { path: "/asignaturas", label: "Asignaturas y Plan", icon: BookOpen },
-  { path: "/jornada", label: "Jornada Escolar", icon: Clock },
-  { path: "/configuracion", label: "Vista", icon: Eye },
+  { path: "/asignaturas", label: "Asignaturas", icon: BookOpen },
+  { path: "/jornada", label: "Jornada", icon: Clock },
+  { path: "/configuracion", label: "Cuentas y Vista", icon: SlidersHorizontal },
 ] as const;
 
 type DockId = "resumen" | "horarios" | "notas" | "estadisticas" | "gestion" | "reportes";
@@ -44,17 +52,19 @@ const DOCK_ITEMS: ReadonlyArray<{
   id: DockId;
   path: string;
   label: string;
+  shortLabel: string;
   icon: typeof LayoutGrid;
   adminOnly?: boolean;
   hideForDocente?: boolean;
 }> = [
-  { id: "resumen", path: "/", label: "Resumen", icon: LayoutGrid },
-  { id: "horarios", path: "/horarios", label: "Horarios", icon: Calendar },
-  { id: "notas", path: "/notas", label: "Notas", icon: ClipboardList },
+  { id: "resumen", path: "/", label: "Resumen", shortLabel: "Inicio", icon: LayoutGrid },
+  { id: "horarios", path: "/horarios", label: "Horarios", shortLabel: "Horarios", icon: Calendar },
+  { id: "notas", path: "/notas", label: "Notas", shortLabel: "Notas", icon: ClipboardList },
   {
     id: "estadisticas",
     path: "/estadisticas",
     label: "Estadísticas",
+    shortLabel: "Stats",
     icon: BarChart3,
     hideForDocente: true,
   },
@@ -62,6 +72,7 @@ const DOCK_ITEMS: ReadonlyArray<{
     id: "gestion",
     path: "/configuracion",
     label: "Gestión",
+    shortLabel: "Gestión",
     icon: SlidersHorizontal,
     adminOnly: true,
   },
@@ -69,6 +80,7 @@ const DOCK_ITEMS: ReadonlyArray<{
     id: "reportes",
     path: "/reportes",
     label: "Descargas",
+    shortLabel: "PDF/XLS",
     icon: Download,
     adminOnly: true,
   },
@@ -91,8 +103,8 @@ function getRouteMeta(pathname: string): {
 
   if (pathname === "/") {
     return {
-      title: "Resumen",
-      subtitle: `${formattedDate} · Liceo TP Guacolda`,
+      title: "Intranet Liceo Guacolda",
+      subtitle: formattedDate,
       showBack: false,
       isManagement: false,
       dockId: "resumen",
@@ -101,7 +113,7 @@ function getRouteMeta(pathname: string): {
   if (pathname.startsWith("/horarios")) {
     return {
       title: "Horarios",
-      subtitle: "Plan Oficial 42 hrs · Por Curso y Por Profesor",
+      subtitle: "Plan Oficial 42 hrs · Por Curso y Profesor",
       showBack: false,
       isManagement: false,
       dockId: "horarios",
@@ -128,7 +140,7 @@ function getRouteMeta(pathname: string): {
   if (pathname.startsWith("/notas")) {
     return {
       title: "Calificaciones",
-      subtitle: "Planillas por asignatura, resumen por curso y Decreto de Evaluación",
+      subtitle: "Planillas, resumen por curso y Decreto de Evaluación",
       showBack: false,
       isManagement: false,
       dockId: "notas",
@@ -137,7 +149,7 @@ function getRouteMeta(pathname: string): {
   if (pathname.startsWith("/estadisticas")) {
     return {
       title: "Estadísticas",
-      subtitle: "Rendimiento por asignatura, curso y riesgo de repitencia",
+      subtitle: "Rendimiento por asignatura, curso y repitencia",
       showBack: false,
       isManagement: false,
       dockId: "estadisticas",
@@ -145,8 +157,8 @@ function getRouteMeta(pathname: string): {
   }
   if (pathname.startsWith("/configuracion")) {
     return {
-      title: "Configuración",
-      subtitle: "Vista de roles (modo de prueba) y permisos",
+      title: "Gestión y Cuentas",
+      subtitle: "Turso, cuentas por rol y vista previa",
       showBack: true,
       isManagement: true,
       dockId: "gestion",
@@ -155,7 +167,7 @@ function getRouteMeta(pathname: string): {
   if (pathname.startsWith("/reportes")) {
     return {
       title: "Descargas y Respaldo",
-      subtitle: "Horarios y respaldos locales (PDF / Excel)",
+      subtitle: "PDF / Excel y copias de seguridad",
       showBack: false,
       isManagement: false,
       dockId: "reportes",
@@ -164,7 +176,7 @@ function getRouteMeta(pathname: string): {
   if (pathname.startsWith("/privacidad")) {
     return {
       title: "Privacidad",
-      subtitle: "Política de uso abierto y almacenamiento local",
+      subtitle: "Seguridad, cuentas y datos",
       showBack: true,
       isManagement: false,
       dockId: null,
@@ -172,34 +184,41 @@ function getRouteMeta(pathname: string): {
   }
   return {
     title: "Profesores",
-    subtitle: "Docentes de asignatura, jefaturas, roles y Educación Diferencial (PIE)",
+    subtitle: "Docentes, jefaturas, roles y Educación Diferencial (PIE)",
     showBack: true,
     isManagement: true,
     dockId: "gestion",
   };
 }
 
-function formatSavedTime(iso: string | null): string {
-  if (!iso) return "Caché local activo";
+function formatSavedTime(iso: string | null, dbMode: DbMode, tursoConfigured: boolean): string {
+  const storageLabel =
+    dbMode === "turso" && tursoConfigured ? "Turso" : "SQLite/Local";
+  if (!iso) return storageLabel;
   try {
     const t = new Date(iso).toLocaleTimeString("es-CL", {
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
     });
-    return `Guardado local · ${t}`;
+    return `${storageLabel} · ${t}`;
   } catch {
-    return "Caché local activo";
+    return storageLabel;
   }
 }
 
 export function AppShell({
+  currentUser,
+  dbMode,
+  tursoConfigured,
+  syncStatus,
   violationCount,
   lastSavedAt,
   notice,
   activeView,
   activeTeacherName,
   onResetView,
+  onLogout,
   children,
 }: AppShellProps) {
   const location = useLocation();
@@ -208,9 +227,10 @@ export function AppShell({
   const menuRef = useRef<HTMLDivElement>(null);
 
   const meta = getRouteMeta(location.pathname);
-  const isAdmin = activeView.mode === "administrador";
+  const isRealAdmin = currentUser.role === "administrador";
+  const isAdminView = activeView.mode === "administrador";
   const visibleDockItems = DOCK_ITEMS.filter((item) => {
-    if (item.adminOnly && !isAdmin) return false;
+    if (item.adminOnly && !isAdminView) return false;
     if (item.hideForDocente && activeView.mode === "docente") return false;
     return true;
   });
@@ -240,52 +260,57 @@ export function AppShell({
   return (
     <div className="min-h-screen bg-white text-[#111318] flex flex-col">
       {/* Top Editorial Header */}
-      <header className="sticky top-0 z-40 bg-white/92 backdrop-blur-md safe-pt">
-        <div className="max-w-[1360px] mx-auto px-4 sm:px-8 py-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-black/[0.05] safe-pt">
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-3 sm:py-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             {meta.showBack ? (
               <button
                 type="button"
                 onClick={() => navigate("/")}
                 aria-label="Volver al resumen"
-                className="h-9 w-9 rounded-full flex items-center justify-center text-[#111318] hover:bg-[#F3F4F6] transition-colors shrink-0 -ml-1.5"
+                className="h-9 w-9 rounded-full flex items-center justify-center text-[#111318] hover:bg-[#F3F4F6] transition-colors shrink-0 -ml-1"
               >
                 <ChevronLeft className="h-5 w-5" aria-hidden="true" />
               </button>
             ) : (
               <Link
                 to="/"
-                aria-label="Inicio Liceo TP Guacolda"
+                aria-label="Inicio Intranet Liceo Guacolda"
                 className="shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#A5000E] rounded-md"
               >
-                <GuacoldaCrest variant="shield" className="h-9 sm:h-10 w-auto" />
+                <GuacoldaCrest variant="shield" className="h-8 sm:h-10 w-auto" />
               </Link>
             )}
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 min-w-0">
-              <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[#111318] leading-tight truncate">
-                {meta.title}
-              </h1>
-              <span className="text-sm sm:text-base font-normal text-[#9CA3AF] truncate">
-                {meta.subtitle}
-              </span>
+            <div className="min-w-0">
+              <div className="flex items-baseline gap-2.5 min-w-0">
+                <h1 className="font-display text-lg sm:text-2xl lg:text-[26px] font-bold tracking-tight text-[#111318] leading-tight truncate">
+                  {meta.title}
+                </h1>
+                <span className="hidden md:inline text-sm font-normal text-[#9CA3AF] truncate">
+                  {meta.subtitle}
+                </span>
+              </div>
+              <p className="md:hidden text-[11px] text-[#6B7280] truncate leading-tight mt-0.5">
+                {location.pathname === "/" ? `Chol-Chol · ${meta.subtitle}` : "Intranet Liceo Guacolda"}
+              </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            {violationCount > 0 && (
+          <div className="flex items-center gap-2 shrink-0">
+            {violationCount > 0 && isAdminView && (
               <button
                 type="button"
                 onClick={() => navigate("/horarios")}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#FDF2F2] text-[#B91C1C] text-xs font-semibold hover:bg-[#FCE5E5] transition-colors whitespace-nowrap"
+                className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FDF2F2] text-[#B91C1C] text-xs font-semibold hover:bg-[#FCE5E5] transition-colors whitespace-nowrap"
               >
                 <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  {violationCount} conflicto{violationCount > 1 ? "s" : ""} horario
+                  {violationCount} conflicto{violationCount > 1 ? "s" : ""}
                 </span>
               </button>
             )}
 
-            <div className="hidden md:block">
+            <div className="hidden lg:block">
               <PWAInstallButton compact />
             </div>
 
@@ -296,8 +321,8 @@ export function AppShell({
                 onClick={() => setMenuOpen((o) => !o)}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                aria-label="Abrir menú de secciones y privacidad"
-                className="relative h-10 w-10 rounded-full bg-[#F3F4F6] text-[#111318] hover:bg-[#E5E7EB] flex items-center justify-center transition-colors shrink-0"
+                aria-label="Abrir menú de usuario y navegación"
+                className="relative h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-[#F3F4F6] text-[#111318] hover:bg-[#E5E7EB] flex items-center justify-center transition-colors shrink-0"
               >
                 <Menu className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -310,20 +335,30 @@ export function AppShell({
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.96, y: -6 }}
                     transition={{ duration: 0.16, ease: "easeOut" }}
-                    className="absolute right-0 mt-2.5 w-64 rounded-3xl bg-white border border-black/8 shadow-[0_20px_50px_rgba(17,19,24,0.14)] p-2 z-50 origin-top-right"
+                    className="absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-24px)] rounded-3xl bg-white border border-black/8 shadow-[0_20px_50px_rgba(17,19,24,0.14)] p-2 z-50 origin-top-right"
                   >
-                    <div className="px-3.5 py-2.5 border-b border-black/6 mb-1.5 flex items-center gap-3">
-                      <GuacoldaCrest variant="shield" className="h-10 w-auto shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#111318] truncate">
-                          Liceo TP Guacolda
-                        </p>
-                        <p className="text-xs text-[#6B7280] truncate mt-0.5">
-                          Chol-Chol · Uso abierto
-                        </p>
-                        <p className="text-[11px] font-mono text-[#6B7280] mt-0.5 tabular-nums">
-                          {formatSavedTime(lastSavedAt)}
-                        </p>
+                    <div className="px-3.5 py-3 border-b border-black/6 mb-1.5 space-y-2">
+                      <div className="flex items-center gap-3">
+                        <GuacoldaCrest variant="shield" className="h-9 w-auto shrink-0" />
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-[#111318] truncate">
+                            {currentUser.name}
+                          </p>
+                          <p className="text-[11px] font-mono text-[#6B7280] truncate">
+                            {currentUser.email}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-[#A5000E]">
+                          {SYSTEM_ROLE_LABELS[currentUser.role]}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[#6B7280] font-mono tabular-nums">
+                          <Database className="h-3 w-3" aria-hidden="true" />
+                          {syncStatus === "saving"
+                            ? "Guardando..."
+                            : formatSavedTime(lastSavedAt, dbMode, tursoConfigured)}
+                        </span>
                       </div>
                     </div>
 
@@ -354,16 +389,16 @@ export function AppShell({
                         <Calendar className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
                         <span>Horarios</span>
                       </Link>
-                      <Link
-                        to="/configuracion"
-                        role="menuitem"
-                        className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
-                      >
-                        <Eye className="h-4 w-4 text-[#A5000E]" aria-hidden="true" />
-                        <span>Vista (Cambiar rol)</span>
-                      </Link>
-                      {isAdmin && (
+                      {isRealAdmin && (
                         <>
+                          <Link
+                            to="/configuracion"
+                            role="menuitem"
+                            className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                          >
+                            <SlidersHorizontal className="h-4 w-4 text-[#A5000E]" aria-hidden="true" />
+                            <span>Cuentas, Turso y Vista</span>
+                          </Link>
                           <Link
                             to="/profesores"
                             role="menuitem"
@@ -400,15 +435,28 @@ export function AppShell({
                       )}
                     </div>
 
-                    <div className="mt-1.5 pt-1.5 border-t border-black/6">
+                    <div className="lg:hidden mt-1.5 pt-1.5 border-t border-black/6 px-2">
+                      <PWAInstallButton />
+                    </div>
+
+                    <div className="mt-1.5 pt-1.5 border-t border-black/6 space-y-0.5">
                       <Link
                         to="/privacidad"
                         role="menuitem"
-                        className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#4B5563] hover:text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                        className="flex items-center gap-3 px-3.5 py-2 rounded-2xl text-xs font-medium text-[#4B5563] hover:text-[#111318] hover:bg-[#F3F4F6] transition-colors"
                       >
                         <ShieldCheck className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
-                        <span>Política de Privacidad</span>
+                        <span>Privacidad y Seguridad</span>
                       </Link>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={onLogout}
+                        className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-xs font-semibold text-[#A5000E] hover:bg-[#FDF2F2] transition-colors"
+                      >
+                        <LogOut className="h-4 w-4" aria-hidden="true" />
+                        <span>Cerrar sesión</span>
+                      </button>
                     </div>
                   </motion.div>
                 )}
@@ -418,8 +466,8 @@ export function AppShell({
         </div>
 
         {/* Sub-navigation strip when inside Management routes */}
-        {meta.isManagement && (
-          <div className="max-w-[1360px] mx-auto px-4 sm:px-8 pb-3">
+        {meta.isManagement && isRealAdmin && (
+          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pb-3">
             <nav
               aria-label="Secciones de gestión"
               className="inline-flex items-center gap-1 p-1 rounded-2xl bg-[#F3F4F6] overflow-x-auto max-w-full touch-scroll-x"
@@ -431,7 +479,7 @@ export function AppShell({
                   <Link
                     key={item.path}
                     to={item.path}
-                    className={`relative inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                    className={`relative inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       active
                         ? "text-white"
                         : "text-[#4B5563] hover:text-[#111318]"
@@ -460,14 +508,14 @@ export function AppShell({
           </div>
         )}
 
-        {/* Active Role Preview Banner (Trial Mode) */}
-        {activeView.mode !== "administrador" && (
-          <div className="bg-[#FDF2F2] border-y border-[#FECACA]">
-            <div className="max-w-[1360px] mx-auto px-4 sm:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 text-[#7F1D1D]">
+        {/* Active Role Preview Banner (only when Admin is simulating another role) */}
+        {isRealAdmin && activeView.mode !== "administrador" && (
+          <div className="bg-[#FDF2F2] border-t border-[#FECACA]">
+            <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-[#7F1D1D] min-w-0">
                 <Eye className="h-3.5 w-3.5 shrink-0 text-[#A5000E]" aria-hidden="true" />
-                <span>
-                  Vista de prueba activa:{" "}
+                <span className="truncate">
+                  Vista previa activa:{" "}
                   <strong className="font-semibold">
                     {SYSTEM_ROLE_LABELS[activeView.mode]}
                   </strong>
@@ -477,7 +525,7 @@ export function AppShell({
               <button
                 type="button"
                 onClick={onResetView}
-                className="px-3 py-1 rounded-lg bg-[#A5000E] hover:bg-[#8C000C] text-white font-semibold text-[11px] transition-colors whitespace-nowrap"
+                className="px-3 py-1 rounded-lg bg-[#A5000E] hover:bg-[#8C000C] text-white font-semibold text-[11px] transition-colors whitespace-nowrap shrink-0"
               >
                 Volver a Administrador
               </button>
@@ -486,7 +534,7 @@ export function AppShell({
         )}
       </header>
 
-      {/* Subtle Floating Toast Feedback positioned cleanly above bottom dock */}
+      {/* Subtle Floating Toast Feedback */}
       <AnimatePresence>
         {notice && (
           <motion.div
@@ -496,7 +544,7 @@ export function AppShell({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 10 }}
             transition={{ duration: 0.18 }}
-            className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] sm:max-w-md rounded-full bg-[#111318] text-white px-5 py-2.5 text-xs font-medium shadow-[0_12px_32px_rgba(17,19,24,0.22)] text-center"
+            className="fixed bottom-20 md:bottom-24 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] sm:max-w-md rounded-full bg-[#111318] text-white px-5 py-2.5 text-xs font-medium shadow-[0_12px_32px_rgba(17,19,24,0.22)] text-center"
           >
             {notice}
           </motion.div>
@@ -504,43 +552,47 @@ export function AppShell({
       </AnimatePresence>
 
       {/* Main Content Canvas */}
-      <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-8 pt-2 pb-10">
+      <main className="flex-1 w-full max-w-[1360px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-5 pb-10 min-w-0">
         {children}
       </main>
 
-      {/* Quiet Editorial Footer with Privacy Policy Link */}
-      <footer className="w-full max-w-[1360px] mx-auto px-4 sm:px-8 pt-4 pb-28 border-t border-black/6 flex flex-wrap items-center justify-between gap-3 text-xs text-[#6B7280]">
+      {/* Quiet Editorial Footer with adequate bottom clearance for both mobile bar & tablet/desktop pill */}
+      <footer className="w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-24 md:pb-28 border-t border-black/6 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left text-xs text-[#6B7280]">
         <p>
-          Liceo Intercultural Técnico Profesional Guacolda · Chol-Chol ·{" "}
+          Intranet Liceo Guacolda · Chol-Chol ·{" "}
           <span className="font-mono tabular-nums">
-            {formatSavedTime(lastSavedAt)}
+            {formatSavedTime(lastSavedAt, dbMode, tursoConfigured)}
           </span>
         </p>
-        <div className="flex items-center gap-4">
-          <Link
-            to="/reportes"
-            className="hover:text-[#111318] transition-colors whitespace-nowrap"
-          >
-            Descargas PDF / Excel
-          </Link>
-          <span aria-hidden="true" className="text-black/15">
-            ·
-          </span>
+        <div className="flex items-center gap-3.5">
+          {isRealAdmin && (
+            <>
+              <Link
+                to="/reportes"
+                className="hover:text-[#111318] transition-colors whitespace-nowrap"
+              >
+                Descargas PDF / Excel
+              </Link>
+              <span aria-hidden="true" className="text-black/15">
+                ·
+              </span>
+            </>
+          )}
           <Link
             to="/privacidad"
             className="hover:text-[#111318] transition-colors whitespace-nowrap"
           >
-            Política de Privacidad
+            Privacidad
           </Link>
         </div>
       </footer>
 
-      {/* Centered Floating Bottom Pill Dock */}
+      {/* Mobile Edge-to-Edge Bottom Navigation Bar (< md / 768px) — Zero Clipping on Any Phone */}
       <nav
-        aria-label="Navegación principal"
-        className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 safe-pb max-w-[calc(100vw-16px)]"
+        aria-label="Navegación móvil"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-black/10 shadow-[0_-8px_24px_rgba(17,19,24,0.06)] safe-pb"
       >
-        <div className="flex items-center gap-0.5 sm:gap-1 p-1 sm:p-1.5 rounded-full bg-[#F3F4F6]/95 backdrop-blur-md border border-black/8 shadow-[0_12px_36px_rgba(17,19,24,0.12)]">
+        <div className="flex items-stretch justify-around px-1 pt-1.5">
           {visibleDockItems.map((item) => {
             const Icon = item.icon;
             const active = meta.dockId === item.id;
@@ -549,7 +601,33 @@ export function AppShell({
                 key={item.id}
                 to={item.path}
                 aria-current={active ? "page" : undefined}
-                className={`relative inline-flex items-center gap-1 sm:gap-2 min-h-[38px] px-2.5 sm:px-5 py-2 sm:py-2.5 rounded-full text-[11px] sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+                className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-[10px] font-semibold transition-colors ${
+                  active ? "text-[#A5000E]" : "text-[#6B7280] hover:text-[#111318]"
+                }`}
+              >
+                <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />
+                <span className="truncate max-w-full leading-tight">{item.shortLabel}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Tablet & Desktop Centered Floating Pill Dock (>= md / 768px) — Fits All 6 Items Cleanly at 768px+ */}
+      <nav
+        aria-label="Navegación principal"
+        className="hidden md:block fixed bottom-4 left-1/2 -translate-x-1/2 z-40 safe-pb max-w-[calc(100vw-24px)]"
+      >
+        <div className="flex items-center gap-0.5 lg:gap-1 p-1.5 rounded-full bg-[#F3F4F6]/95 backdrop-blur-md border border-black/8 shadow-[0_12px_36px_rgba(17,19,24,0.12)]">
+          {visibleDockItems.map((item) => {
+            const Icon = item.icon;
+            const active = meta.dockId === item.id;
+            return (
+              <Link
+                key={item.id}
+                to={item.path}
+                aria-current={active ? "page" : undefined}
+                className={`relative inline-flex items-center gap-1.5 lg:gap-2 min-h-[40px] px-3.5 lg:px-5 py-2 rounded-full text-xs lg:text-sm font-semibold transition-colors whitespace-nowrap ${
                   active
                     ? "text-white"
                     : "text-[#374151] hover:text-[#111318]"
@@ -567,7 +645,7 @@ export function AppShell({
                   />
                 )}
                 <Icon
-                  className="relative z-10 h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0"
+                  className="relative z-10 h-4 w-4 shrink-0"
                   aria-hidden="true"
                 />
                 <span className="relative z-10">{item.label}</span>

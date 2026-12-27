@@ -1,33 +1,68 @@
-import { useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
+  AlertCircle,
   ArrowRight,
   CheckCircle2,
+  Database,
   Eye,
   GraduationCap,
+  KeyRound,
+  Plus,
+  RefreshCw,
   ShieldCheck,
+  Trash2,
   User,
+  UserPlus,
+  Users,
+  X,
 } from "lucide-react";
 import {
+  SYSTEM_ROLE_LABELS,
   SchoolData,
   SystemRole,
   ViewSimulationState,
 } from "../types/schedule";
+import {
+  AuthUser,
+  DbMode,
+  createAdminUser,
+  deleteAdminUser,
+  fetchAdminUsers,
+  updateAdminUser,
+} from "../utils/api";
 import { getTeacherTaughtPairs } from "../utils/gradesRules";
 import { sortCoursesByLevel } from "../utils/schedulerRules";
 
 interface SettingsViewProps {
   data: SchoolData;
+  currentUser: AuthUser;
+  dbMode: DbMode;
+  tursoConfigured: boolean;
+  syncStatus: "idle" | "saving" | "saved" | "error";
+  syncMessage: string | null;
+  lastSyncedAt: string | null;
+  onSyncNow: () => void;
+  onReloadRemote: () => void;
   activeView: ViewSimulationState;
   onChangeView: (next: ViewSimulationState) => void;
 }
 
 export function SettingsView({
   data,
+  currentUser,
+  dbMode,
+  tursoConfigured,
+  syncStatus,
+  syncMessage,
+  lastSyncedAt,
+  onSyncNow,
+  onReloadRemote,
   activeView,
   onChangeView,
 }: SettingsViewProps) {
   const navigate = useNavigate();
+  const isRealAdmin = currentUser.role === "administrador";
 
   const homeroomTeachers = useMemo(
     () => data.teachers.filter((t) => Boolean(t.homeroomCourseId)),
@@ -60,6 +95,123 @@ export function SettingsView({
     sortedCourses[0]?.id ?? ""
   );
 
+  // Admin User Management State
+  const [users, setUsers] = useState<AuthUser[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [userError, setUserError] = useState<string | null>(null);
+  const [userNotice, setUserNotice] = useState<string | null>(null);
+  const [showCreateUser, setShowCreateUser] = useState(false);
+  const [resetTarget, setResetTarget] = useState<AuthUser | null>(null);
+  const [newPasswordValue, setNewPasswordValue] = useState("");
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<AuthUser | null>(null);
+
+  const [newEmail, setNewEmail] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newRole, setNewRole] = useState<SystemRole>("docente");
+  const [newLinkedTeacherId, setNewLinkedTeacherId] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [submittingUser, setSubmittingUser] = useState(false);
+
+  const loadUsers = useCallback(async () => {
+    if (!isRealAdmin) return;
+    setLoadingUsers(true);
+    setUserError(null);
+    try {
+      const list = await fetchAdminUsers();
+      setUsers(list);
+    } catch (err) {
+      setUserError(
+        err instanceof Error ? err.message : "No se pudieron cargar las cuentas."
+      );
+    } finally {
+      setLoadingUsers(false);
+    }
+  }, [isRealAdmin]);
+
+  useEffect(() => {
+    void loadUsers();
+  }, [loadUsers]);
+
+  const handleCreateUser = async (e: FormEvent) => {
+    e.preventDefault();
+    setUserError(null);
+    setUserNotice(null);
+    setSubmittingUser(true);
+    try {
+      const created = await createAdminUser({
+        email: newEmail,
+        name: newName,
+        role: newRole,
+        linkedTeacherId: newRole === "administrador" ? null : newLinkedTeacherId || null,
+        password: newPassword,
+      });
+      setUsers((prev) => [...prev, created]);
+      setUserNotice(`Cuenta creada para ${created.email}.`);
+      setNewEmail("");
+      setNewName("");
+      setNewRole("docente");
+      setNewLinkedTeacherId("");
+      setNewPassword("");
+      setShowCreateUser(false);
+    } catch (err) {
+      setUserError(
+        err instanceof Error ? err.message : "No se pudo crear la cuenta."
+      );
+    } finally {
+      setSubmittingUser(false);
+    }
+  };
+
+  const handleToggleActive = async (user: AuthUser) => {
+    setUserError(null);
+    setUserNotice(null);
+    try {
+      const updated = await updateAdminUser(user.id, { active: !user.active });
+      setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+      setUserNotice(
+        updated.active
+          ? `Cuenta ${updated.email} reactivada.`
+          : `Cuenta ${updated.email} suspendida.`
+      );
+    } catch (err) {
+      setUserError(
+        err instanceof Error ? err.message : "No se pudo actualizar la cuenta."
+      );
+    }
+  };
+
+  const handleResetPasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setUserError(null);
+    setUserNotice(null);
+    try {
+      await updateAdminUser(resetTarget.id, { password: newPasswordValue });
+      setUserNotice(`Contraseña actualizada para ${resetTarget.email}.`);
+      setResetTarget(null);
+      setNewPasswordValue("");
+    } catch (err) {
+      setUserError(
+        err instanceof Error ? err.message : "No se pudo cambiar la contraseña."
+      );
+    }
+  };
+
+  const handleDeleteUser = async (user: AuthUser) => {
+    setUserError(null);
+    setUserNotice(null);
+    try {
+      await deleteAdminUser(user.id);
+      setUsers((prev) => prev.filter((u) => u.id !== user.id));
+      setConfirmDeleteUser(null);
+      setUserNotice(`Cuenta ${user.email} eliminada.`);
+    } catch (err) {
+      setUserError(
+        err instanceof Error ? err.message : "No se pudo eliminar la cuenta."
+      );
+    }
+  };
+
   const activateMode = (mode: SystemRole) => {
     if (mode === "administrador") {
       onChangeView({ mode: "administrador", activeTeacherId: null });
@@ -90,7 +242,7 @@ export function SettingsView({
       title: "Administrador",
       subtitle: "UTP · Dirección",
       description:
-        "Acceso total a horarios, notas, bloqueo de columnas, orden de asignaturas, nómina y estadísticas.",
+        "Acceso total a horarios, notas, bloqueo de columnas, orden de asignaturas, nómina, cuentas y estadísticas.",
       icon: ShieldCheck,
     },
     {
@@ -122,21 +274,282 @@ export function SettingsView({
     ? data.courses.find((c) => c.id === previewJefe.homeroomCourseId)
     : undefined;
 
+  const teacherNameMap = useMemo(
+    () => new Map(data.teachers.map((t) => [t.id, t.name])),
+    [data.teachers]
+  );
+
+  if (!isRealAdmin) {
+    return (
+      <div className="rounded-2xl border border-black/8 bg-white p-6 sm:p-8 text-center space-y-2">
+        <ShieldCheck className="h-7 w-7 mx-auto text-[#A5000E]" aria-hidden="true" />
+        <h2 className="font-display text-base font-bold text-[#111318]">
+          Sección reservada para Administración
+        </h2>
+        <p className="text-xs text-[#6B7280] max-w-md mx-auto">
+          Solo las cuentas con rol Administrador pueden crear usuarios, sincronizar la
+          base de datos Turso y cambiar la vista de roles.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      {/* Section Header */}
-      <div className="rounded-2xl border border-black/8 bg-white p-6 space-y-5">
+      {/* Turso Cloud Database Sync Card */}
+      <section className="rounded-2xl border border-black/8 bg-white p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div
+            className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 ${
+              tursoConfigured
+                ? "bg-[#ECFDF5] text-[#15803D]"
+                : "bg-[#FEF3C7] text-[#B45309]"
+            }`}
+          >
+            <Database className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-sm sm:text-base font-bold text-[#111318]">
+                Base de datos: {dbMode === "turso" ? "Turso Cloud" : "SQLite local (preparado para Turso)"}
+              </h2>
+              <span
+                className={`text-[11px] font-semibold ${
+                  tursoConfigured ? "text-[#15803D]" : "text-[#B45309]"
+                }`}
+              >
+                {syncStatus === "saving"
+                  ? "Guardando..."
+                  : syncStatus === "error"
+                    ? "Error de sincronización"
+                    : tursoConfigured
+                      ? "Conectado"
+                      : "Pendiente conectar nube"}
+              </span>
+            </div>
+            <p className="text-xs text-[#6B7280] leading-relaxed">
+              {tursoConfigured
+                ? "Todos los horarios, calificaciones, nóminas y cuentas se guardan en Turso."
+                : "Para conectar Turso Cloud, configura TURSO_DATABASE_URL y TURSO_AUTH_TOKEN en los secretos del entorno."}
+              {lastSyncedAt
+                ? ` · Última sincronización: ${new Date(lastSyncedAt).toLocaleString("es-CL", {
+                    day: "2-digit",
+                    month: "short",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: false,
+                  })}`
+                : ""}
+            </p>
+            {syncMessage && (
+              <p
+                className={`text-[11px] font-medium ${
+                  syncStatus === "error" ? "text-[#A5000E]" : "text-[#15803D]"
+                }`}
+              >
+                {syncMessage}
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onReloadRemote}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318] transition-colors flex-1 sm:flex-none whitespace-nowrap"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Recargar BD</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSyncNow}
+            disabled={syncStatus === "saving"}
+            className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 rounded-xl bg-[#111318] hover:bg-[#262932] disabled:opacity-60 text-xs font-semibold text-white transition-colors flex-1 sm:flex-none whitespace-nowrap"
+          >
+            <Database className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Guardar ahora</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Admin-Only User Accounts Management */}
+      <section className="rounded-2xl border border-black/8 bg-white overflow-hidden">
+        <div className="p-5 sm:p-6 border-b border-black/8 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-[#A5000E]" aria-hidden="true" />
+              <h2 className="font-display text-base font-bold text-[#111318]">
+                Cuentas de acceso (solo Administrador)
+              </h2>
+            </div>
+            <p className="text-xs text-[#6B7280]">
+              Crea cuentas para docentes, profesores jefe y administradores. No existe registro público.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowCreateUser(true)}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-xs font-semibold text-white transition-colors whitespace-nowrap"
+          >
+            <UserPlus className="h-4 w-4" aria-hidden="true" />
+            <span>Crear cuenta</span>
+          </button>
+        </div>
+
+        {userError && (
+          <div
+            role="alert"
+            className="mx-5 sm:mx-6 mt-4 rounded-xl bg-[#FDF2F2] border border-[#FECACA] px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-[#991B1B]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {userError}
+            </span>
+            <button
+              type="button"
+              onClick={() => setUserError(null)}
+              aria-label="Cerrar error"
+              className="p-1 rounded-md hover:bg-[#FEE2E2]"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {userNotice && (
+          <div
+            role="status"
+            className="mx-5 sm:mx-6 mt-4 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-4 py-2.5 flex items-center justify-between gap-2 text-xs text-[#065F46]"
+          >
+            <span>{userNotice}</span>
+            <button
+              type="button"
+              onClick={() => setUserNotice(null)}
+              aria-label="Cerrar aviso"
+              className="p-1 rounded-md hover:bg-[#D1FAE5]"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        <div className="overflow-x-auto touch-scroll-x mt-2">
+          <table className="w-full border-collapse text-left text-xs min-w-[660px]">
+            <thead>
+              <tr className="bg-[#F6F7F9] border-y border-black/8 text-[#4B5563] font-semibold">
+                <th className="px-5 py-3">Nombre</th>
+                <th className="px-4 py-3">Correo</th>
+                <th className="px-4 py-3">Rol</th>
+                <th className="px-4 py-3">Docente vinculado</th>
+                <th className="px-4 py-3 text-center">Estado</th>
+                <th className="px-5 py-3 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-black/6 text-[#374151]">
+              {loadingUsers ? (
+                <tr>
+                  <td colSpan={6} className="px-5 py-8 text-center text-[#6B7280]">
+                    Cargando cuentas...
+                  </td>
+                </tr>
+              ) : users.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-5 py-8 text-center text-[#6B7280]">
+                    No hay cuentas registradas todavía.
+                  </td>
+                </tr>
+              ) : (
+                users.map((u) => {
+                  const isSelf = u.id === currentUser.id;
+                  return (
+                    <tr key={u.id} className="hover:bg-[#F9FAFB]">
+                      <td className="px-5 py-3 font-semibold text-[#111318] whitespace-nowrap">
+                        {u.name}
+                        {isSelf && (
+                          <span className="ml-2 text-[10px] font-medium text-[#6B7280]">
+                            (Tú)
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 font-mono text-[11px] text-[#4B5563]">
+                        {u.email}
+                      </td>
+                      <td className="px-4 py-3 font-semibold text-[#111318] whitespace-nowrap">
+                        {SYSTEM_ROLE_LABELS[u.role]}
+                      </td>
+                      <td className="px-4 py-3 text-[#6B7280] whitespace-nowrap">
+                        {u.linkedTeacherId
+                          ? teacherNameMap.get(u.linkedTeacherId) ?? "Docente eliminado"
+                          : "—"}
+                      </td>
+                      <td className="px-4 py-3 text-center">
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            u.active ? "text-[#15803D]" : "text-[#9CA3AF]"
+                          }`}
+                        >
+                          {u.active ? "Activa" : "Suspendida"}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTarget(u);
+                              setNewPasswordValue("");
+                            }}
+                            title="Cambiar contraseña"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 hover:bg-[#F3F4F6] text-[11px] font-semibold text-[#111318]"
+                          >
+                            <KeyRound className="h-3 w-3" aria-hidden="true" />
+                            <span>Clave</span>
+                          </button>
+                          {!isSelf && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleActive(u)}
+                                className="px-2.5 py-1.5 rounded-lg border border-black/10 hover:bg-[#F3F4F6] text-[11px] font-semibold text-[#4B5563]"
+                              >
+                                {u.active ? "Suspender" : "Activar"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUser(u)}
+                                aria-label={`Eliminar cuenta ${u.email}`}
+                                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#A5000E] hover:bg-[#FDF2F2]"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Role Preview / Vista Section */}
+      <div className="rounded-2xl border border-black/8 bg-white p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
               <Eye className="h-4 w-4 text-[#A5000E]" aria-hidden="true" />
-              <h2 className="text-base font-bold text-[#111318]">
-                Vista (modo de prueba)
+              <h2 className="font-display text-base font-bold text-[#111318]">
+                Vista (simular rol)
               </h2>
             </div>
             <p className="text-xs text-[#6B7280] mt-1 max-w-2xl">
-              Cambia temporalmente el rol activo para probar exactamente qué verá cada Docente,
-              Profesor Jefe o Administrador. En esta etapa de prueba todos los modos tienen acceso abierto.
+              Cambia temporalmente tu vista activa para comprobar exactamente qué verá cada Docente
+              o Profesor Jefe al ingresar con su cuenta.
             </p>
           </div>
           {activeView.mode !== "administrador" && (
@@ -150,7 +563,6 @@ export function SettingsView({
           )}
         </div>
 
-        {/* Role Selector Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {roleCards.map((card) => {
             const Icon = card.icon;
@@ -194,16 +606,15 @@ export function SettingsView({
           })}
         </div>
 
-        {/* Specific Teacher Selection for Simulation */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-black/6">
-          <div className="space-y-2">
+          <div className="space-y-2 min-w-0">
             <label
               htmlFor="vista-docente-select"
               className="block text-xs font-semibold text-[#111318]"
             >
               Simular como Docente de Aula
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <select
                 id="vista-docente-select"
                 value={selectedDocenteId}
@@ -214,7 +625,7 @@ export function SettingsView({
                     onChangeView({ mode: "docente", activeTeacherId: nextId });
                   }
                 }}
-                className="flex-1 min-h-[40px] rounded-xl bg-white border border-black/15 px-3 py-2 text-xs font-medium text-[#111318] focus:border-[#111318] focus:outline-none"
+                className="flex-1 min-w-0 min-h-[40px] rounded-xl bg-white border border-black/15 px-3 py-2 text-xs font-medium text-[#111318] focus:border-[#111318] focus:outline-none"
               >
                 {data.teachers.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -230,7 +641,7 @@ export function SettingsView({
                   onChangeView({ mode: "docente", activeTeacherId: selectedDocenteId });
                   navigate("/notas");
                 }}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318] whitespace-nowrap"
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318] whitespace-nowrap"
               >
                 Probar
               </button>
@@ -242,14 +653,14 @@ export function SettingsView({
             </p>
           </div>
 
-          <div className="space-y-2">
+          <div className="space-y-2 min-w-0">
             <label
               htmlFor="vista-jefe-select"
               className="block text-xs font-semibold text-[#111318]"
             >
               Simular como Profesor Jefe
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <select
                 id="vista-jefe-select"
                 disabled={homeroomTeachers.length === 0}
@@ -261,7 +672,7 @@ export function SettingsView({
                     onChangeView({ mode: "profesor_jefe", activeTeacherId: nextId });
                   }
                 }}
-                className="flex-1 min-h-[40px] rounded-xl bg-white border border-black/15 px-3 py-2 text-xs font-medium text-[#111318] disabled:bg-[#F3F4F6] focus:border-[#111318] focus:outline-none"
+                className="flex-1 min-w-0 min-h-[40px] rounded-xl bg-white border border-black/15 px-3 py-2 text-xs font-medium text-[#111318] disabled:bg-[#F3F4F6] focus:border-[#111318] focus:outline-none"
               >
                 {homeroomTeachers.length === 0 ? (
                   <option value="">Sin profesores jefe asignados</option>
@@ -287,7 +698,7 @@ export function SettingsView({
                   });
                   navigate("/notas?tab=curso");
                 }}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318] disabled:opacity-40 whitespace-nowrap"
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318] disabled:opacity-40 whitespace-nowrap"
               >
                 Probar
               </button>
@@ -302,21 +713,21 @@ export function SettingsView({
       </div>
 
       {/* Quick Admin Summary Jumps */}
-      <div className="rounded-2xl border border-black/8 bg-white p-6 space-y-4">
+      <div className="rounded-2xl border border-black/8 bg-white p-5 sm:p-6 space-y-4">
         <div>
-          <h2 className="text-sm font-bold text-[#111318]">
+          <h2 className="font-display text-sm font-bold text-[#111318]">
             Accesos rápidos de supervisión (Administrador)
           </h2>
           <p className="text-xs text-[#6B7280] mt-0.5">
             Abre directamente el resumen de notas o estadísticas por curso
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-col sm:flex-row flex-wrap sm:items-center gap-2.5">
           <select
             aria-label="Curso para inspección rápida"
             value={quickCourseId}
             onChange={(e) => setQuickCourseId(e.target.value)}
-            className="min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/8 px-3.5 py-2 text-xs font-semibold text-[#111318]"
+            className="w-full sm:w-auto min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/8 px-3.5 py-2 text-xs font-semibold text-[#111318]"
           >
             {sortedCourses.map((c) => (
               <option key={c.id} value={c.id}>
@@ -326,16 +737,20 @@ export function SettingsView({
           </select>
           <button
             type="button"
-            onClick={() => navigate(`/notas?tab=curso&course=${encodeURIComponent(quickCourseId)}`)}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318]"
+            onClick={() =>
+              navigate(`/notas?tab=curso&course=${encodeURIComponent(quickCourseId)}`)
+            }
+            className="inline-flex items-center justify-center sm:justify-start gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318]"
           >
             <span>Resumen de notas</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
-            onClick={() => navigate(`/notas?tab=asignatura&course=${encodeURIComponent(quickCourseId)}`)}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318]"
+            onClick={() =>
+              navigate(`/notas?tab=asignatura&course=${encodeURIComponent(quickCourseId)}`)
+            }
+            className="inline-flex items-center justify-center sm:justify-start gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318]"
           >
             <span>Planillas por asignatura</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -343,7 +758,7 @@ export function SettingsView({
           <button
             type="button"
             onClick={() => navigate("/estadisticas")}
-            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318]"
+            className="inline-flex items-center justify-center sm:justify-start gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318]"
           >
             <span>Estadísticas generales</span>
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -351,58 +766,231 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* Permissions Overview Table */}
-      <div className="rounded-2xl border border-black/8 bg-white overflow-hidden">
-        <div className="px-5 py-4 border-b border-black/8">
-          <h2 className="text-sm font-bold text-[#111318]">
-            Matriz de permisos por rol
-          </h2>
+      {/* Create User Modal */}
+      {showCreateUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-user-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowCreateUser(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <form
+            onSubmit={handleCreateUser}
+            className="w-full max-w-md rounded-2xl bg-white border border-black/8 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-black/8 flex items-center justify-between">
+              <h3 id="create-user-title" className="font-display text-base font-bold text-[#111318]">
+                Crear nueva cuenta
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateUser(false)}
+                aria-label="Cerrar modal"
+                className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#F3F4F6]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3.5 text-xs">
+              <div className="space-y-1">
+                <label htmlFor="new-user-name" className="font-semibold text-[#111318]">
+                  Nombre completo
+                </label>
+                <input
+                  id="new-user-name"
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Prof. Juan Pérez"
+                  className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs focus:bg-white focus:border-[#111318] focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="new-user-email" className="font-semibold text-[#111318]">
+                  Correo electrónico
+                </label>
+                <input
+                  id="new-user-email"
+                  type="email"
+                  required
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  placeholder="docente@liceoguacolda.cl"
+                  className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs focus:bg-white focus:border-[#111318] focus:outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="new-user-role" className="font-semibold text-[#111318]">
+                  Rol
+                </label>
+                <select
+                  id="new-user-role"
+                  value={newRole}
+                  onChange={(e) => setNewRole(e.target.value as SystemRole)}
+                  className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs focus:bg-white focus:border-[#111318] focus:outline-none"
+                >
+                  <option value="docente">Docente (sin jefatura)</option>
+                  <option value="profesor_jefe">Profesor Jefe (con jefatura)</option>
+                  <option value="administrador">Administrador (UTP / Dirección)</option>
+                </select>
+              </div>
+              {newRole !== "administrador" && (
+                <div className="space-y-1">
+                  <label htmlFor="new-user-teacher" className="font-semibold text-[#111318]">
+                    Vincular con docente del horario
+                  </label>
+                  <select
+                    id="new-user-teacher"
+                    value={newLinkedTeacherId}
+                    onChange={(e) => setNewLinkedTeacherId(e.target.value)}
+                    className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs focus:bg-white focus:border-[#111318] focus:outline-none"
+                  >
+                    <option value="">Sin vincular</option>
+                    {data.teachers.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                        {t.homeroomCourseId ? " (Jefatura)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className="space-y-1">
+                <label htmlFor="new-user-password" className="font-semibold text-[#111318]">
+                  Contraseña inicial (mínimo 6 caracteres)
+                </label>
+                <input
+                  id="new-user-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs focus:bg-white focus:border-[#111318] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-[#F6F7F9] border-t border-black/8 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateUser(false)}
+                className="min-h-[38px] px-4 rounded-xl border border-black/10 bg-white text-xs font-semibold text-[#4B5563]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={submittingUser}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-xl bg-[#111318] text-white text-xs font-semibold hover:bg-[#262932] disabled:opacity-60"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{submittingUser ? "Creando..." : "Crear cuenta"}</span>
+              </button>
+            </div>
+          </form>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs min-w-[560px]">
-            <thead>
-              <tr className="bg-[#F6F7F9] border-b border-black/8 text-[#4B5563] font-semibold">
-                <th className="px-5 py-3">Capacidad</th>
-                <th className="px-4 py-3 text-center">Docente</th>
-                <th className="px-4 py-3 text-center">Profesor Jefe</th>
-                <th className="px-4 py-3 text-center">Administrador</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-black/6 text-[#374151]">
-              <tr>
-                <td className="px-5 py-2.5">Editar notas de sus asignaturas</td>
-                <td className="px-4 py-2.5 text-center font-semibold text-[#15803D]">Sí</td>
-                <td className="px-4 py-2.5 text-center font-semibold text-[#15803D]">Sí</td>
-                <td className="px-4 py-2.5 text-center font-semibold text-[#15803D]">Todas</td>
-              </tr>
-              <tr>
-                <td className="px-5 py-2.5">Ver promedios del curso de jefatura</td>
-                <td className="px-4 py-2.5 text-center text-[#9CA3AF]">No</td>
-                <td className="px-4 py-2.5 text-center font-semibold text-[#111318]">Lectura</td>
-                <td className="px-4 py-2.5 text-center font-semibold text-[#15803D]">Todos</td>
-              </tr>
-              <tr>
-                <td className="px-5 py-2.5">Horario personal / jefatura / general</td>
-                <td className="px-4 py-2.5 text-center">Personal</td>
-                <td className="px-4 py-2.5 text-center">Personal + Jefatura</td>
-                <td className="px-4 py-2.5 text-center font-semibold text-[#15803D]">Edición total</td>
-              </tr>
-              <tr>
-                <td className="px-5 py-2.5">Bloquear columnas, orden y nómina</td>
-                <td className="px-4 py-2.5 text-center text-[#9CA3AF]">No</td>
-                <td className="px-4 py-2.5 text-center text-[#9CA3AF]">No</td>
-                <td className="px-4 py-2.5 text-center font-semibold text-[#15803D]">Sí</td>
-              </tr>
-              <tr>
-                <td className="px-5 py-2.5">Estadísticas generales y por curso</td>
-                <td className="px-4 py-2.5 text-center text-[#9CA3AF]">No</td>
-                <td className="px-4 py-2.5 text-center font-semibold text-[#111318]">Su curso</td>
-                <td className="px-4 py-2.5 text-center font-semibold text-[#15803D]">Todas</td>
-              </tr>
-            </tbody>
-          </table>
+      )}
+
+      {/* Reset Password Modal */}
+      {resetTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setResetTarget(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <form
+            onSubmit={handleResetPasswordSubmit}
+            className="w-full max-w-sm rounded-2xl bg-white border border-black/8 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-black/8 flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold text-[#111318]">
+                Restablecer contraseña
+              </h3>
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                aria-label="Cerrar"
+                className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#F3F4F6]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <p className="text-[#4B5563]">
+                Nueva clave para <strong className="text-[#111318]">{resetTarget.email}</strong>
+              </p>
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder="Mínimo 6 caracteres"
+                value={newPasswordValue}
+                onChange={(e) => setNewPasswordValue(e.target.value)}
+                className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs focus:bg-white focus:border-[#111318] focus:outline-none"
+              />
+            </div>
+            <div className="px-5 py-3.5 bg-[#F6F7F9] border-t border-black/8 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                className="min-h-[36px] px-3.5 rounded-xl border border-black/10 bg-white text-xs font-semibold text-[#4B5563]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="min-h-[36px] px-4 rounded-xl bg-[#111318] text-white text-xs font-semibold hover:bg-[#262932]"
+              >
+                Guardar clave
+              </button>
+            </div>
+          </form>
         </div>
-      </div>
+      )}
+
+      {/* Delete User Confirm Modal */}
+      {confirmDeleteUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmDeleteUser(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white border border-black/8 shadow-2xl p-5 space-y-4 text-xs">
+            <h3 className="font-display text-sm font-bold text-[#111318]">
+              Eliminar cuenta de acceso
+            </h3>
+            <p className="text-[#4B5563] leading-relaxed">
+              ¿Eliminar definitivamente la cuenta <strong className="text-[#111318]">{confirmDeleteUser.email}</strong>? Ya no podrá iniciar sesión.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteUser(null)}
+                className="min-h-[36px] px-3.5 rounded-xl border border-black/10 bg-white font-semibold text-[#4B5563]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteUser(confirmDeleteUser)}
+                className="min-h-[36px] px-4 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-white font-semibold"
+              >
+                Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -96,7 +96,7 @@ function drawFooter(doc: JsPDFType) {
     doc.setFontSize(8);
     doc.setTextColor(156, 163, 175);
     doc.text(
-      "Horarios Guacolda · Sistema de Calificaciones (Truncado a la décima)",
+      "Intranet Liceo Guacolda · Sistema de Calificaciones (Truncado a la décima)",
       14,
       pageHeight - 8
     );

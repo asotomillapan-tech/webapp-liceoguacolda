@@ -24,6 +24,7 @@ import {
   SchoolData,
 } from "../types/schedule";
 import { LocalSnapshot } from "../utils/storage";
+import { getAuthHeaders } from "../utils/api";
 import {
   getClassBlocks,
   getCourseCoverageStats,
@@ -260,7 +261,7 @@ export function AuditReportsView({
 
       const response = await fetch("/api/decisions/evaluate-schedule", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
         body: JSON.stringify({
           scopeLabel,
           summary: buildScheduleSummaryPayload(),
@@ -301,7 +302,7 @@ export function AuditReportsView({
 
       const response = await fetch("/api/decisions/evaluate-request", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
         body: JSON.stringify({
           teacherName: teacher?.name ?? "Docente",
           teacherRole: teacher?.role ?? "asignatura",

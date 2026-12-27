@@ -337,7 +337,7 @@ export function GradesView({
         <div
           role="tablist"
           aria-label="Secciones de calificaciones"
-          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6]"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6] max-w-full overflow-x-auto touch-scroll-x"
         >
           <button
             type="button"
@@ -458,11 +458,11 @@ export function GradesView({
       </div>
 
       {/* Filters Toolbar */}
-      <div className="rounded-2xl bg-[#F6F7F9] p-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="rounded-2xl bg-[#F6F7F9] p-3 sm:p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row flex-wrap sm:items-center gap-2.5 min-w-0">
           {/* Course selector */}
-          <div className="flex items-center gap-2">
-            <label htmlFor="grades-course-select" className="text-xs font-semibold text-[#4B5563]">
+          <div className="flex items-center gap-2 w-full sm:w-auto min-w-0">
+            <label htmlFor="grades-course-select" className="text-xs font-semibold text-[#4B5563] shrink-0">
               Curso
             </label>
             <select
@@ -473,7 +473,7 @@ export function GradesView({
                 setSelectedCourseId(e.target.value);
                 setStudentSearch("");
               }}
-              className="min-h-[38px] rounded-xl bg-white border border-black/10 px-3 py-1.5 text-xs font-semibold text-[#111318] disabled:bg-[#EAECEF] disabled:text-[#6B7280] focus:border-[#111318] focus:outline-none"
+              className="flex-1 sm:flex-initial min-w-0 w-full sm:w-auto max-w-full min-h-[38px] rounded-xl bg-white border border-black/10 px-3 py-1.5 text-xs font-semibold text-[#111318] disabled:bg-[#EAECEF] disabled:text-[#6B7280] focus:border-[#111318] focus:outline-none truncate"
             >
               {(tab === "asignatura" ? availableCoursesForSubjectTab : sortedCourses).map(
                 (c) => (
@@ -487,15 +487,15 @@ export function GradesView({
 
           {/* Subject selector (only in Asignatura tab) */}
           {tab === "asignatura" && (
-            <div className="flex items-center gap-2">
-              <label htmlFor="grades-subject-select" className="text-xs font-semibold text-[#4B5563]">
+            <div className="flex items-center gap-2 w-full sm:w-auto min-w-0">
+              <label htmlFor="grades-subject-select" className="text-xs font-semibold text-[#4B5563] shrink-0">
                 Asignatura
               </label>
               <select
                 id="grades-subject-select"
                 value={effectiveSubject?.id ?? ""}
                 onChange={(e) => setSelectedSubjectId(e.target.value)}
-                className="min-h-[38px] max-w-[260px] rounded-xl bg-white border border-black/10 px-3 py-1.5 text-xs font-semibold text-[#111318] focus:border-[#111318] focus:outline-none truncate"
+                className="flex-1 sm:flex-initial min-w-0 w-full sm:max-w-[260px] min-h-[38px] rounded-xl bg-white border border-black/10 px-3 py-1.5 text-xs font-semibold text-[#111318] focus:border-[#111318] focus:outline-none truncate"
               >
                 {availableSubjectsForCourse.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -566,7 +566,7 @@ export function GradesView({
         </div>
 
         {/* Search input */}
-        <div className="relative">
+        <div className="relative w-full lg:w-auto">
           <Search
             className="h-3.5 w-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2"
             aria-hidden="true"
@@ -580,7 +580,7 @@ export function GradesView({
             value={studentSearch}
             onChange={(e) => setStudentSearch(e.target.value)}
             placeholder="Buscar estudiante..."
-            className="min-h-[36px] w-52 sm:w-56 pl-8 pr-3 py-1.5 rounded-xl bg-white border border-black/10 text-xs text-[#111318] placeholder:text-[#9CA3AF] focus:border-[#111318] focus:outline-none"
+            className="min-h-[36px] w-full lg:w-56 pl-8 pr-3 py-1.5 rounded-xl bg-white border border-black/10 text-xs text-[#111318] placeholder:text-[#9CA3AF] focus:border-[#111318] focus:outline-none"
           />
         </div>
       </div>
@@ -669,8 +669,8 @@ export function GradesView({
                   <table className="w-full border-collapse text-left min-w-[640px]">
                     <thead>
                       <tr className="bg-[#F6F7F9] border-b border-black/8 text-xs font-semibold text-[#4B5563]">
-                        <th className="sticky left-0 z-10 bg-[#F6F7F9] px-4 py-3 min-w-[240px]">
-                          Estudiante (Apellido, Nombre)
+                        <th className="sticky left-0 z-10 bg-[#F6F7F9] px-3 sm:px-4 py-3 min-w-[155px] sm:min-w-[240px]">
+                          Estudiante
                         </th>
                         {Array.from({ length: colConfig.count }, (_, idx) => {
                           const locked = isColumnLocked(
@@ -799,7 +799,7 @@ export function GradesView({
 
                           return (
                             <tr key={student.id} className="hover:bg-[#F9FAFB]">
-                              <td className="sticky left-0 z-10 bg-white px-4 py-2.5 font-medium text-[#111318] whitespace-nowrap">
+                              <td className="sticky left-0 z-10 bg-white px-3 sm:px-4 py-2.5 text-[11.5px] sm:text-xs font-medium text-[#111318] max-w-[165px] sm:max-w-none truncate sm:whitespace-nowrap">
                                 {formatStudentFullName(student)}
                               </td>
                               {Array.from({ length: colConfig.count }, (_, idx) => {
@@ -936,7 +936,7 @@ export function GradesView({
               <table className="w-full border-collapse text-left min-w-[780px]">
                 <thead>
                   <tr className="bg-[#F6F7F9] border-b border-black/8 text-[11px] font-semibold text-[#4B5563]">
-                    <th className="sticky left-0 z-10 bg-[#F6F7F9] px-3 py-2.5 min-w-[195px]">
+                    <th className="sticky left-0 z-10 bg-[#F6F7F9] px-2.5 sm:px-3 py-2.5 min-w-[138px] sm:min-w-[195px]">
                       Estudiante
                     </th>
                     {courseSummaryData.subjects.map((subj) => (
@@ -978,7 +978,7 @@ export function GradesView({
                         onClick={() => setInspectStudent(summary)}
                         className="hover:bg-[#F9FAFB] cursor-pointer transition-colors"
                       >
-                        <td className="sticky left-0 z-10 bg-white px-3 py-2.5 text-[11.5px] font-medium text-[#111318] whitespace-nowrap">
+                        <td className="sticky left-0 z-10 bg-white px-2.5 sm:px-3 py-2.5 text-[11px] sm:text-[11.5px] font-medium text-[#111318] max-w-[148px] sm:max-w-none truncate sm:whitespace-nowrap">
                           {formatStudentFullName(summary.student)}
                         </td>
                         {summary.subjects.map((entry) => (

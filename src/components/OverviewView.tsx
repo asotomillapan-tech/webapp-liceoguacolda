@@ -35,6 +35,9 @@ import {
 interface OverviewViewProps {
   data: SchoolData;
   lastSavedAt: string | null;
+  tursoConfigured?: boolean;
+  isAdmin?: boolean;
+  isDocente?: boolean;
 }
 
 const BENTO_PALETTE: Array<{
@@ -183,7 +186,13 @@ function BentoMotif({
   );
 }
 
-export function OverviewView({ data, lastSavedAt }: OverviewViewProps) {
+export function OverviewView({
+  data,
+  lastSavedAt,
+  tursoConfigured = false,
+  isAdmin = true,
+  isDocente = false,
+}: OverviewViewProps) {
   const navigate = useNavigate();
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(() =>
     getDefaultWeekday()
@@ -335,7 +344,7 @@ export function OverviewView({ data, lastSavedAt }: OverviewViewProps) {
           <div
             role="tablist"
             aria-label="Día de la semana"
-            className="inline-flex items-center p-1 rounded-xl bg-[#F3F4F6]"
+            className="flex sm:inline-flex w-full sm:w-auto items-center justify-between p-1 rounded-xl bg-[#F3F4F6]"
           >
             {DAYS_OF_WEEK.map((d) => {
               const active = selectedDay === d.id;
@@ -346,7 +355,7 @@ export function OverviewView({ data, lastSavedAt }: OverviewViewProps) {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setSelectedDay(d.id)}
-                  className={`relative px-2.5 py-1 text-[11px] font-semibold rounded-lg transition-colors ${
+                  className={`relative flex-1 sm:flex-initial px-2.5 py-1.5 text-[11px] font-semibold rounded-lg transition-colors text-center ${
                     active
                       ? "text-white"
                       : "text-[#6B7280] hover:text-[#111318]"
@@ -739,8 +748,8 @@ export function OverviewView({ data, lastSavedAt }: OverviewViewProps) {
           </div>
         </div>
 
-        {/* Bottom Management & Local Cache Strip */}
-        <div className="rounded-[26px] bg-white border border-black/8 p-5 flex flex-wrap items-center justify-between gap-4">
+        {/* Bottom Management & Persistence Strip */}
+        <div className="rounded-[24px] sm:rounded-[26px] bg-white border border-black/8 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <HardDrive
               className="h-5 w-5 text-[#111318] shrink-0"
@@ -748,55 +757,63 @@ export function OverviewView({ data, lastSavedAt }: OverviewViewProps) {
             />
             <div className="min-w-0">
               <p className="text-sm font-bold text-[#111318]">
-                Guardado automático en caché local
+                {tursoConfigured
+                  ? "Sincronizado con Turso Cloud"
+                  : "Guardado activo (listo para Turso)"}
               </p>
               <p className="text-xs text-[#6B7280] font-mono tabular-nums truncate">
-                {formatSavedLocal(lastSavedAt)} · Sin inicio de sesión
+                {formatSavedLocal(lastSavedAt)} · Sesión protegida
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => navigate("/notas")}
-              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-xs font-semibold text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-xs font-semibold text-white transition-colors whitespace-nowrap flex-1 sm:flex-none"
             >
               <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Notas</span>
             </button>
-            <button
-              type="button"
-              onClick={() => navigate("/estadisticas")}
-              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
-            >
-              <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Estadísticas</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate("/profesores")}
-              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
-            >
-              <Users className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Profesores</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate("/asignaturas")}
-              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
-            >
-              <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Asignaturas</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate("/jornada")}
-              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
-            >
-              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Jornada</span>
-            </button>
+            {!isDocente && (
+              <button
+                type="button"
+                onClick={() => navigate("/estadisticas")}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap flex-1 sm:flex-none"
+              >
+                <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Estadísticas</span>
+              </button>
+            )}
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigate("/profesores")}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
+                >
+                  <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Profesores</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate("/asignaturas")}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
+                >
+                  <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Asignaturas</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate("/jornada")}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
+                >
+                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Jornada</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </section>

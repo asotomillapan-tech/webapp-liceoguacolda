@@ -40,6 +40,16 @@ import {
   saveViewSimulation,
 } from "./utils/storage";
 import {
+  AuthStatusResponse,
+  AuthUser,
+  DbMode,
+  fetchAuthStatus,
+  fetchRemoteSchoolData,
+  logoutSession,
+  saveRemoteGradeMutation,
+  saveRemoteSchoolData,
+} from "./utils/api";
+import {
   addCourseToSchoolData,
   autoGenerateSchedule,
   deleteCourseFromSchoolData,
@@ -61,6 +71,7 @@ import {
   upsertStudentInGradebook,
 } from "./utils/gradesRules";
 import { AppShell } from "./components/AppShell";
+import { LoginView } from "./components/LoginView";
 import { OverviewView } from "./components/OverviewView";
 
 const TimetableView = lazy(() =>
@@ -124,17 +135,31 @@ function RouteLoadingFallback() {
 export default function App() {
   const location = useLocation();
 
+  // Auth & Database state
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authStatusError, setAuthStatusError] = useState<string | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [dbMode, setDbMode] = useState<DbMode>("local-libsql");
+  const [tursoConfigured, setTursoConfigured] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
   const [data, setData] = useState<SchoolData>(() => loadSchoolData());
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(() =>
     getLastSavedAt()
   );
   const [snapshots, setSnapshots] = useState<LocalSnapshot[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<ViewSimulationState>(() =>
+  const [adminSimulatedView, setAdminSimulatedView] = useState<ViewSimulationState>(() =>
     loadViewSimulation()
   );
 
   const isFirstMountRef = useRef(true);
+  const remoteLoadedRef = useRef(false);
+  const skipNextRemotePushRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -155,14 +180,41 @@ export default function App() {
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
       }
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
     };
   }, []);
 
-  // Hydrate local IndexedDB + localStorage snapshots on mount
+  const loadAuthStatus = useCallback(async () => {
+    setAuthChecking(true);
+    setAuthStatusError(null);
+    try {
+      const status = await fetchAuthStatus();
+      setAuthStatus(status);
+      setDbMode(status.dbMode);
+      setTursoConfigured(status.tursoConfigured);
+    } catch (err) {
+      setAuthStatusError(
+        err instanceof Error
+          ? err.message
+          : "No se pudo verificar el estado de la base de datos."
+      );
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAuthStatus();
+  }, [loadAuthStatus]);
+
+  // Hydrate local IndexedDB + snapshots
   useEffect(() => {
     requestPersistentStorage();
     void loadLocalSnapshots().then(setSnapshots);
     void hydrateSchoolDataFromLocalDB().then((env) => {
+      if (remoteLoadedRef.current) return;
       const localTs = getLastSavedAt();
       if (
         env &&
@@ -172,14 +224,68 @@ export default function App() {
       ) {
         setData(env.data);
         setLastSavedAt(env.savedAt);
-      } else if (!localTs) {
-        const saved = saveSchoolData(dataRef.current);
-        setLastSavedAt(saved);
       }
     });
   }, []);
 
-  // Persist every schedule/school change automatically in local browser cache
+  const pullFromRemote = useCallback(
+    async (user: AuthUser, seedIfEmpty: boolean) => {
+      try {
+        const res = await fetchRemoteSchoolData();
+        setDbMode(res.dbMode);
+        setTursoConfigured(res.tursoConfigured);
+
+        if (res.data) {
+          const normalized = normalizeSchoolData(res.data);
+          if (normalized) {
+            skipNextRemotePushRef.current = true;
+            setData(normalized);
+            const savedAt = saveSchoolData(normalized);
+            setLastSavedAt(res.updatedAt || savedAt);
+            setLastSyncedAt(res.updatedAt || savedAt);
+            setSyncStatus("saved");
+            setSyncMessage(null);
+          }
+        } else if (seedIfEmpty && user.role === "administrador") {
+          setSyncStatus("saving");
+          const saved = await saveRemoteSchoolData(dataRef.current);
+          setLastSyncedAt(saved.updatedAt);
+          setLastSavedAt(saved.updatedAt);
+          setSyncStatus("saved");
+          setSyncMessage("Datos iniciales cargados en la base de datos.");
+        }
+        remoteLoadedRef.current = true;
+      } catch (err) {
+        setSyncStatus("error");
+        setSyncMessage(
+          err instanceof Error
+            ? err.message
+            : "No se pudo leer la base de datos remota."
+        );
+      }
+    },
+    []
+  );
+
+  const handleAuthenticated = useCallback(
+    (user: AuthUser) => {
+      setCurrentUser(user);
+      remoteLoadedRef.current = false;
+      void pullFromRemote(user, true);
+    },
+    [pullFromRemote]
+  );
+
+  const handleLogout = useCallback(async () => {
+    await logoutSession();
+    setCurrentUser(null);
+    remoteLoadedRef.current = false;
+    setSyncMessage(null);
+    setSyncStatus("idle");
+    void loadAuthStatus();
+  }, [loadAuthStatus]);
+
+  // Persist every change locally & debounce full sync to Turso for Administrators
   useEffect(() => {
     if (isFirstMountRef.current) {
       isFirstMountRef.current = false;
@@ -187,17 +293,100 @@ export default function App() {
     }
     const saved = saveSchoolData(data);
     setLastSavedAt(saved);
-  }, [data]);
 
-  const handleChangeView = useCallback((next: ViewSimulationState) => {
-    setActiveView(next);
-    saveViewSimulation(next);
-  }, []);
+    if (skipNextRemotePushRef.current) {
+      skipNextRemotePushRef.current = false;
+      return;
+    }
+
+    if (!currentUser || !remoteLoadedRef.current) return;
+    if (currentUser.role !== "administrador") return;
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    setSyncStatus("saving");
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void saveRemoteSchoolData(dataRef.current)
+        .then((res) => {
+          setDbMode(res.dbMode);
+          setTursoConfigured(res.tursoConfigured);
+          setLastSyncedAt(res.updatedAt);
+          setSyncStatus("saved");
+          setSyncMessage(null);
+        })
+        .catch((err) => {
+          setSyncStatus("error");
+          setSyncMessage(
+            err instanceof Error
+              ? err.message
+              : "No se pudo sincronizar con la base de datos."
+          );
+        });
+    }, 650);
+  }, [data, currentUser]);
+
+  const handleSyncNow = useCallback(() => {
+    if (!currentUser || currentUser.role !== "administrador") return;
+    setSyncStatus("saving");
+    setSyncMessage(null);
+    void saveRemoteSchoolData(dataRef.current)
+      .then((res) => {
+        setDbMode(res.dbMode);
+        setTursoConfigured(res.tursoConfigured);
+        setLastSyncedAt(res.updatedAt);
+        setSyncStatus("saved");
+        setSyncMessage("Sincronización completada.");
+        showNotice(
+          res.tursoConfigured
+            ? "Datos guardados en Turso Cloud."
+            : "Datos guardados en la base SQLite local."
+        );
+      })
+      .catch((err) => {
+        setSyncStatus("error");
+        const msg =
+          err instanceof Error ? err.message : "Error al guardar en la base de datos.";
+        setSyncMessage(msg);
+        showNotice(msg);
+      });
+  }, [currentUser, showNotice]);
+
+  const handleReloadRemote = useCallback(() => {
+    if (!currentUser) return;
+    void pullFromRemote(currentUser, false).then(() => {
+      showNotice("Datos actualizados desde la base de datos.");
+    });
+  }, [currentUser, pullFromRemote, showNotice]);
+
+  // Effective view role: Real non-admins are locked strictly to their account role
+  const effectiveView: ViewSimulationState = useMemo(() => {
+    if (!currentUser) {
+      return { mode: "docente", activeTeacherId: null };
+    }
+    if (currentUser.role === "administrador") {
+      return adminSimulatedView;
+    }
+    return {
+      mode: currentUser.role,
+      activeTeacherId: currentUser.linkedTeacherId,
+    };
+  }, [currentUser, adminSimulatedView]);
+
+  const handleChangeView = useCallback(
+    (next: ViewSimulationState) => {
+      if (currentUser?.role !== "administrador") return;
+      setAdminSimulatedView(next);
+      saveViewSimulation(next);
+    },
+    [currentUser]
+  );
 
   const activeTeacherName = useMemo(() => {
-    if (!activeView.activeTeacherId) return null;
-    return data.teachers.find((t) => t.id === activeView.activeTeacherId)?.name ?? null;
-  }, [data.teachers, activeView.activeTeacherId]);
+    if (!effectiveView.activeTeacherId) return null;
+    return data.teachers.find((t) => t.id === effectiveView.activeTeacherId)?.name ?? null;
+  }, [data.teachers, effectiveView.activeTeacherId]);
 
   const allViolations = useMemo(() => validateFullSchedule(data), [data]);
   const hardViolations = useMemo(
@@ -219,7 +408,7 @@ export default function App() {
       );
       return { ...prev, entries: [...filtered, entry] };
     });
-    showNotice("Bloque horario actualizado en el caché local.");
+    showNotice("Bloque horario actualizado.");
   };
 
   const handleDeleteEntry = (entryId: string) => {
@@ -291,9 +480,7 @@ export default function App() {
 
       return { ...prev, teachers: nextTeachers };
     });
-    showNotice(
-      `Perfil, cursos y disponibilidad de ${finalTeacher.name} guardados localmente.`
-    );
+    showNotice(`Perfil de ${finalTeacher.name} guardado.`);
   };
 
   const handleDeleteTeacher = (teacherId: string) => {
@@ -350,7 +537,7 @@ export default function App() {
     });
     showNotice(
       options?.autoIntegrateCourses
-        ? `Asignatura "${subject.name}" creada e integrada a los cursos correspondientes.`
+        ? `Asignatura "${subject.name}" creada e integrada.`
         : `Asignatura "${subject.name}" agregada al catálogo.`
     );
   };
@@ -463,9 +650,7 @@ export default function App() {
       return false;
     }
     setData((prev) => deleteCourseFromSchoolData(prev, courseId) ?? prev);
-    showNotice(
-      `Curso ${target.name} eliminado junto con su horario y asignaciones.`
-    );
+    showNotice(`Curso ${target.name} eliminado.`);
     return true;
   };
 
@@ -524,17 +709,13 @@ export default function App() {
   const handleResetDemoData = () => {
     const fresh = resetSchoolData();
     setData(fresh);
-    showNotice(
-      "Se restauró el Plan de Estudio oficial (42 hrs/sem) del Liceo Intercultural TP Guacolda."
-    );
+    showNotice("Se restauró el Plan de Estudio oficial (42 hrs/sem).");
   };
 
   const handleCreateLocalSnapshot = async (name: string) => {
     const next = await createLocalSnapshot(name, data);
     setSnapshots(next);
-    showNotice(
-      `Copia local "${next[0]?.name ?? "Respaldo"}" guardada en el dispositivo.`
-    );
+    showNotice(`Copia "${next[0]?.name ?? "Respaldo"}" guardada.`);
   };
 
   const handleRestoreLocalSnapshot = (snapshotId: string) => {
@@ -546,21 +727,19 @@ export default function App() {
       return;
     }
     setData(normalized);
-    showNotice(`Copia local "${found.name}" restaurada correctamente.`);
+    showNotice(`Copia "${found.name}" restaurada correctamente.`);
   };
 
   const handleDeleteLocalSnapshot = async (snapshotId: string) => {
     const next = await deleteLocalSnapshot(snapshotId);
     setSnapshots(next);
-    showNotice("Copia local eliminada del dispositivo.");
+    showNotice("Copia local eliminada.");
   };
 
   const handleImportJsonBackup = (jsonText: string): boolean => {
     const parsed = parseSchoolDataBackupJson(jsonText);
     if (!parsed) {
-      showNotice(
-        "El archivo JSON no tiene un formato válido de horarios del establecimiento."
-      );
+      showNotice("El archivo JSON no tiene un formato válido.");
       return false;
     }
     setData(parsed);
@@ -570,7 +749,7 @@ export default function App() {
     return true;
   };
 
-  // Gradebook & Student Roster Handlers
+  // Gradebook & Student Roster Handlers (teachers persist directly via RBAC-checked /api/grades)
   const handleSetGrade = (
     studentId: string,
     courseId: string,
@@ -590,6 +769,29 @@ export default function App() {
         value,
       }),
     }));
+
+    if (currentUser && currentUser.role !== "administrador") {
+      setSyncStatus("saving");
+      void saveRemoteGradeMutation({
+        action: "set_grade",
+        studentId,
+        courseId,
+        subjectId,
+        semester,
+        slotIndex,
+        value,
+      })
+        .then((res) => {
+          setLastSyncedAt(res.updatedAt);
+          setSyncStatus("saved");
+        })
+        .catch((err) => {
+          setSyncStatus("error");
+          showNotice(
+            err instanceof Error ? err.message : "No se pudo guardar la nota en el servidor."
+          );
+        });
+    }
   };
 
   const handleAddGradeColumn = (
@@ -601,6 +803,18 @@ export default function App() {
       ...prev,
       gradebook: addGradeColumn(getGradebook(prev), courseId, subjectId, semester),
     }));
+    if (currentUser && currentUser.role !== "administrador") {
+      void saveRemoteGradeMutation({
+        action: "add_column",
+        courseId,
+        subjectId,
+        semester,
+      }).catch((err) => {
+        showNotice(
+          err instanceof Error ? err.message : "No se pudo agregar la columna en el servidor."
+        );
+      });
+    }
     showNotice("Nueva columna de nota agregada.");
   };
 
@@ -692,16 +906,48 @@ export default function App() {
     );
   };
 
+  if (authChecking) {
+    return (
+      <div className="min-h-screen bg-[#F6F7F9] flex items-center justify-center p-6">
+        <div
+          role="status"
+          aria-live="polite"
+          className="text-sm font-medium text-[#6B7280]"
+        >
+          Iniciando Intranet Liceo Guacolda...
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginView
+        authStatus={authStatus}
+        statusError={authStatusError}
+        onAuthenticated={handleAuthenticated}
+        onRetryStatus={() => void loadAuthStatus()}
+      />
+    );
+  }
+
+  const isRealAdmin = currentUser.role === "administrador";
+
   return (
     <AppShell
+      currentUser={currentUser}
+      dbMode={dbMode}
+      tursoConfigured={tursoConfigured}
+      syncStatus={syncStatus}
       violationCount={hardViolations.length}
-      lastSavedAt={lastSavedAt}
+      lastSavedAt={lastSyncedAt || lastSavedAt}
       notice={notice}
-      activeView={activeView}
+      activeView={effectiveView}
       activeTeacherName={activeTeacherName}
       onResetView={() =>
         handleChangeView({ mode: "administrador", activeTeacherId: null })
       }
+      onLogout={() => void handleLogout()}
     >
       <AnimatePresence mode="wait">
         <motion.div
@@ -715,7 +961,15 @@ export default function App() {
             <Routes location={location}>
               <Route
                 path="/"
-                element={<OverviewView data={data} lastSavedAt={lastSavedAt} />}
+                element={
+                  <OverviewView
+                    data={data}
+                    lastSavedAt={lastSyncedAt || lastSavedAt}
+                    tursoConfigured={tursoConfigured}
+                    isAdmin={effectiveView.mode === "administrador"}
+                    isDocente={effectiveView.mode === "docente"}
+                  />
+                }
               />
               <Route
                 path="/horarios"
@@ -723,7 +977,7 @@ export default function App() {
                   <TimetableView
                     data={data}
                     violations={allViolations}
-                    activeView={activeView}
+                    activeView={effectiveView}
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
                     onAutoGenerate={handleAutoGenerate}
@@ -736,7 +990,7 @@ export default function App() {
                 element={
                   <GradesView
                     data={data}
-                    activeView={activeView}
+                    activeView={effectiveView}
                     onSetGrade={handleSetGrade}
                     onAddColumn={handleAddGradeColumn}
                     onRemoveLastEmptyColumn={handleRemoveLastEmptyColumn}
@@ -752,68 +1006,96 @@ export default function App() {
               <Route
                 path="/estadisticas"
                 element={
-                  <StatisticsView data={data} activeView={activeView} />
+                  <StatisticsView data={data} activeView={effectiveView} />
                 }
               />
               <Route
                 path="/configuracion"
                 element={
-                  <SettingsView
-                    data={data}
-                    activeView={activeView}
-                    onChangeView={handleChangeView}
-                  />
+                  isRealAdmin ? (
+                    <SettingsView
+                      data={data}
+                      currentUser={currentUser}
+                      dbMode={dbMode}
+                      tursoConfigured={tursoConfigured}
+                      syncStatus={syncStatus}
+                      syncMessage={syncMessage}
+                      lastSyncedAt={lastSyncedAt}
+                      onSyncNow={handleSyncNow}
+                      onReloadRemote={handleReloadRemote}
+                      activeView={effectiveView}
+                      onChangeView={handleChangeView}
+                    />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
                 }
               />
               <Route
                 path="/profesores"
                 element={
-                  <TeachersView
-                    data={data}
-                    onSaveTeacher={handleSaveTeacher}
-                    onDeleteTeacher={handleDeleteTeacher}
-                  />
+                  isRealAdmin ? (
+                    <TeachersView
+                      data={data}
+                      onSaveTeacher={handleSaveTeacher}
+                      onDeleteTeacher={handleDeleteTeacher}
+                    />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
                 }
               />
               <Route
                 path="/asignaturas"
                 element={
-                  <SubjectsView
-                    data={data}
-                    onAddSubject={handleAddSubject}
-                    onUpdateSubject={handleUpdateSubject}
-                    onDeleteSubject={handleDeleteSubject}
-                    onUpdateRequirement={handleUpdateRequirement}
-                    onRemoveRequirement={handleRemoveRequirement}
-                    onAddCourse={handleAddCourse}
-                    onUpdateCourse={handleUpdateCourse}
-                    onDeleteCourse={handleDeleteCourse}
-                  />
+                  isRealAdmin ? (
+                    <SubjectsView
+                      data={data}
+                      onAddSubject={handleAddSubject}
+                      onUpdateSubject={handleUpdateSubject}
+                      onDeleteSubject={handleDeleteSubject}
+                      onUpdateRequirement={handleUpdateRequirement}
+                      onRemoveRequirement={handleRemoveRequirement}
+                      onAddCourse={handleAddCourse}
+                      onUpdateCourse={handleUpdateCourse}
+                      onDeleteCourse={handleDeleteCourse}
+                    />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
                 }
               />
               <Route
                 path="/jornada"
                 element={
-                  <BellScheduleView
-                    data={data}
-                    onUpdateBlocks={handleUpdateBlocks}
-                  />
+                  isRealAdmin ? (
+                    <BellScheduleView
+                      data={data}
+                      onUpdateBlocks={handleUpdateBlocks}
+                    />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
                 }
               />
               <Route
                 path="/reportes"
                 element={
-                  <AuditReportsView
-                    data={data}
-                    violations={allViolations}
-                    lastSavedAt={lastSavedAt}
-                    snapshots={snapshots}
-                    onCreateSnapshot={handleCreateLocalSnapshot}
-                    onRestoreSnapshot={handleRestoreLocalSnapshot}
-                    onDeleteSnapshot={handleDeleteLocalSnapshot}
-                    onImportJson={handleImportJsonBackup}
-                    onResetDemoData={handleResetDemoData}
-                  />
+                  isRealAdmin ? (
+                    <AuditReportsView
+                      data={data}
+                      violations={allViolations}
+                      lastSavedAt={lastSyncedAt || lastSavedAt}
+                      snapshots={snapshots}
+                      onCreateSnapshot={handleCreateLocalSnapshot}
+                      onRestoreSnapshot={handleRestoreLocalSnapshot}
+                      onDeleteSnapshot={handleDeleteLocalSnapshot}
+                      onImportJson={handleImportJsonBackup}
+                      onResetDemoData={handleResetDemoData}
+                    />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
                 }
               />
               <Route path="/privacidad" element={<PrivacyPolicyView />} />

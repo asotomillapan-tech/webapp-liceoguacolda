@@ -22,10 +22,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Horarios Guacolda',
-          short_name: 'Horarios Guacolda',
+          name: 'Intranet Liceo Guacolda',
+          short_name: 'Intranet Liceo Guacolda',
           description:
-            'Organización de horarios escolares (42 hrs) para el Liceo Intercultural Técnico Profesional Guacolda de Chol-Chol, con guardado local y uso offline en tablets Android.',
+            'Intranet institucional del Liceo Intercultural Técnico Profesional Guacolda de Chol-Chol: horarios (42 hrs), calificaciones, estadísticas y reportes PDF/Excel.',
           lang: 'es-CL',
           theme_color: '#A5000E',
           background_color: '#FFFFFF',

@@ -152,7 +152,7 @@ export function StatisticsView({ data, activeView }: StatisticsViewProps) {
               disabled={!isAdmin}
               value={effectiveCourseId}
               onChange={(e) => setSelectedCourseId(e.target.value)}
-              className="min-h-[38px] rounded-xl bg-white border border-black/10 px-3 py-1.5 text-xs font-semibold text-[#111318] disabled:bg-[#F3F4F6]"
+              className="w-full sm:w-auto max-w-full min-w-0 min-h-[38px] rounded-xl bg-white border border-black/10 px-3 py-1.5 text-xs font-semibold text-[#111318] disabled:bg-[#F3F4F6] truncate"
             >
               {sortedCourses.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -172,7 +172,7 @@ export function StatisticsView({ data, activeView }: StatisticsViewProps) {
               void exportCourseStatsPDF(data, effectiveCourseId, period);
             }
           }}
-          className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-xl bg-[#111318] hover:bg-[#262932] text-xs font-semibold text-white whitespace-nowrap"
+          className="inline-flex items-center justify-center gap-1.5 w-full sm:w-auto min-h-[38px] px-4 py-2 rounded-xl bg-[#111318] hover:bg-[#262932] text-xs font-semibold text-white whitespace-nowrap"
         >
           <Download className="h-3.5 w-3.5" aria-hidden="true" />
           <span>
