@@ -3,10 +3,12 @@ import { useNavigate } from "react-router-dom";
 import {
   AlertCircle,
   ArrowRight,
+  CalendarCheck,
   CheckCircle2,
   Database,
   Eye,
   GraduationCap,
+  HeartHandshake,
   KeyRound,
   Plus,
   RefreshCw,
@@ -109,8 +111,13 @@ export function SettingsView({
   const [newName, setNewName] = useState("");
   const [newRole, setNewRole] = useState<SystemRole>("docente");
   const [newLinkedTeacherId, setNewLinkedTeacherId] = useState("");
+  const [newAssignedCourseIds, setNewAssignedCourseIds] = useState<string[]>([]);
   const [newPassword, setNewPassword] = useState("");
   const [submittingUser, setSubmittingUser] = useState(false);
+
+  const [courseEditTarget, setCourseEditTarget] = useState<AuthUser | null>(null);
+  const [editAssignedCourseIds, setEditAssignedCourseIds] = useState<string[]>([]);
+  const [savingCourses, setSavingCourses] = useState(false);
 
   const loadUsers = useCallback(async () => {
     if (!isRealAdmin) return;
@@ -138,11 +145,18 @@ export function SettingsView({
     setUserNotice(null);
     setSubmittingUser(true);
     try {
+      const needsTeacherLink = newRole === "docente" || newRole === "profesor_jefe";
       const created = await createAdminUser({
         email: newEmail,
         name: newName,
         role: newRole,
-        linkedTeacherId: newRole === "administrador" ? null : newLinkedTeacherId || null,
+        linkedTeacherId: needsTeacherLink ? newLinkedTeacherId || null : null,
+        assignedCourseIds:
+          newRole === "inspector_piso"
+            ? newAssignedCourseIds.length > 0
+              ? newAssignedCourseIds
+              : null
+            : null,
         password: newPassword,
       });
       setUsers((prev) => [...prev, created]);
@@ -151,6 +165,7 @@ export function SettingsView({
       setNewName("");
       setNewRole("docente");
       setNewLinkedTeacherId("");
+      setNewAssignedCourseIds([]);
       setNewPassword("");
       setShowCreateUser(false);
     } catch (err) {
@@ -159,6 +174,42 @@ export function SettingsView({
       );
     } finally {
       setSubmittingUser(false);
+    }
+  };
+
+  const handleSaveCourses = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!courseEditTarget) return;
+    setUserError(null);
+    setUserNotice(null);
+    setSavingCourses(true);
+    try {
+      const updated = await updateAdminUser(courseEditTarget.id, {
+        assignedCourseIds:
+          editAssignedCourseIds.length > 0 ? editAssignedCourseIds : null,
+      });
+      setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+      setUserNotice(`Cursos actualizados para ${updated.email}.`);
+      setCourseEditTarget(null);
+      setEditAssignedCourseIds([]);
+    } catch (err) {
+      setUserError(
+        err instanceof Error ? err.message : "No se pudieron actualizar los cursos."
+      );
+    } finally {
+      setSavingCourses(false);
+    }
+  };
+
+  const toggleCourseInList = (
+    list: string[],
+    courseId: string,
+    setter: (next: string[]) => void
+  ) => {
+    if (list.includes(courseId)) {
+      setter(list.filter((id) => id !== courseId));
+    } else {
+      setter([...list, courseId]);
     }
   };
 
@@ -213,8 +264,13 @@ export function SettingsView({
   };
 
   const activateMode = (mode: SystemRole) => {
-    if (mode === "administrador") {
-      onChangeView({ mode: "administrador", activeTeacherId: null });
+    if (
+      mode === "administrador" ||
+      mode === "inspector_general" ||
+      mode === "inspector_piso" ||
+      mode === "coordinador_convivencia"
+    ) {
+      onChangeView({ mode, activeTeacherId: null });
       return;
     }
     if (mode === "docente") {
@@ -242,15 +298,39 @@ export function SettingsView({
       title: "Administrador",
       subtitle: "UTP · Dirección",
       description:
-        "Acceso total a horarios, notas, bloqueo de columnas, orden de asignaturas, nómina, cuentas y estadísticas.",
+        "Acceso total a horarios, notas, asistencia, seguimiento, cuentas y estadísticas del liceo.",
       icon: ShieldCheck,
+    },
+    {
+      id: "inspector_piso",
+      title: "Inspector de Piso",
+      subtitle: "Registro diario P / A",
+      description:
+        "Marca la asistencia mensual (Presente / Ausente) de sus cursos asignados para días hábiles transcurridos.",
+      icon: CalendarCheck,
+    },
+    {
+      id: "inspector_general",
+      title: "Inspector General",
+      subtitle: "Supervisión escolar",
+      description:
+        "Consulta todas las asistencias del liceo, horarios y estadísticas generales (sin editar registros).",
+      icon: Users,
+    },
+    {
+      id: "coordinador_convivencia",
+      title: "Coord. de Convivencia",
+      subtitle: "Historial completo",
+      description:
+        "Accede al historial de trabajo individualizado de todo el liceo, alertas <85% y entrevistas.",
+      icon: HeartHandshake,
     },
     {
       id: "docente",
       title: "Docente de Aula",
       subtitle: "Sin jefatura",
       description:
-        "Edita notas solo en los cursos y asignaturas que imparte y consulta su horario personal.",
+        "Edita notas y consulta asistencia en los cursos que imparte, más su horario personal.",
       icon: User,
     },
     {
@@ -258,7 +338,7 @@ export function SettingsView({
       title: "Profesor Jefe",
       subtitle: "Con jefatura de curso",
       description:
-        "Edita notas de sus asignaturas, ve los promedios de su jefatura (solo lectura) y ambos horarios.",
+        "Gestiona notas de sus clases, consulta asistencia y registra seguimiento individualizado de su curso.",
       icon: GraduationCap,
     },
   ];
@@ -277,6 +357,11 @@ export function SettingsView({
   const teacherNameMap = useMemo(
     () => new Map(data.teachers.map((t) => [t.id, t.name])),
     [data.teachers]
+  );
+
+  const courseNameMap = useMemo(
+    () => new Map(data.courses.map((c) => [c.id, c.name])),
+    [data.courses]
   );
 
   if (!isRealAdmin) {
@@ -385,7 +470,7 @@ export function SettingsView({
               </h2>
             </div>
             <p className="text-xs text-[#6B7280]">
-              Crea cuentas para docentes, profesores jefe y administradores. No existe registro público.
+              Crea cuentas para docentes, profesores jefe, inspectores, convivencia y administradores. No existe registro público.
             </p>
           </div>
           <button
@@ -442,7 +527,7 @@ export function SettingsView({
                 <th className="px-5 py-3">Nombre</th>
                 <th className="px-4 py-3">Correo</th>
                 <th className="px-4 py-3">Rol</th>
-                <th className="px-4 py-3">Docente vinculado</th>
+                <th className="px-4 py-3">Vínculo / Cursos</th>
                 <th className="px-4 py-3 text-center">Estado</th>
                 <th className="px-5 py-3 text-right">Acciones</th>
               </tr>
@@ -479,10 +564,32 @@ export function SettingsView({
                       <td className="px-4 py-3 font-semibold text-[#111318] whitespace-nowrap">
                         {SYSTEM_ROLE_LABELS[u.role]}
                       </td>
-                      <td className="px-4 py-3 text-[#6B7280] whitespace-nowrap">
-                        {u.linkedTeacherId
-                          ? teacherNameMap.get(u.linkedTeacherId) ?? "Docente eliminado"
-                          : "—"}
+                      <td className="px-4 py-3 text-[#6B7280] max-w-[220px]">
+                        {u.role === "inspector_piso" ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate">
+                              {u.assignedCourseIds && u.assignedCourseIds.length > 0
+                                ? u.assignedCourseIds
+                                    .map((cid) => courseNameMap.get(cid) ?? cid)
+                                    .join(", ")
+                                : "Todos los cursos"}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCourseEditTarget(u);
+                                setEditAssignedCourseIds(u.assignedCourseIds ?? []);
+                              }}
+                              className="text-[11px] font-semibold text-[#A5000E] hover:underline whitespace-nowrap"
+                            >
+                              Editar
+                            </button>
+                          </div>
+                        ) : u.linkedTeacherId ? (
+                          teacherNameMap.get(u.linkedTeacherId) ?? "Docente eliminado"
+                        ) : (
+                          "—"
+                        )}
                       </td>
                       <td className="px-4 py-3 text-center">
                         <span
@@ -548,8 +655,8 @@ export function SettingsView({
               </h2>
             </div>
             <p className="text-xs text-[#6B7280] mt-1 max-w-2xl">
-              Cambia temporalmente tu vista activa para comprobar exactamente qué verá cada Docente
-              o Profesor Jefe al ingresar con su cuenta.
+              Cambia temporalmente tu vista activa para comprobar qué verá cada rol al ingresar.
+              Al simular Inspector de Piso, el servidor protege las escrituras según tu cuenta real.
             </p>
           </div>
           {activeView.mode !== "administrador" && (
@@ -563,7 +670,7 @@ export function SettingsView({
           )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {roleCards.map((card) => {
             const Icon = card.icon;
             const active = activeView.mode === card.id;
@@ -757,6 +864,24 @@ export function SettingsView({
           </button>
           <button
             type="button"
+            onClick={() =>
+              navigate(`/asistencia?course=${encodeURIComponent(quickCourseId)}`)
+            }
+            className="inline-flex items-center justify-center sm:justify-start gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318]"
+          >
+            <span>Asistencia mensual</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate("/seguimiento")}
+            className="inline-flex items-center justify-center sm:justify-start gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318]"
+          >
+            <span>Historial individualizado</span>
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
             onClick={() => navigate("/estadisticas")}
             className="inline-flex items-center justify-center sm:justify-start gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl border border-black/10 bg-white hover:bg-[#F6F7F9] text-xs font-semibold text-[#111318]"
           >
@@ -830,15 +955,27 @@ export function SettingsView({
                 <select
                   id="new-user-role"
                   value={newRole}
-                  onChange={(e) => setNewRole(e.target.value as SystemRole)}
+                  onChange={(e) => {
+                    const next = e.target.value as SystemRole;
+                    setNewRole(next);
+                    if (next !== "inspector_piso") {
+                      setNewAssignedCourseIds([]);
+                    }
+                    if (next !== "docente" && next !== "profesor_jefe") {
+                      setNewLinkedTeacherId("");
+                    }
+                  }}
                   className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs focus:bg-white focus:border-[#111318] focus:outline-none"
                 >
                   <option value="docente">Docente (sin jefatura)</option>
                   <option value="profesor_jefe">Profesor Jefe (con jefatura)</option>
+                  <option value="inspector_piso">Inspector de Piso (asistencia diaria)</option>
+                  <option value="inspector_general">Inspector General (supervisión)</option>
+                  <option value="coordinador_convivencia">Coordinador de Convivencia Educativa</option>
                   <option value="administrador">Administrador (UTP / Dirección)</option>
                 </select>
               </div>
-              {newRole !== "administrador" && (
+              {(newRole === "docente" || newRole === "profesor_jefe") && (
                 <div className="space-y-1">
                   <label htmlFor="new-user-teacher" className="font-semibold text-[#111318]">
                     Vincular con docente del horario
@@ -857,6 +994,38 @@ export function SettingsView({
                       </option>
                     ))}
                   </select>
+                </div>
+              )}
+              {newRole === "inspector_piso" && (
+                <div className="space-y-1.5">
+                  <span className="font-semibold text-[#111318] block">
+                    Cursos asignados (vacío = todos los cursos)
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 max-h-36 overflow-y-auto rounded-xl bg-[#F6F7F9] border border-black/10 p-2.5">
+                    {sortedCourses.map((c) => {
+                      const checked = newAssignedCourseIds.includes(c.id);
+                      return (
+                        <label
+                          key={c.id}
+                          className="flex items-center gap-2 text-[11px] font-medium text-[#111318] cursor-pointer select-none"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              toggleCourseInList(
+                                newAssignedCourseIds,
+                                c.id,
+                                setNewAssignedCourseIds
+                              )
+                            }
+                            className="h-3.5 w-3.5 accent-[#A5000E]"
+                          />
+                          <span className="truncate">{c.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
               <div className="space-y-1">
@@ -989,6 +1158,94 @@ export function SettingsView({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Edit Inspector de Piso Assigned Courses Modal */}
+      {courseEditTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCourseEditTarget(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <form
+            onSubmit={handleSaveCourses}
+            className="w-full max-w-sm rounded-2xl bg-white border border-black/8 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-black/8 flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold text-[#111318]">
+                Cursos asignados
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCourseEditTarget(null)}
+                aria-label="Cerrar"
+                className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#F3F4F6]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <p className="text-[#4B5563]">
+                Cursos habilitados para{" "}
+                <strong className="text-[#111318]">{courseEditTarget.name}</strong>.
+                Si no marcas ninguno, podrá pasar asistencia en todos los cursos.
+              </p>
+              <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto rounded-xl bg-[#F6F7F9] border border-black/10 p-3">
+                {sortedCourses.map((c) => {
+                  const checked = editAssignedCourseIds.includes(c.id);
+                  return (
+                    <label
+                      key={c.id}
+                      className="flex items-center gap-2 text-[11px] font-medium text-[#111318] cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          toggleCourseInList(
+                            editAssignedCourseIds,
+                            c.id,
+                            setEditAssignedCourseIds
+                          )
+                        }
+                        className="h-3.5 w-3.5 accent-[#A5000E]"
+                      />
+                      <span className="truncate">{c.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              {editAssignedCourseIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setEditAssignedCourseIds([])}
+                  className="text-[11px] font-semibold text-[#A5000E] hover:underline"
+                >
+                  Habilitar todos los cursos
+                </button>
+              )}
+            </div>
+            <div className="px-5 py-3.5 bg-[#F6F7F9] border-t border-black/8 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCourseEditTarget(null)}
+                className="min-h-[36px] px-3.5 rounded-xl border border-black/10 bg-white text-xs font-semibold text-[#4B5563]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={savingCourses}
+                className="min-h-[36px] px-4 rounded-xl bg-[#111318] text-white text-xs font-semibold hover:bg-[#262932] disabled:opacity-60"
+              >
+                {savingCourses ? "Guardando..." : "Guardar cursos"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

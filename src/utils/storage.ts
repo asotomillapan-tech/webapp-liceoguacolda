@@ -278,6 +278,9 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
             : null;
       const inferredSystemRole: SystemRole =
         t.systemRole === "administrador" ||
+        t.systemRole === "inspector_general" ||
+        t.systemRole === "inspector_piso" ||
+        t.systemRole === "coordinador_convivencia" ||
         t.systemRole === "profesor_jefe" ||
         t.systemRole === "docente"
           ? t.systemRole
@@ -804,6 +807,9 @@ export function loadViewSimulation(): ViewSimulationState {
     const mode: SystemRole =
       parsed.mode === "docente" ||
       parsed.mode === "profesor_jefe" ||
+      parsed.mode === "inspector_piso" ||
+      parsed.mode === "inspector_general" ||
+      parsed.mode === "coordinador_convivencia" ||
       parsed.mode === "administrador"
         ? parsed.mode
         : "administrador";

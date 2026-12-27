@@ -5,7 +5,13 @@ import { ensureDbSchema } from "./db.ts";
 
 const scryptAsync = promisify(crypto.scrypt);
 
-export type AccountRole = "administrador" | "profesor_jefe" | "docente";
+export type AccountRole =
+  | "administrador"
+  | "inspector_general"
+  | "inspector_piso"
+  | "coordinador_convivencia"
+  | "profesor_jefe"
+  | "docente";
 
 export interface PublicUser {
   id: string;
@@ -13,6 +19,7 @@ export interface PublicUser {
   name: string;
   role: AccountRole;
   linkedTeacherId: string | null;
+  assignedCourseIds: string[] | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -25,6 +32,9 @@ export interface AuthSession {
 
 const VALID_ROLES = new Set<AccountRole>([
   "administrador",
+  "inspector_general",
+  "inspector_piso",
+  "coordinador_convivencia",
   "profesor_jefe",
   "docente",
 ]);
@@ -48,6 +58,29 @@ export function normalizeEmail(raw: unknown): string | null {
 export function validateRole(raw: unknown): AccountRole | null {
   if (typeof raw !== "string") return null;
   return VALID_ROLES.has(raw as AccountRole) ? (raw as AccountRole) : null;
+}
+
+export function normalizeAssignedCourseIds(raw: unknown): string[] | null {
+  if (raw === null || raw === undefined) return null;
+  if (!Array.isArray(raw)) return null;
+  const cleaned = Array.from(
+    new Set(
+      raw
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0 && item.length <= 80)
+    )
+  );
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function parseAssignedCourseIds(raw: unknown): string[] | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    return normalizeAssignedCourseIds(JSON.parse(raw));
+  } catch {
+    return null;
+  }
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -85,6 +118,7 @@ function rowToPublicUser(row: Record<string, unknown>): PublicUser {
     name: String(row.name),
     role: validateRole(row.role) ?? "docente",
     linkedTeacherId: row.linked_teacher_id ? String(row.linked_teacher_id) : null,
+    assignedCourseIds: parseAssignedCourseIds(row.assigned_course_ids_json),
     active: Number(row.active) === 1,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -119,18 +153,31 @@ export async function syncEnvAdminAccount(): Promise<void> {
     const pwHash = await hashPassword(password);
     await db.execute({
       sql: `
-        INSERT INTO users (id, email, name, role, linked_teacher_id, password_hash, active, created_at, updated_at)
-        VALUES (?, ?, ?, 'administrador', NULL, ?, 1, ?, ?)
+        INSERT INTO users (id, email, name, role, linked_teacher_id, assigned_course_ids_json, password_hash, active, created_at, updated_at)
+        VALUES (?, ?, ?, 'administrador', NULL, NULL, ?, 1, ?, ?)
       `,
-      args: [`usr-admin-${crypto.randomUUID()}`, email, "Coordinación Técnico Pedagógica", pwHash, now, now],
+      args: [
+        `usr-admin-${crypto.randomUUID()}`,
+        email,
+        "Coordinación Técnico Pedagógica",
+        pwHash,
+        now,
+        now,
+      ],
     });
     return;
   }
 
   const row = existing.rows[0];
   const matches = await verifyPassword(password, String(row.password_hash));
-  if (!matches || String(row.role) !== "administrador" || Number(row.active) !== 1) {
-    const pwHash = matches ? String(row.password_hash) : await hashPassword(password);
+  if (
+    !matches ||
+    String(row.role) !== "administrador" ||
+    Number(row.active) !== 1
+  ) {
+    const pwHash = matches
+      ? String(row.password_hash)
+      : await hashPassword(password);
     await db.execute({
       sql: `
         UPDATE users
@@ -219,7 +266,7 @@ export async function authenticateRequest(
   const tokenHash = hashToken(rawToken);
   const res = await db.execute({
     sql: `
-      SELECT u.id, u.email, u.name, u.role, u.linked_teacher_id, u.active, u.created_at, u.updated_at, s.expires_at
+      SELECT u.id, u.email, u.name, u.role, u.linked_teacher_id, u.assigned_course_ids_json, u.active, u.created_at, u.updated_at, s.expires_at
       FROM sessions s
       INNER JOIN users u ON u.id = s.user_id
       WHERE s.token_hash = ?
@@ -278,13 +325,16 @@ export async function listUsers(): Promise<PublicUser[]> {
   const db = await ensureDbSchema();
   const res = await db.execute({
     sql: `
-      SELECT id, email, name, role, linked_teacher_id, active, created_at, updated_at
+      SELECT id, email, name, role, linked_teacher_id, assigned_course_ids_json, active, created_at, updated_at
       FROM users
       ORDER BY
         CASE role
           WHEN 'administrador' THEN 0
-          WHEN 'profesor_jefe' THEN 1
-          ELSE 2
+          WHEN 'inspector_general' THEN 1
+          WHEN 'inspector_piso' THEN 2
+          WHEN 'coordinador_convivencia' THEN 3
+          WHEN 'profesor_jefe' THEN 4
+          ELSE 5
         END,
         name COLLATE NOCASE ASC
     `,
@@ -300,7 +350,7 @@ export async function findUserByEmailWithHash(email: string): Promise<{
   const db = await ensureDbSchema();
   const res = await db.execute({
     sql: `
-      SELECT id, email, name, role, linked_teacher_id, password_hash, active, created_at, updated_at
+      SELECT id, email, name, role, linked_teacher_id, assigned_course_ids_json, password_hash, active, created_at, updated_at
       FROM users
       WHERE email = ?
       LIMIT 1
@@ -320,24 +370,32 @@ export async function createUserAccount(input: {
   name: string;
   role: AccountRole;
   linkedTeacherId: string | null;
+  assignedCourseIds?: string[] | null;
   password: string;
 }): Promise<PublicUser> {
   const db = await ensureDbSchema();
   const now = new Date().toISOString();
   const id = `usr-${crypto.randomUUID()}`;
   const pwHash = await hashPassword(input.password);
+  const assignedCourseIds =
+    input.role === "inspector_piso"
+      ? normalizeAssignedCourseIds(input.assignedCourseIds)
+      : null;
 
   await db.execute({
     sql: `
-      INSERT INTO users (id, email, name, role, linked_teacher_id, password_hash, active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+      INSERT INTO users (id, email, name, role, linked_teacher_id, assigned_course_ids_json, password_hash, active, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
     `,
     args: [
       id,
       input.email,
       input.name.trim(),
       input.role,
-      input.linkedTeacherId || null,
+      input.role === "docente" || input.role === "profesor_jefe"
+        ? input.linkedTeacherId || null
+        : null,
+      assignedCourseIds ? JSON.stringify(assignedCourseIds) : null,
       pwHash,
       now,
       now,
@@ -349,7 +407,11 @@ export async function createUserAccount(input: {
     email: input.email,
     name: input.name.trim(),
     role: input.role,
-    linkedTeacherId: input.linkedTeacherId || null,
+    linkedTeacherId:
+      input.role === "docente" || input.role === "profesor_jefe"
+        ? input.linkedTeacherId || null
+        : null,
+    assignedCourseIds,
     active: true,
     createdAt: now,
     updatedAt: now,
@@ -362,6 +424,7 @@ export async function updateUserAccount(
     name?: string;
     role?: AccountRole;
     linkedTeacherId?: string | null;
+    assignedCourseIds?: string[] | null;
     active?: boolean;
     password?: string;
   }
@@ -369,7 +432,7 @@ export async function updateUserAccount(
   const db = await ensureDbSchema();
   const existing = await db.execute({
     sql: `
-      SELECT id, email, name, role, linked_teacher_id, active, created_at, updated_at
+      SELECT id, email, name, role, linked_teacher_id, assigned_course_ids_json, active, created_at, updated_at
       FROM users
       WHERE id = ?
       LIMIT 1
@@ -383,22 +446,40 @@ export async function updateUserAccount(
   const nextName = patch.name !== undefined ? patch.name.trim() : String(row.name);
   const nextRole = patch.role ?? validateRole(row.role) ?? "docente";
   const nextLinkedTeacherId =
-    patch.linkedTeacherId !== undefined
-      ? patch.linkedTeacherId || null
-      : row.linked_teacher_id
-        ? String(row.linked_teacher_id)
-        : null;
-  const nextActive = patch.active !== undefined ? (patch.active ? 1 : 0) : Number(row.active);
+    nextRole === "docente" || nextRole === "profesor_jefe"
+      ? patch.linkedTeacherId !== undefined
+        ? patch.linkedTeacherId || null
+        : row.linked_teacher_id
+          ? String(row.linked_teacher_id)
+          : null
+      : null;
+  const nextAssignedCourseIds =
+    nextRole === "inspector_piso"
+      ? patch.assignedCourseIds !== undefined
+        ? normalizeAssignedCourseIds(patch.assignedCourseIds)
+        : parseAssignedCourseIds(row.assigned_course_ids_json)
+      : null;
+  const nextActive =
+    patch.active !== undefined ? (patch.active ? 1 : 0) : Number(row.active);
 
   if (patch.password !== undefined) {
     const pwHash = await hashPassword(patch.password);
     await db.execute({
       sql: `
         UPDATE users
-        SET name = ?, role = ?, linked_teacher_id = ?, active = ?, password_hash = ?, updated_at = ?
+        SET name = ?, role = ?, linked_teacher_id = ?, assigned_course_ids_json = ?, active = ?, password_hash = ?, updated_at = ?
         WHERE id = ?
       `,
-      args: [nextName, nextRole, nextLinkedTeacherId, nextActive, pwHash, now, userId],
+      args: [
+        nextName,
+        nextRole,
+        nextLinkedTeacherId,
+        nextAssignedCourseIds ? JSON.stringify(nextAssignedCourseIds) : null,
+        nextActive,
+        pwHash,
+        now,
+        userId,
+      ],
     });
     // Revoke existing sessions when password changes
     await db.execute({ sql: "DELETE FROM sessions WHERE user_id = ?", args: [userId] });
@@ -406,10 +487,18 @@ export async function updateUserAccount(
     await db.execute({
       sql: `
         UPDATE users
-        SET name = ?, role = ?, linked_teacher_id = ?, active = ?, updated_at = ?
+        SET name = ?, role = ?, linked_teacher_id = ?, assigned_course_ids_json = ?, active = ?, updated_at = ?
         WHERE id = ?
       `,
-      args: [nextName, nextRole, nextLinkedTeacherId, nextActive, now, userId],
+      args: [
+        nextName,
+        nextRole,
+        nextLinkedTeacherId,
+        nextAssignedCourseIds ? JSON.stringify(nextAssignedCourseIds) : null,
+        nextActive,
+        now,
+        userId,
+      ],
     });
     if (nextActive === 0) {
       await db.execute({ sql: "DELETE FROM sessions WHERE user_id = ?", args: [userId] });
@@ -422,6 +511,7 @@ export async function updateUserAccount(
     name: nextName,
     role: nextRole,
     linkedTeacherId: nextLinkedTeacherId,
+    assignedCourseIds: nextAssignedCourseIds,
     active: nextActive === 1,
     createdAt: String(row.created_at),
     updatedAt: now,

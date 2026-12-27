@@ -30,7 +30,10 @@ interface StatisticsViewProps {
 }
 
 export function StatisticsView({ data, activeView }: StatisticsViewProps) {
-  const isAdmin = activeView.mode === "administrador";
+  const isAdmin =
+    activeView.mode === "administrador" ||
+    activeView.mode === "inspector_general" ||
+    activeView.mode === "coordinador_convivencia";
   const activeTeacher = useMemo(
     () =>
       activeView.activeTeacherId

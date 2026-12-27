@@ -53,8 +53,9 @@ const SCHEMA_SQL = `
     id TEXT PRIMARY KEY,
     email TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('administrador', 'profesor_jefe', 'docente')),
+    role TEXT NOT NULL CHECK (role IN ('administrador', 'inspector_general', 'inspector_piso', 'coordinador_convivencia', 'profesor_jefe', 'docente')),
     linked_teacher_id TEXT,
+    assigned_course_ids_json TEXT,
     password_hash TEXT NOT NULL,
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
@@ -77,10 +78,155 @@ const SCHEMA_SQL = `
     updated_by TEXT
   );
 
+  CREATE TABLE IF NOT EXISTS daily_attendance (
+    course_id TEXT NOT NULL,
+    student_id TEXT NOT NULL,
+    date_iso TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('P', 'A')),
+    recorded_by_user_id TEXT NOT NULL,
+    recorded_by_name TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (course_id, student_id, date_iso)
+  );
+
+  CREATE TABLE IF NOT EXISTS individual_support_actions (
+    id TEXT PRIMARY KEY,
+    student_id TEXT NOT NULL,
+    course_id TEXT NOT NULL,
+    author_user_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    author_role TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    trigger_reason TEXT NOT NULL,
+    scheduled_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pendiente', 'realizada')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
   CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+  CREATE INDEX IF NOT EXISTS idx_daily_attendance_course_date ON daily_attendance(course_id, date_iso);
+  CREATE INDEX IF NOT EXISTS idx_daily_attendance_student ON daily_attendance(student_id);
+  CREATE INDEX IF NOT EXISTS idx_support_course ON individual_support_actions(course_id);
+  CREATE INDEX IF NOT EXISTS idx_support_student ON individual_support_actions(student_id);
+  CREATE INDEX IF NOT EXISTS idx_support_status_date ON individual_support_actions(status, scheduled_date);
 `;
+
+async function migrateUsersTableIfNeeded(db: Client): Promise<void> {
+  const meta = await db.execute({
+    sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users' LIMIT 1",
+    args: [],
+  });
+  const createSql = String(meta.rows[0]?.sql ?? "");
+  const hasNewRoles = createSql.includes("inspector_piso") && createSql.includes("coordinador_convivencia");
+  const hasAssignedCoursesCol = createSql.includes("assigned_course_ids_json");
+  if (hasNewRoles && hasAssignedCoursesCol) {
+    return;
+  }
+
+  const existingUsers = await db.execute({
+    sql: `SELECT id, email, name, role, linked_teacher_id, password_hash, active, created_at, updated_at FROM users`,
+    args: [],
+  });
+  const existingSessions = await db.execute({
+    sql: `SELECT token_hash, user_id, expires_at, created_at FROM sessions`,
+    args: [],
+  });
+
+  const hasAssignedInRows = hasAssignedCoursesCol
+    ? await db.execute({
+        sql: `SELECT id, assigned_course_ids_json FROM users`,
+        args: [],
+      })
+    : null;
+  const assignedMap = new Map<string, string | null>();
+  if (hasAssignedInRows) {
+    for (const r of hasAssignedInRows.rows) {
+      assignedMap.set(
+        String(r.id),
+        r.assigned_course_ids_json ? String(r.assigned_course_ids_json) : null
+      );
+    }
+  }
+
+  const stmts: Array<{ sql: string; args?: Array<string | number | null> }> = [
+    { sql: "DROP TABLE IF EXISTS sessions" },
+    { sql: "DROP TABLE IF EXISTS users" },
+    {
+      sql: `
+        CREATE TABLE users (
+          id TEXT PRIMARY KEY,
+          email TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('administrador', 'inspector_general', 'inspector_piso', 'coordinador_convivencia', 'profesor_jefe', 'docente')),
+          linked_teacher_id TEXT,
+          assigned_course_ids_json TEXT,
+          password_hash TEXT NOT NULL,
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `,
+    },
+    {
+      sql: `
+        CREATE TABLE sessions (
+          token_hash TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        )
+      `,
+    },
+  ];
+
+  for (const row of existingUsers.rows) {
+    const uid = String(row.id);
+    stmts.push({
+      sql: `
+        INSERT INTO users (id, email, name, role, linked_teacher_id, assigned_course_ids_json, password_hash, active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `,
+      args: [
+        uid,
+        String(row.email),
+        String(row.name),
+        String(row.role),
+        row.linked_teacher_id ? String(row.linked_teacher_id) : null,
+        assignedMap.get(uid) ?? null,
+        String(row.password_hash),
+        Number(row.active ?? 1),
+        String(row.created_at),
+        String(row.updated_at),
+      ],
+    });
+  }
+
+  for (const s of existingSessions.rows) {
+    stmts.push({
+      sql: `
+        INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+        VALUES (?, ?, ?, ?)
+      `,
+      args: [
+        String(s.token_hash),
+        String(s.user_id),
+        String(s.expires_at),
+        String(s.created_at),
+      ],
+    });
+  }
+
+  stmts.push({ sql: "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)" });
+  stmts.push({ sql: "CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)" });
+  stmts.push({ sql: "CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at)" });
+
+  await db.batch(stmts, "write");
+}
 
 export function getDb(): Client {
   if (clientInstance) return clientInstance;
@@ -123,6 +269,7 @@ export async function ensureDbSchema(): Promise<Client> {
       const candidate = getDb();
       try {
         await candidate.executeMultiple(SCHEMA_SQL);
+        await migrateUsersTableIfNeeded(candidate);
         lastTursoError = null;
       } catch (err) {
         if (currentMode === "turso") {
@@ -137,6 +284,7 @@ export async function ensureDbSchema(): Promise<Client> {
           // Fallback cleanly to local SQLite/libSQL so the app stays operational locally
           clientInstance = createLocalClient();
           await clientInstance.executeMultiple(SCHEMA_SQL);
+          await migrateUsersTableIfNeeded(clientInstance);
         } else {
           throw err;
         }

@@ -6,12 +6,14 @@ import {
   BarChart3,
   BookOpen,
   Calendar,
+  CalendarCheck,
   ChevronLeft,
   ClipboardList,
   Clock,
   Database,
   Download,
   Eye,
+  HeartHandshake,
   LayoutGrid,
   LogOut,
   Menu,
@@ -19,7 +21,7 @@ import {
   SlidersHorizontal,
   Users,
 } from "lucide-react";
-import { SYSTEM_ROLE_LABELS, ViewSimulationState } from "../types/schedule";
+import { SYSTEM_ROLE_LABELS, SystemRole, ViewSimulationState } from "../types/schedule";
 import { AuthUser, DbMode } from "../utils/api";
 import { OfflineIndicator, PWAInstallButton } from "./PWAInstallButton";
 import { GuacoldaCrest } from "./GuacoldaCrest";
@@ -46,7 +48,15 @@ const MANAGEMENT_ROUTES = [
   { path: "/configuracion", label: "Cuentas y Vista", icon: SlidersHorizontal },
 ] as const;
 
-type DockId = "resumen" | "horarios" | "notas" | "estadisticas" | "gestion" | "reportes";
+type DockId =
+  | "resumen"
+  | "horarios"
+  | "asistencia"
+  | "notas"
+  | "seguimiento"
+  | "estadisticas"
+  | "gestion"
+  | "reportes";
 
 const DOCK_ITEMS: ReadonlyArray<{
   id: DockId;
@@ -54,19 +64,76 @@ const DOCK_ITEMS: ReadonlyArray<{
   label: string;
   shortLabel: string;
   icon: typeof LayoutGrid;
-  adminOnly?: boolean;
-  hideForDocente?: boolean;
+  roles: ReadonlyArray<SystemRole>;
 }> = [
-  { id: "resumen", path: "/", label: "Resumen", shortLabel: "Inicio", icon: LayoutGrid },
-  { id: "horarios", path: "/horarios", label: "Horarios", shortLabel: "Horarios", icon: Calendar },
-  { id: "notas", path: "/notas", label: "Notas", shortLabel: "Notas", icon: ClipboardList },
+  {
+    id: "resumen",
+    path: "/",
+    label: "Resumen",
+    shortLabel: "Inicio",
+    icon: LayoutGrid,
+    roles: [
+      "administrador",
+      "inspector_general",
+      "inspector_piso",
+      "coordinador_convivencia",
+      "profesor_jefe",
+      "docente",
+    ],
+  },
+  {
+    id: "horarios",
+    path: "/horarios",
+    label: "Horarios",
+    shortLabel: "Horarios",
+    icon: Calendar,
+    roles: [
+      "administrador",
+      "inspector_general",
+      "inspector_piso",
+      "coordinador_convivencia",
+      "profesor_jefe",
+      "docente",
+    ],
+  },
+  {
+    id: "asistencia",
+    path: "/asistencia",
+    label: "Asistencia",
+    shortLabel: "Asist.",
+    icon: CalendarCheck,
+    roles: [
+      "administrador",
+      "inspector_general",
+      "inspector_piso",
+      "coordinador_convivencia",
+      "profesor_jefe",
+      "docente",
+    ],
+  },
+  {
+    id: "notas",
+    path: "/notas",
+    label: "Notas",
+    shortLabel: "Notas",
+    icon: ClipboardList,
+    roles: ["administrador", "inspector_general", "profesor_jefe", "docente"],
+  },
+  {
+    id: "seguimiento",
+    path: "/seguimiento",
+    label: "Seguimiento",
+    shortLabel: "Seguim.",
+    icon: HeartHandshake,
+    roles: ["administrador", "coordinador_convivencia", "profesor_jefe"],
+  },
   {
     id: "estadisticas",
     path: "/estadisticas",
     label: "Estadísticas",
     shortLabel: "Stats",
     icon: BarChart3,
-    hideForDocente: true,
+    roles: ["inspector_general", "coordinador_convivencia", "profesor_jefe"],
   },
   {
     id: "gestion",
@@ -74,15 +141,7 @@ const DOCK_ITEMS: ReadonlyArray<{
     label: "Gestión",
     shortLabel: "Gestión",
     icon: SlidersHorizontal,
-    adminOnly: true,
-  },
-  {
-    id: "reportes",
-    path: "/reportes",
-    label: "Descargas",
-    shortLabel: "PDF/XLS",
-    icon: Download,
-    adminOnly: true,
+    roles: ["administrador"],
   },
 ];
 
@@ -135,6 +194,24 @@ function getRouteMeta(pathname: string): {
       showBack: true,
       isManagement: true,
       dockId: "gestion",
+    };
+  }
+  if (pathname.startsWith("/asistencia")) {
+    return {
+      title: "Asistencia",
+      subtitle: "Planilla mensual · Presente / Ausente y estadísticas",
+      showBack: false,
+      isManagement: false,
+      dockId: "asistencia",
+    };
+  }
+  if (pathname.startsWith("/seguimiento")) {
+    return {
+      title: "Seguimiento",
+      subtitle: "Trabajo individualizado, entrevistas y alertas Decreto 67",
+      showBack: false,
+      isManagement: false,
+      dockId: "seguimiento",
     };
   }
   if (pathname.startsWith("/notas")) {
@@ -229,11 +306,16 @@ export function AppShell({
   const meta = getRouteMeta(location.pathname);
   const isRealAdmin = currentUser.role === "administrador";
   const isAdminView = activeView.mode === "administrador";
-  const visibleDockItems = DOCK_ITEMS.filter((item) => {
-    if (item.adminOnly && !isAdminView) return false;
-    if (item.hideForDocente && activeView.mode === "docente") return false;
-    return true;
-  });
+  const canSeeSupport =
+    activeView.mode === "administrador" ||
+    activeView.mode === "coordinador_convivencia" ||
+    activeView.mode === "profesor_jefe";
+  const canSeeGrades = activeView.mode !== "inspector_piso";
+  const canSeeStats =
+    activeView.mode !== "docente" && activeView.mode !== "inspector_piso";
+  const visibleDockItems = DOCK_ITEMS.filter((item) =>
+    item.roles.includes(activeView.mode)
+  );
 
   useEffect(() => {
     setMenuOpen(false);
@@ -364,14 +446,34 @@ export function AppShell({
 
                     <div className="space-y-0.5">
                       <Link
-                        to="/notas"
+                        to="/asistencia"
                         role="menuitem"
                         className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
                       >
-                        <ClipboardList className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
-                        <span>Calificaciones (Notas)</span>
+                        <CalendarCheck className="h-4 w-4 text-[#A5000E]" aria-hidden="true" />
+                        <span>Asistencia Mensual</span>
                       </Link>
-                      {activeView.mode !== "docente" && (
+                      {canSeeSupport && (
+                        <Link
+                          to="/seguimiento"
+                          role="menuitem"
+                          className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                        >
+                          <HeartHandshake className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
+                          <span>Seguimiento Individualizado</span>
+                        </Link>
+                      )}
+                      {canSeeGrades && (
+                        <Link
+                          to="/notas"
+                          role="menuitem"
+                          className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                        >
+                          <ClipboardList className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
+                          <span>Calificaciones (Notas)</span>
+                        </Link>
+                      )}
+                      {canSeeStats && (
                         <Link
                           to="/estadisticas"
                           role="menuitem"

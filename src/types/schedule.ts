@@ -169,11 +169,20 @@ export interface Course {
 
 export type TeacherRole = "asignatura" | "diferencial";
 
-export type SystemRole = "docente" | "profesor_jefe" | "administrador";
+export type SystemRole =
+  | "docente"
+  | "profesor_jefe"
+  | "inspector_piso"
+  | "inspector_general"
+  | "coordinador_convivencia"
+  | "administrador";
 
 export const SYSTEM_ROLE_LABELS: Record<SystemRole, string> = {
   docente: "Docente",
   profesor_jefe: "Profesor Jefe",
+  inspector_piso: "Inspector de Piso",
+  inspector_general: "Inspector General",
+  coordinador_convivencia: "Coord. Convivencia Educativa",
   administrador: "Administrador",
 };
 
@@ -234,6 +243,68 @@ export interface GradebookData {
   columns: CourseSubjectGradesConfig[];
   grades: GradeRecord[];
   subjectOrderByCourse: Record<string, string[]>;
+}
+
+export type AttendanceStatus = "P" | "A";
+
+export interface DailyAttendanceRecord {
+  courseId: string;
+  studentId: string;
+  dateIso: string; // YYYY-MM-DD
+  status: AttendanceStatus;
+  recordedByUserId: string;
+  recordedByName: string;
+  updatedAt: string;
+}
+
+export type SupportActionType =
+  | "entrevista_estudiante"
+  | "entrevista_apoderado"
+  | "entrevista_ambos"
+  | "seguimiento_asistencia"
+  | "seguimiento_academico"
+  | "derivacion"
+  | "otro";
+
+export const SUPPORT_ACTION_TYPE_LABELS: Record<SupportActionType, string> = {
+  entrevista_estudiante: "Entrevista Estudiante",
+  entrevista_apoderado: "Entrevista Apoderado",
+  entrevista_ambos: "Entrevista Estudiante y Apoderado",
+  seguimiento_asistencia: "Seguimiento de Asistencia",
+  seguimiento_academico: "Seguimiento Académico",
+  derivacion: "Derivación",
+  otro: "Otra acción",
+};
+
+export type SupportActionStatus = "pendiente" | "realizada";
+
+export type SupportTriggerReason =
+  | "riesgo_repitencia"
+  | "inasistencia_alta"
+  | "ambos"
+  | "preventivo";
+
+export const SUPPORT_TRIGGER_LABELS: Record<SupportTriggerReason, string> = {
+  riesgo_repitencia: "Riesgo de repitencia",
+  inasistencia_alta: "Asistencia bajo 85%",
+  ambos: "Repitencia y bajo 85%",
+  preventivo: "Acompañamiento preventivo",
+};
+
+export interface IndividualSupportAction {
+  id: string;
+  studentId: string;
+  courseId: string;
+  authorUserId: string;
+  authorName: string;
+  authorRole: SystemRole;
+  actionType: SupportActionType;
+  summary: string;
+  triggerReason: SupportTriggerReason;
+  scheduledDate: string; // YYYY-MM-DD
+  status: SupportActionStatus;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ViewSimulationState {

@@ -5,18 +5,24 @@ import {
   ArrowRight,
   BarChart3,
   BookOpen,
+  CalendarCheck,
+  CalendarClock,
+  CheckCircle2,
   ClipboardList,
   Clock,
   Download,
   FileSpreadsheet,
   HardDrive,
+  HeartHandshake,
   UserCheck,
   Users,
 } from "lucide-react";
 import {
   DAYS_OF_WEEK,
   DayOfWeek,
+  IndividualSupportAction,
   SPECIALTY_LABELS,
+  SUPPORT_ACTION_TYPE_LABELS,
   SchoolData,
   SpecialtyType,
 } from "../types/schedule";
@@ -25,6 +31,8 @@ import {
   getCurrentTimeInsertionIndex,
   getSortedBlocksForDay,
 } from "../utils/schedulerRules";
+import { formatShortDateEs, getLocalChileTodayIso } from "../utils/attendanceRules";
+import { formatStudentFullName } from "../utils/gradesRules";
 import {
   exportCourseScheduleExcel,
   exportCourseSchedulePDF,
@@ -38,6 +46,12 @@ interface OverviewViewProps {
   tursoConfigured?: boolean;
   isAdmin?: boolean;
   isDocente?: boolean;
+  isInspectorPiso?: boolean;
+  supportActions?: IndividualSupportAction[];
+  todayIso?: string;
+  canViewReminders?: boolean;
+  canToggleReminders?: boolean;
+  onToggleReminderStatus?: (action: IndividualSupportAction) => void;
 }
 
 const BENTO_PALETTE: Array<{
@@ -192,6 +206,12 @@ export function OverviewView({
   tursoConfigured = false,
   isAdmin = true,
   isDocente = false,
+  isInspectorPiso = false,
+  supportActions = [],
+  todayIso,
+  canViewReminders = false,
+  canToggleReminders = false,
+  onToggleReminderStatus,
 }: OverviewViewProps) {
   const navigate = useNavigate();
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(() =>
@@ -260,6 +280,30 @@ export function OverviewView({
     }
     return map;
   }, [data.entries, selectedCourse, selectedDay]);
+
+  const effectiveTodayIso = todayIso || getLocalChileTodayIso();
+
+  const studentMap = useMemo(
+    () => new Map((data.gradebook?.students ?? []).map((s) => [s.id, s])),
+    [data.gradebook?.students]
+  );
+
+  const courseNameMap = useMemo(
+    () => new Map(data.courses.map((c) => [c.id, c.name])),
+    [data.courses]
+  );
+
+  const pendingReminders = useMemo(() => {
+    if (!canViewReminders) return [];
+    return supportActions
+      .filter((a) => a.status === "pendiente")
+      .sort((a, b) => a.scheduledDate.localeCompare(b.scheduledDate));
+  }, [canViewReminders, supportActions]);
+
+  const overdueRemindersCount = useMemo(
+    () => pendingReminders.filter((a) => a.scheduledDate < effectiveTodayIso).length,
+    [pendingReminders, effectiveTodayIso]
+  );
 
   const specialtyCards = useMemo(() => {
     const specs: Array<{
@@ -748,6 +792,113 @@ export function OverviewView({
           </div>
         </div>
 
+        {/* Support Reminders Card (Admin, Coordinador de Convivencia, Profesor Jefe) */}
+        {canViewReminders && (
+          <div className="rounded-[24px] sm:rounded-[26px] bg-white border border-black/8 p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="h-9 w-9 rounded-xl bg-[#FDF2F2] text-[#A5000E] flex items-center justify-center shrink-0">
+                  <CalendarClock className="h-4.5 w-4.5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm sm:text-base font-bold text-[#111318]">
+                    Recordatorios de seguimiento
+                  </h3>
+                  <p className="text-[11px] text-[#6B7280]">
+                    {pendingReminders.length === 0
+                      ? "Sin entrevistas ni acciones pendientes"
+                      : `${pendingReminders.length} pendiente${pendingReminders.length === 1 ? "" : "s"}${
+                          overdueRemindersCount > 0
+                            ? ` · ${overdueRemindersCount} vencida${overdueRemindersCount === 1 ? "" : "s"}`
+                            : ""
+                        }`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate("/seguimiento")}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#111318] text-white text-[11px] font-semibold hover:bg-[#262932] transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Ver historial</span>
+                <ArrowRight className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </div>
+
+            {pendingReminders.length === 0 ? (
+              <div className="rounded-2xl bg-[#F6F7F9] px-4 py-4 text-xs text-[#6B7280] flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  No tienes entrevistas o acciones individuales pendientes por realizar.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => navigate("/seguimiento")}
+                  className="font-semibold text-[#111318] underline hover:opacity-75 whitespace-nowrap"
+                >
+                  Revisar alertas
+                </button>
+              </div>
+            ) : (
+              <ul className="divide-y divide-black/6 rounded-2xl border border-black/8 overflow-hidden bg-[#FCFCFD]">
+                {pendingReminders.slice(0, 5).map((item) => {
+                  const student = studentMap.get(item.studentId);
+                  const courseName = courseNameMap.get(item.courseId) ?? item.courseId;
+                  const isOverdue = item.scheduledDate < effectiveTodayIso;
+                  const isToday = item.scheduledDate === effectiveTodayIso;
+                  return (
+                    <li
+                      key={item.id}
+                      className="px-3.5 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="text-xs font-bold text-[#111318] truncate">
+                            {student ? formatStudentFullName(student) : "Estudiante"}
+                          </span>
+                          <span className="text-[11px] font-mono text-[#6B7280]">
+                            {courseName}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#4B5563] truncate">
+                          {SUPPORT_ACTION_TYPE_LABELS[item.actionType]} · {item.summary}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-between sm:justify-end">
+                        <span
+                          className={`text-[11px] font-mono font-semibold tabular-nums whitespace-nowrap ${
+                            isOverdue
+                              ? "text-[#A5000E]"
+                              : isToday
+                                ? "text-[#B45309]"
+                                : "text-[#4B5563]"
+                          }`}
+                        >
+                          {isOverdue
+                            ? `Vencida · ${formatShortDateEs(item.scheduledDate)}`
+                            : isToday
+                              ? "Hoy"
+                              : formatShortDateEs(item.scheduledDate)}
+                        </span>
+                        {canToggleReminders && onToggleReminderStatus && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleReminderStatus(item)}
+                            className="inline-flex items-center gap-1 min-h-[32px] px-2.5 rounded-lg border border-black/10 bg-white hover:bg-[#ECFDF5] hover:border-[#A7F3D0] hover:text-[#15803D] text-[11px] font-semibold text-[#111318] transition-colors whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Realizada</span>
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+
         {/* Bottom Management & Persistence Strip */}
         <div className="rounded-[24px] sm:rounded-[26px] bg-white border border-black/8 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -770,13 +921,33 @@ export function OverviewView({
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <button
               type="button"
-              onClick={() => navigate("/notas")}
+              onClick={() => navigate("/asistencia")}
               className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-xs font-semibold text-white transition-colors whitespace-nowrap flex-1 sm:flex-none"
             >
-              <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Notas</span>
+              <CalendarCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Asistencia</span>
             </button>
-            {!isDocente && (
+            {canViewReminders && (
+              <button
+                type="button"
+                onClick={() => navigate("/seguimiento")}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap flex-1 sm:flex-none"
+              >
+                <HeartHandshake className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Seguimiento</span>
+              </button>
+            )}
+            {!isInspectorPiso && (
+              <button
+                type="button"
+                onClick={() => navigate("/notas")}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap flex-1 sm:flex-none"
+              >
+                <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Notas</span>
+              </button>
+            )}
+            {!isDocente && !isInspectorPiso && (
               <button
                 type="button"
                 onClick={() => navigate("/estadisticas")}

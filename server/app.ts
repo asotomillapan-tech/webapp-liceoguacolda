@@ -14,6 +14,7 @@ import {
   writeSchoolStateRow,
 } from "./db.ts";
 import {
+  type AccountRole,
   authenticateRequest,
   checkLoginRateLimit,
   clearLoginFailures,
@@ -25,6 +26,7 @@ import {
   getAuthStatus,
   getEnvAdminConfig,
   listUsers,
+  normalizeAssignedCourseIds,
   normalizeEmail,
   recordLoginFailure,
   revokeSession,
@@ -33,6 +35,23 @@ import {
   validateRole,
   verifyPassword,
 } from "./auth.ts";
+import {
+  type AttendanceStatus,
+  createSupportAction,
+  deleteSupportAction,
+  findSupportActionById,
+  getChileTodayInfo,
+  isEditableAttendanceDate,
+  isValidDateIso,
+  isValidMonthIso,
+  queryAttendanceRecords,
+  querySupportActions,
+  updateSupportAction,
+  upsertAttendanceBatch,
+  validateActionStatus,
+  validateActionType,
+  validateTriggerReason,
+} from "./attendance.ts";
 
 interface StoredGradeColumn {
   courseId: string;
@@ -50,6 +69,11 @@ interface StoredGradeRecord {
 }
 
 interface StoredSchoolPayload {
+  teachers?: Array<{
+    id: string;
+    homeroomCourseId?: string | null;
+    courseIds?: string[];
+  }>;
   entries?: Array<{
     courseId: string;
     subjectId: string;
@@ -67,6 +91,52 @@ interface StoredSchoolPayload {
     grades?: StoredGradeRecord[];
     subjectOrderByCourse?: Record<string, string[]>;
   };
+}
+
+async function loadStoredSchoolPayload(): Promise<StoredSchoolPayload | null> {
+  const row = await readSchoolStateRow();
+  if (!row) return null;
+  try {
+    return JSON.parse(row.payloadJson) as StoredSchoolPayload;
+  } catch {
+    return null;
+  }
+}
+
+function getTeacherHomeroomCourseId(
+  school: StoredSchoolPayload | null,
+  teacherId: string | null
+): string | null {
+  if (!school || !teacherId) return null;
+  const teacher = (school.teachers ?? []).find((t) => t.id === teacherId);
+  return teacher?.homeroomCourseId ?? null;
+}
+
+function getTeacherVisibleCourseIds(
+  school: StoredSchoolPayload | null,
+  teacherId: string | null,
+  includeHomeroom: boolean
+): string[] {
+  if (!school || !teacherId) return [];
+  const ids = new Set<string>();
+  const teacher = (school.teachers ?? []).find((t) => t.id === teacherId);
+  if (includeHomeroom && teacher?.homeroomCourseId) {
+    ids.add(teacher.homeroomCourseId);
+  }
+  for (const cid of teacher?.courseIds ?? []) {
+    ids.add(cid);
+  }
+  for (const e of school.entries ?? []) {
+    if (e.teacherId === teacherId || e.supportTeacherId === teacherId) {
+      ids.add(e.courseId);
+    }
+  }
+  for (const r of school.requirements ?? []) {
+    if (r.preferredTeacherId === teacherId) {
+      ids.add(r.courseId);
+    }
+  }
+  return Array.from(ids);
 }
 
 function getClientIp(req: express.Request): string {
@@ -571,6 +641,10 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         req.body.linkedTeacherId.trim().length > 0
           ? req.body.linkedTeacherId.trim()
           : null;
+      const assignedCourseIds =
+        role === "inspector_piso"
+          ? normalizeAssignedCourseIds(req.body?.assignedCourseIds)
+          : null;
 
       if (!email) {
         res.status(400).json({ error: "Ingresa un correo electrónico válido." });
@@ -595,7 +669,9 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         email,
         name,
         role,
-        linkedTeacherId: role === "administrador" ? null : linkedTeacherId,
+        linkedTeacherId:
+          role === "docente" || role === "profesor_jefe" ? linkedTeacherId : null,
+        assignedCourseIds,
         password,
       });
       res.status(201).json({ user });
@@ -625,8 +701,9 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       const userId = req.params.id;
       const patch: {
         name?: string;
-        role?: "administrador" | "profesor_jefe" | "docente";
+        role?: AccountRole;
         linkedTeacherId?: string | null;
+        assignedCourseIds?: string[] | null;
         active?: boolean;
         password?: string;
       } = {};
@@ -656,6 +733,11 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
           req.body.linkedTeacherId.trim().length > 0
             ? req.body.linkedTeacherId.trim()
             : null;
+      }
+      if (req.body?.assignedCourseIds !== undefined) {
+        patch.assignedCourseIds = normalizeAssignedCourseIds(
+          req.body.assignedCourseIds
+        );
       }
       if (req.body?.active !== undefined) {
         if (typeof req.body.active !== "boolean") {
@@ -690,6 +772,450 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       res.json({ user: updated });
     } catch {
       res.status(500).json({ error: "No se pudo actualizar la cuenta." });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Daily Attendance (Monthly matrix, binary P/A, edited ONLY by Inspector de Piso)
+  // ---------------------------------------------------------------------------
+  app.get("/api/attendance/meta", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const today = getChileTodayInfo();
+      res.json({
+        ...today,
+        timezone: "America/Santiago",
+        canEdit: auth.user.role === "inspector_piso",
+        assignedCourseIds: auth.user.assignedCourseIds,
+      });
+    } catch {
+      res.status(500).json({ error: "No se pudo obtener la fecha del servidor." });
+    }
+  });
+
+  app.get("/api/attendance", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+
+      const courseIdParam =
+        typeof req.query.courseId === "string" && req.query.courseId.trim()
+          ? req.query.courseId.trim()
+          : null;
+      const monthParam =
+        typeof req.query.month === "string" && isValidMonthIso(req.query.month.trim())
+          ? req.query.month.trim()
+          : null;
+      const yearParam =
+        typeof req.query.year === "string" && /^\d{4}$/.test(req.query.year.trim())
+          ? req.query.year.trim()
+          : null;
+
+      let allowedCourseIds: string[] | null = null;
+      if (
+        auth.user.role === "administrador" ||
+        auth.user.role === "inspector_general" ||
+        auth.user.role === "coordinador_convivencia"
+      ) {
+        allowedCourseIds = null;
+      } else if (auth.user.role === "inspector_piso") {
+        allowedCourseIds = auth.user.assignedCourseIds; // null = all courses
+      } else {
+        const school = await loadStoredSchoolPayload();
+        allowedCourseIds = getTeacherVisibleCourseIds(
+          school,
+          auth.user.linkedTeacherId,
+          auth.user.role === "profesor_jefe"
+        );
+      }
+
+      if (
+        courseIdParam &&
+        allowedCourseIds !== null &&
+        !allowedCourseIds.includes(courseIdParam)
+      ) {
+        res.status(403).json({
+          error: "No tienes permiso para ver la asistencia de este curso.",
+        });
+        return;
+      }
+
+      const records = await queryAttendanceRecords({
+        allowedCourseIds,
+        courseId: courseIdParam,
+        month: monthParam,
+        year: yearParam,
+      });
+
+      const today = getChileTodayInfo();
+      res.json({
+        records,
+        todayIso: today.todayIso,
+        currentMonth: today.currentMonth,
+      });
+    } catch {
+      res.status(500).json({ error: "No se pudo consultar la asistencia." });
+    }
+  });
+
+  app.put("/api/attendance/batch", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      if (auth.user.role !== "inspector_piso") {
+        res.status(403).json({
+          error: "Solo el rol Inspector de Piso puede registrar o modificar la asistencia diaria.",
+        });
+        return;
+      }
+
+      const courseId =
+        typeof req.body?.courseId === "string" ? req.body.courseId.trim() : "";
+      const rawEntries = req.body?.entries;
+
+      if (!courseId || !Array.isArray(rawEntries) || rawEntries.length === 0) {
+        res.status(400).json({
+          error: "Debes indicar el curso y al menos un registro de asistencia.",
+        });
+        return;
+      }
+      if (rawEntries.length > 2500) {
+        res.status(400).json({ error: "Demasiados registros en un solo envío." });
+        return;
+      }
+      if (
+        auth.user.assignedCourseIds !== null &&
+        !auth.user.assignedCourseIds.includes(courseId)
+      ) {
+        res.status(403).json({
+          error: "No tienes asignado este curso para registrar asistencia.",
+        });
+        return;
+      }
+
+      const todayInfo = getChileTodayInfo();
+      const validatedEntries: Array<{
+        studentId: string;
+        dateIso: string;
+        status: AttendanceStatus | null;
+      }> = [];
+
+      for (const item of rawEntries) {
+        const studentId =
+          typeof item?.studentId === "string" ? item.studentId.trim() : "";
+        const dateIso =
+          typeof item?.dateIso === "string" ? item.dateIso.trim() : "";
+        const status = item?.status;
+
+        if (!studentId) {
+          res.status(400).json({ error: "Falta identificador de estudiante." });
+          return;
+        }
+        const dateCheck = isEditableAttendanceDate(dateIso, todayInfo);
+        if (!dateCheck.ok) {
+          res.status(403).json({ error: dateCheck.error });
+          return;
+        }
+        if (status !== "P" && status !== "A" && status !== null) {
+          res.status(400).json({
+            error: "Estado de asistencia inválido (solo Presente 'P' o Ausente 'A').",
+          });
+          return;
+        }
+        validatedEntries.push({ studentId, dateIso, status });
+      }
+
+      const saved = await upsertAttendanceBatch({
+        user: auth.user,
+        courseId,
+        entries: validatedEntries,
+      });
+      res.json({ ok: true, ...saved });
+    } catch {
+      res.status(500).json({ error: "No se pudo guardar la asistencia." });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Individualized Support History & Reminders (Resumen)
+  // ---------------------------------------------------------------------------
+  app.get("/api/support-actions", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+
+      let allowedCourseIds: string[] | null = null;
+      if (
+        auth.user.role === "administrador" ||
+        auth.user.role === "coordinador_convivencia"
+      ) {
+        allowedCourseIds = null;
+      } else if (auth.user.role === "profesor_jefe") {
+        const school = await loadStoredSchoolPayload();
+        const hrCourse = getTeacherHomeroomCourseId(school, auth.user.linkedTeacherId);
+        allowedCourseIds = hrCourse ? [hrCourse] : [];
+      } else {
+        res.status(403).json({
+          error: "El Historial de Trabajo Individualizado está reservado para Convivencia Educativa, Profesores Jefes y Administración.",
+        });
+        return;
+      }
+
+      const courseIdParam =
+        typeof req.query.courseId === "string" && req.query.courseId.trim()
+          ? req.query.courseId.trim()
+          : null;
+      const studentIdParam =
+        typeof req.query.studentId === "string" && req.query.studentId.trim()
+          ? req.query.studentId.trim()
+          : null;
+
+      if (
+        courseIdParam &&
+        allowedCourseIds !== null &&
+        !allowedCourseIds.includes(courseIdParam)
+      ) {
+        res.status(403).json({
+          error: "Solo puedes consultar el historial de tu curso de jefatura.",
+        });
+        return;
+      }
+
+      const actions = await querySupportActions({
+        allowedCourseIds,
+        courseId: courseIdParam,
+        studentId: studentIdParam,
+      });
+      res.json({ actions });
+    } catch {
+      res.status(500).json({ error: "No se pudo obtener el historial individualizado." });
+    }
+  });
+
+  app.post("/api/support-actions", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+
+      if (
+        auth.user.role !== "administrador" &&
+        auth.user.role !== "coordinador_convivencia" &&
+        auth.user.role !== "profesor_jefe"
+      ) {
+        res.status(403).json({
+          error: "No tienes permiso para registrar acciones en el historial individualizado.",
+        });
+        return;
+      }
+
+      const studentId =
+        typeof req.body?.studentId === "string" ? req.body.studentId.trim() : "";
+      const courseId =
+        typeof req.body?.courseId === "string" ? req.body.courseId.trim() : "";
+      const actionType = validateActionType(req.body?.actionType);
+      const triggerReason =
+        validateTriggerReason(req.body?.triggerReason) ?? "preventivo";
+      const summary =
+        typeof req.body?.summary === "string" ? req.body.summary.trim() : "";
+      const scheduledDate =
+        typeof req.body?.scheduledDate === "string"
+          ? req.body.scheduledDate.trim()
+          : "";
+      const status = validateActionStatus(req.body?.status) ?? "pendiente";
+
+      if (!studentId || !courseId) {
+        res.status(400).json({ error: "Debes seleccionar curso y estudiante." });
+        return;
+      }
+      if (!actionType) {
+        res.status(400).json({ error: "Tipo de acción inválido." });
+        return;
+      }
+      if (summary.length < 3 || summary.length > 1500) {
+        res.status(400).json({
+          error: "Describe la sugerencia o acuerdo (entre 3 y 1500 caracteres).",
+        });
+        return;
+      }
+      if (!isValidDateIso(scheduledDate)) {
+        res.status(400).json({ error: "Ingresa una fecha programada válida." });
+        return;
+      }
+
+      if (auth.user.role === "profesor_jefe") {
+        const school = await loadStoredSchoolPayload();
+        const hrCourse = getTeacherHomeroomCourseId(school, auth.user.linkedTeacherId);
+        if (!hrCourse || hrCourse !== courseId) {
+          res.status(403).json({
+            error: "Como Profesor Jefe solo puedes registrar acciones para tu curso de jefatura.",
+          });
+          return;
+        }
+      }
+
+      const action = await createSupportAction({
+        studentId,
+        courseId,
+        author: auth.user,
+        actionType,
+        summary,
+        triggerReason,
+        scheduledDate,
+        status,
+      });
+      res.status(201).json({ action });
+    } catch {
+      res.status(500).json({ error: "No se pudo registrar la acción." });
+    }
+  });
+
+  app.patch("/api/support-actions/:id", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+
+      const existing = await findSupportActionById(req.params.id);
+      if (!existing) {
+        res.status(404).json({ error: "Registro no encontrado." });
+        return;
+      }
+
+      if (auth.user.role === "profesor_jefe") {
+        const school = await loadStoredSchoolPayload();
+        const hrCourse = getTeacherHomeroomCourseId(school, auth.user.linkedTeacherId);
+        if (!hrCourse || hrCourse !== existing.courseId) {
+          res.status(403).json({
+            error: "Solo puedes modificar registros de tu curso de jefatura.",
+          });
+          return;
+        }
+      } else if (
+        auth.user.role !== "administrador" &&
+        auth.user.role !== "coordinador_convivencia"
+      ) {
+        res.status(403).json({
+          error: "No tienes permiso para modificar este registro.",
+        });
+        return;
+      }
+
+      const patch: {
+        actionType?: ReturnType<typeof validateActionType> extends infer T ? Exclude<T, null> : never;
+        summary?: string;
+        triggerReason?: ReturnType<typeof validateTriggerReason> extends infer T ? Exclude<T, null> : never;
+        scheduledDate?: string;
+        status?: "pendiente" | "realizada";
+      } = {};
+
+      if (req.body?.actionType !== undefined) {
+        const t = validateActionType(req.body.actionType);
+        if (!t) {
+          res.status(400).json({ error: "Tipo de acción inválido." });
+          return;
+        }
+        patch.actionType = t;
+      }
+      if (req.body?.summary !== undefined) {
+        if (
+          typeof req.body.summary !== "string" ||
+          req.body.summary.trim().length < 3 ||
+          req.body.summary.trim().length > 1500
+        ) {
+          res.status(400).json({ error: "Detalle inválido (3–1500 caracteres)." });
+          return;
+        }
+        patch.summary = req.body.summary.trim();
+      }
+      if (req.body?.triggerReason !== undefined) {
+        const tr = validateTriggerReason(req.body.triggerReason);
+        if (!tr) {
+          res.status(400).json({ error: "Motivo inválido." });
+          return;
+        }
+        patch.triggerReason = tr;
+      }
+      if (req.body?.scheduledDate !== undefined) {
+        if (!isValidDateIso(req.body.scheduledDate)) {
+          res.status(400).json({ error: "Fecha programada inválida." });
+          return;
+        }
+        patch.scheduledDate = req.body.scheduledDate;
+      }
+      if (req.body?.status !== undefined) {
+        const st = validateActionStatus(req.body.status);
+        if (!st) {
+          res.status(400).json({ error: "Estado inválido." });
+          return;
+        }
+        patch.status = st;
+      }
+
+      const updated = await updateSupportAction(existing.id, patch);
+      res.json({ action: updated });
+    } catch {
+      res.status(500).json({ error: "No se pudo actualizar el registro." });
+    }
+  });
+
+  app.delete("/api/support-actions/:id", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const existing = await findSupportActionById(req.params.id);
+      if (!existing) {
+        res.status(404).json({ error: "Registro no encontrado." });
+        return;
+      }
+      if (auth.user.role === "profesor_jefe") {
+        const school = await loadStoredSchoolPayload();
+        const hrCourse = getTeacherHomeroomCourseId(school, auth.user.linkedTeacherId);
+        if (!hrCourse || hrCourse !== existing.courseId) {
+          res.status(403).json({
+            error: "Solo puedes eliminar registros de tu curso de jefatura.",
+          });
+          return;
+        }
+      } else if (
+        auth.user.role !== "administrador" &&
+        auth.user.role !== "coordinador_convivencia"
+      ) {
+        res.status(403).json({ error: "No tienes permiso para eliminar este registro." });
+        return;
+      }
+
+      await deleteSupportAction(existing.id);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: "No se pudo eliminar el registro." });
     }
   });
 

@@ -13,6 +13,8 @@ import {
   Course,
   CourseSubjectRequirement,
   DAYS_OF_WEEK,
+  DailyAttendanceRecord,
+  IndividualSupportAction,
   ScheduleEntry,
   SchoolData,
   SemesterNumber,
@@ -43,12 +45,17 @@ import {
   AuthStatusResponse,
   AuthUser,
   DbMode,
+  fetchAttendanceMeta,
+  fetchAttendanceRecords,
   fetchAuthStatus,
   fetchRemoteSchoolData,
+  fetchSupportActions,
   logoutSession,
   saveRemoteGradeMutation,
   saveRemoteSchoolData,
+  updateSupportActionApi,
 } from "./utils/api";
+import { getLocalChileTodayIso } from "./utils/attendanceRules";
 import {
   addCourseToSchoolData,
   autoGenerateSchedule,
@@ -119,6 +126,16 @@ const SettingsView = lazy(() =>
     default: m.SettingsView,
   }))
 );
+const AttendanceView = lazy(() =>
+  import("./components/AttendanceView").then((m) => ({
+    default: m.AttendanceView,
+  }))
+);
+const SupportHistoryView = lazy(() =>
+  import("./components/SupportHistoryView").then((m) => ({
+    default: m.SupportHistoryView,
+  }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -155,6 +172,11 @@ export default function App() {
   const [adminSimulatedView, setAdminSimulatedView] = useState<ViewSimulationState>(() =>
     loadViewSimulation()
   );
+  const [attendanceRecords, setAttendanceRecords] = useState<DailyAttendanceRecord[]>([]);
+  const [attendanceTodayIso, setAttendanceTodayIso] = useState<string>(() =>
+    getLocalChileTodayIso()
+  );
+  const [supportActions, setSupportActions] = useState<IndividualSupportAction[]>([]);
 
   const isFirstMountRef = useRef(true);
   const remoteLoadedRef = useRef(false);
@@ -267,19 +289,53 @@ export default function App() {
     []
   );
 
+  const pullAttendanceAndSupport = useCallback(async (user: AuthUser) => {
+    try {
+      const meta = await fetchAttendanceMeta();
+      if (meta.todayIso) {
+        setAttendanceTodayIso(meta.todayIso);
+      }
+      const attRes = await fetchAttendanceRecords();
+      setAttendanceRecords(attRes.records);
+      if (attRes.todayIso) {
+        setAttendanceTodayIso(attRes.todayIso);
+      }
+    } catch {
+      // Keep prior attendance list if temporary network error
+    }
+
+    const canFetchSupport =
+      user.role === "administrador" ||
+      user.role === "coordinador_convivencia" ||
+      user.role === "profesor_jefe";
+    if (!canFetchSupport) {
+      setSupportActions([]);
+      return;
+    }
+    try {
+      const actions = await fetchSupportActions();
+      setSupportActions(actions);
+    } catch {
+      setSupportActions([]);
+    }
+  }, []);
+
   const handleAuthenticated = useCallback(
     (user: AuthUser) => {
       setCurrentUser(user);
       remoteLoadedRef.current = false;
       void pullFromRemote(user, true);
+      void pullAttendanceAndSupport(user);
     },
-    [pullFromRemote]
+    [pullFromRemote, pullAttendanceAndSupport]
   );
 
   const handleLogout = useCallback(async () => {
     await logoutSession();
     setCurrentUser(null);
     remoteLoadedRef.current = false;
+    setAttendanceRecords([]);
+    setSupportActions([]);
     setSyncMessage(null);
     setSyncStatus("idle");
     void loadAuthStatus();
@@ -355,10 +411,38 @@ export default function App() {
 
   const handleReloadRemote = useCallback(() => {
     if (!currentUser) return;
-    void pullFromRemote(currentUser, false).then(() => {
+    void Promise.all([
+      pullFromRemote(currentUser, false),
+      pullAttendanceAndSupport(currentUser),
+    ]).then(() => {
       showNotice("Datos actualizados desde la base de datos.");
     });
-  }, [currentUser, pullFromRemote, showNotice]);
+  }, [currentUser, pullFromRemote, pullAttendanceAndSupport, showNotice]);
+
+  const handleToggleReminderStatus = useCallback(
+    (action: IndividualSupportAction) => {
+      const nextStatus = action.status === "pendiente" ? "realizada" : "pendiente";
+      void updateSupportActionApi(action.id, { status: nextStatus })
+        .then((updated) => {
+          setSupportActions((prev) =>
+            prev.map((item) => (item.id === updated.id ? updated : item))
+          );
+          showNotice(
+            nextStatus === "realizada"
+              ? "Recordatorio marcado como realizado."
+              : "Recordatorio marcado como pendiente."
+          );
+        })
+        .catch((err) => {
+          showNotice(
+            err instanceof Error
+              ? err.message
+              : "No se pudo actualizar el recordatorio."
+          );
+        });
+    },
+    [showNotice]
+  );
 
   // Effective view role: Real non-admins are locked strictly to their account role
   const effectiveView: ViewSimulationState = useMemo(() => {
@@ -932,6 +1016,17 @@ export default function App() {
   }
 
   const isRealAdmin = currentUser.role === "administrador";
+  const canViewSupport =
+    effectiveView.mode === "administrador" ||
+    effectiveView.mode === "coordinador_convivencia" ||
+    effectiveView.mode === "profesor_jefe";
+  const canToggleRealSupport =
+    currentUser.role === "administrador" ||
+    currentUser.role === "coordinador_convivencia" ||
+    currentUser.role === "profesor_jefe";
+  const canViewGrades = effectiveView.mode !== "inspector_piso";
+  const canViewStats =
+    effectiveView.mode !== "docente" && effectiveView.mode !== "inspector_piso";
 
   return (
     <AppShell
@@ -968,6 +1063,12 @@ export default function App() {
                     tursoConfigured={tursoConfigured}
                     isAdmin={effectiveView.mode === "administrador"}
                     isDocente={effectiveView.mode === "docente"}
+                    isInspectorPiso={effectiveView.mode === "inspector_piso"}
+                    supportActions={supportActions}
+                    todayIso={attendanceTodayIso}
+                    canViewReminders={canViewSupport}
+                    canToggleReminders={canToggleRealSupport}
+                    onToggleReminderStatus={handleToggleReminderStatus}
                   />
                 }
               />
@@ -986,27 +1087,68 @@ export default function App() {
                 }
               />
               <Route
+                path="/asistencia"
+                element={
+                  <AttendanceView
+                    data={data}
+                    currentUser={currentUser}
+                    activeView={effectiveView}
+                    attendanceRecords={attendanceRecords}
+                    todayIso={attendanceTodayIso}
+                    onRecordsChanged={setAttendanceRecords}
+                    onNotify={showNotice}
+                  />
+                }
+              />
+              <Route
+                path="/seguimiento"
+                element={
+                  canViewSupport ? (
+                    <SupportHistoryView
+                      data={data}
+                      currentUser={currentUser}
+                      activeView={effectiveView}
+                      attendanceRecords={attendanceRecords}
+                      supportActions={supportActions}
+                      todayIso={attendanceTodayIso}
+                      onActionsChanged={setSupportActions}
+                      onNotify={showNotice}
+                    />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
+                }
+              />
+              <Route
                 path="/notas"
                 element={
-                  <GradesView
-                    data={data}
-                    activeView={effectiveView}
-                    onSetGrade={handleSetGrade}
-                    onAddColumn={handleAddGradeColumn}
-                    onRemoveLastEmptyColumn={handleRemoveLastEmptyColumn}
-                    onToggleColumnLock={handleToggleColumnLock}
-                    onMoveCourseSubject={handleMoveCourseSubject}
-                    onResetCourseSubjectOrder={handleResetCourseSubjectOrder}
-                    onSaveStudent={handleSaveStudent}
-                    onDeleteStudent={handleDeleteStudent}
-                    onBulkAddStudents={handleBulkAddStudents}
-                  />
+                  canViewGrades ? (
+                    <GradesView
+                      data={data}
+                      activeView={effectiveView}
+                      onSetGrade={handleSetGrade}
+                      onAddColumn={handleAddGradeColumn}
+                      onRemoveLastEmptyColumn={handleRemoveLastEmptyColumn}
+                      onToggleColumnLock={handleToggleColumnLock}
+                      onMoveCourseSubject={handleMoveCourseSubject}
+                      onResetCourseSubjectOrder={handleResetCourseSubjectOrder}
+                      onSaveStudent={handleSaveStudent}
+                      onDeleteStudent={handleDeleteStudent}
+                      onBulkAddStudents={handleBulkAddStudents}
+                    />
+                  ) : (
+                    <Navigate to="/asistencia" replace />
+                  )
                 }
               />
               <Route
                 path="/estadisticas"
                 element={
-                  <StatisticsView data={data} activeView={effectiveView} />
+                  canViewStats ? (
+                    <StatisticsView data={data} activeView={effectiveView} />
+                  ) : (
+                    <Navigate to="/" replace />
+                  )
                 }
               />
               <Route

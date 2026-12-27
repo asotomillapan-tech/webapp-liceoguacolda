@@ -1,4 +1,14 @@
-import { SchoolData, SemesterNumber, SystemRole } from "../types/schedule";
+import {
+  AttendanceStatus,
+  DailyAttendanceRecord,
+  IndividualSupportAction,
+  SchoolData,
+  SemesterNumber,
+  SupportActionStatus,
+  SupportActionType,
+  SupportTriggerReason,
+  SystemRole,
+} from "../types/schedule";
 
 export type DbMode = "turso" | "local-libsql";
 
@@ -8,6 +18,7 @@ export interface AuthUser {
   name: string;
   role: SystemRole;
   linkedTeacherId: string | null;
+  assignedCourseIds?: string[] | null;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -173,6 +184,7 @@ export async function createAdminUser(input: {
   name: string;
   role: SystemRole;
   linkedTeacherId: string | null;
+  assignedCourseIds?: string[] | null;
   password: string;
 }): Promise<AuthUser> {
   const res = await fetch("/api/admin/users", {
@@ -190,6 +202,7 @@ export async function updateAdminUser(
     name?: string;
     role?: SystemRole;
     linkedTeacherId?: string | null;
+    assignedCourseIds?: string[] | null;
     active?: boolean;
     password?: string;
   }
@@ -205,6 +218,129 @@ export async function updateAdminUser(
 
 export async function deleteAdminUser(userId: string): Promise<void> {
   const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(),
+  });
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+// ---------------------------------------------------------------------------
+// Daily Attendance API (P/A binary monthly matrix)
+// ---------------------------------------------------------------------------
+export interface AttendanceMetaResponse {
+  todayIso: string;
+  currentMonth: string;
+  year: number;
+  month: number;
+  day: number;
+  timezone: string;
+  canEdit: boolean;
+  assignedCourseIds: string[] | null;
+}
+
+export async function fetchAttendanceMeta(): Promise<AttendanceMetaResponse> {
+  const res = await fetch("/api/attendance/meta", {
+    cache: "no-store",
+    headers: getAuthHeaders(),
+  });
+  return parseJsonOrThrow<AttendanceMetaResponse>(res);
+}
+
+export async function fetchAttendanceRecords(params?: {
+  courseId?: string;
+  month?: string;
+  year?: string;
+}): Promise<{
+  records: DailyAttendanceRecord[];
+  todayIso: string;
+  currentMonth: string;
+}> {
+  const qs = new URLSearchParams();
+  if (params?.courseId) qs.set("courseId", params.courseId);
+  if (params?.month) qs.set("month", params.month);
+  if (params?.year) qs.set("year", params.year);
+  const query = qs.toString();
+  const res = await fetch(`/api/attendance${query ? `?${query}` : ""}`, {
+    cache: "no-store",
+    headers: getAuthHeaders(),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function saveAttendanceBatch(input: {
+  courseId: string;
+  entries: Array<{
+    studentId: string;
+    dateIso: string;
+    status: AttendanceStatus | null;
+  }>;
+}): Promise<{ ok: boolean; savedCount: number; deletedCount: number; updatedAt: string }> {
+  const res = await fetch("/api/attendance/batch", {
+    method: "PUT",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  return parseJsonOrThrow(res);
+}
+
+// ---------------------------------------------------------------------------
+// Individualized Support History & Reminders API
+// ---------------------------------------------------------------------------
+export async function fetchSupportActions(params?: {
+  courseId?: string;
+  studentId?: string;
+}): Promise<IndividualSupportAction[]> {
+  const qs = new URLSearchParams();
+  if (params?.courseId) qs.set("courseId", params.courseId);
+  if (params?.studentId) qs.set("studentId", params.studentId);
+  const query = qs.toString();
+  const res = await fetch(`/api/support-actions${query ? `?${query}` : ""}`, {
+    cache: "no-store",
+    headers: getAuthHeaders(),
+  });
+  const body = await parseJsonOrThrow<{ actions: IndividualSupportAction[] }>(res);
+  return body.actions;
+}
+
+export async function createSupportActionApi(input: {
+  studentId: string;
+  courseId: string;
+  actionType: SupportActionType;
+  summary: string;
+  triggerReason: SupportTriggerReason;
+  scheduledDate: string;
+  status?: SupportActionStatus;
+}): Promise<IndividualSupportAction> {
+  const res = await fetch("/api/support-actions", {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  const body = await parseJsonOrThrow<{ action: IndividualSupportAction }>(res);
+  return body.action;
+}
+
+export async function updateSupportActionApi(
+  id: string,
+  patch: {
+    actionType?: SupportActionType;
+    summary?: string;
+    triggerReason?: SupportTriggerReason;
+    scheduledDate?: string;
+    status?: SupportActionStatus;
+  }
+): Promise<IndividualSupportAction> {
+  const res = await fetch(`/api/support-actions/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(patch),
+  });
+  const body = await parseJsonOrThrow<{ action: IndividualSupportAction }>(res);
+  return body.action;
+}
+
+export async function deleteSupportActionApi(id: string): Promise<void> {
+  const res = await fetch(`/api/support-actions/${encodeURIComponent(id)}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });
