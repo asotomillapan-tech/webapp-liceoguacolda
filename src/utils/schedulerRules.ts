@@ -881,12 +881,12 @@ export function formatHoursDecimalEs(value: number): string {
   return Number(value.toFixed(2)).toString().replace(".", ",");
 }
 
-export const PEDAGOGICAL_HOUR_MINUTES = 45;
+export const PEDAGOGICAL_HOUR_MINUTES = 40;
 
 /**
  * Official Chilean MINEDUC table (Ley N.º 20.903, 65/35 general proportion)
  * mapping weekly chronological contract hours (1..44) to maximum pedagogical
- * lectivas hours (45 min each).
+ * lectivas hours (converted at 40 min per pedagogical hour).
  */
 export const MINEDUC_65_35_MAX_PED_HOURS: Record<number, number> = {
   44: 38,

@@ -969,7 +969,7 @@ test("calculateTeacherHoursBreakdown splits 65% pedagogical / 35% non-teaching w
   }
 });
 
-test("official MINEDUC calculation converts 45m blocks, subtracts breaks and PIE from contract, and matches Ley 20.903 table", () => {
+test("official MINEDUC calculation converts 40m blocks, subtracts breaks and PIE from contract, and matches Ley 20.903 table", () => {
   // Official MINEDUC Ley 20.903 65/35 table key anchors
   assert.equal(getMineducMaxPedagogicalHours(44), 38);
   assert.equal(getMineducMaxPedagogicalHours(43), 37);
@@ -984,7 +984,7 @@ test("official MINEDUC calculation converts 45m blocks, subtracts breaks and PIE
   assert.equal(getMineducMaxPedagogicalHours(8), 7);
   assert.equal(getMineducMaxPedagogicalHours(1), 0);
 
-  // User exact example: 44h contract, 38 hrs ped. (28h 30m), 3h 00m breaks -> 12h 30m non-teaching
+  // 44h contract (2640m), 38 hrs ped. × 40m (1520m = 25h 20m), 3h 00m breaks (180m) -> 940m (15h 40m) non-teaching
   const ex = calculateMineducTeacherHoursBreakdown({
     chronologicalHours: 44,
     lectivasHours: 38,
@@ -992,15 +992,15 @@ test("official MINEDUC calculation converts 45m blocks, subtracts breaks and PIE
     breakMinutes: 180,
   });
   assert.equal(ex.totalLectivasHours, 38);
-  assert.equal(ex.lectivasMinutes, 1710);
-  assert.equal(formatMinutesAsHoursMinutes(ex.lectivasMinutes), "28h 30m");
+  assert.equal(ex.lectivasMinutes, 1520);
+  assert.equal(formatMinutesAsHoursMinutes(ex.lectivasMinutes), "25h 20m");
   assert.equal(formatMinutesAsHoursMinutes(ex.breakMinutes), "3h 00m");
-  assert.equal(ex.nonTeachingMinutes, 750);
-  assert.equal(formatMinutesAsHoursMinutes(ex.nonTeachingMinutes), "12h 30m");
+  assert.equal(ex.nonTeachingMinutes, 940);
+  assert.equal(formatMinutesAsHoursMinutes(ex.nonTeachingMinutes), "15h 40m");
   assert.equal(ex.exceedsMineducMax, false);
   assert.equal(ex.hasNegativeNonTeaching, false);
 
-  // Regular teacher with PIE hours included inside lectivas
+  // Regular teacher with PIE hours included inside lectivas: 40 × 40m = 1600m (26h 40m)
   const withPie = calculateMineducTeacherHoursBreakdown({
     chronologicalHours: 44,
     lectivasHours: 36,
@@ -1008,17 +1008,17 @@ test("official MINEDUC calculation converts 45m blocks, subtracts breaks and PIE
     breakMinutes: 120,
   });
   assert.equal(withPie.totalLectivasHours, 40);
-  assert.equal(formatMinutesAsHoursMinutes(withPie.lectivasMinutes), "30h 00m");
-  assert.equal(formatMinutesAsHoursMinutes(withPie.nonTeachingMinutes), "12h 00m");
+  assert.equal(formatMinutesAsHoursMinutes(withPie.lectivasMinutes), "26h 40m");
+  assert.equal(formatMinutesAsHoursMinutes(withPie.nonTeachingMinutes), "15h 20m");
   assert.equal(withPie.exceedsMineducMax, true);
   assert.equal(withPie.hasNegativeNonTeaching, false);
 
-  // Negative non-teaching detection
+  // Negative non-teaching detection: 10h contract (600m) - (16 × 40m + 20m = 660m) = -60m (-1h 00m)
   const negative = calculateMineducTeacherHoursBreakdown({
     chronologicalHours: 10,
-    lectivasHours: 14,
+    lectivasHours: 16,
     pieHours: 0,
-    breakMinutes: 30,
+    breakMinutes: 20,
   });
   assert.equal(negative.hasNegativeNonTeaching, true);
   assert.equal(formatMinutesAsHoursMinutes(negative.nonTeachingMinutes), "-1h 00m");

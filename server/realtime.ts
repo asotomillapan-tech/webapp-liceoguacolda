@@ -1,6 +1,10 @@
 import type http from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { authenticateToken, type PublicUser } from "./auth.ts";
+import {
+  authenticateToken,
+  extractRememberCookieToken,
+  type PublicUser,
+} from "./auth.ts";
 import { getSchoolStateVersion } from "./db.ts";
 import type { AttendanceStatus, SupportActionRow } from "./attendance.ts";
 import type { PersonalNoteRow } from "./personalNotes.ts";
@@ -9,6 +13,10 @@ import {
   dispatchDueScheduledNotifications,
   doesNotificationTargetUser,
 } from "./notifications.ts";
+import {
+  dispatchDailyReminderWebPushes,
+  sendWebPushForNotification,
+} from "./webPush.ts";
 import {
   type StoredSchoolPayload,
   canUserReadCourseAttendance,
@@ -68,18 +76,23 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
   }, 25_000);
   heartbeat.unref?.();
 
-  // Periodically deliver due scheduled notifications in real time to connected recipients
+  // Periodically deliver due scheduled notifications & background Web Push reminders
   const notificationTick = setInterval(() => {
     void dispatchDueScheduledNotifications()
       .then((delivered) => {
         for (const n of delivered) {
           broadcastNotificationDispatched(n);
+          void sendWebPushForNotification(n);
         }
       })
       .catch(() => {
         // Ignore transient DB errors in background tick
       });
-  }, 30_000);
+
+    void dispatchDailyReminderWebPushes().catch(() => {
+      // Ignore transient errors in daily reminder Web Push tick
+    });
+  }, 15_000);
   notificationTick.unref?.();
 
   wss.on("close", () => {
@@ -91,7 +104,7 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
     clients.clear();
   });
 
-  wss.on("connection", (ws) => {
+  wss.on("connection", (ws, req) => {
     const client: ConnectedClient = {
       ws,
       user: null,
@@ -106,6 +119,40 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
     };
 
     clients.add(client);
+
+    const completeAuthWithToken = async (rawToken: string): Promise<void> => {
+      if (client.authenticated) return;
+      try {
+        const session = await authenticateToken(rawToken);
+        if (!session) {
+          safeSend(ws, { type: "auth:error", error: "Sesión no válida." });
+          ws.close(4001, "Unauthorized");
+          return;
+        }
+        if (client.authTimer) {
+          clearTimeout(client.authTimer);
+          client.authTimer = null;
+        }
+        client.user = session.user;
+        client.authenticated = true;
+        const schoolVersion = await getSchoolStateVersion().catch(() => 0);
+        safeSend(ws, {
+          type: "auth:ok",
+          userId: session.user.id,
+          role: session.user.role,
+          schoolVersion,
+        });
+      } catch {
+        safeSend(ws, { type: "auth:error", error: "Error de autenticación." });
+        ws.close(4001, "Auth error");
+      }
+    };
+
+    // Seamless fallback: if HttpOnly session cookie is attached on the WS upgrade request, authenticate immediately
+    const cookieToken = extractRememberCookieToken(req);
+    if (cookieToken) {
+      void completeAuthWithToken(cookieToken);
+    }
 
     ws.on("pong", () => {
       client.alive = true;
@@ -126,30 +173,7 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
       }
 
       if (msg.type === "auth" && typeof msg.token === "string") {
-        try {
-          const session = await authenticateToken(msg.token);
-          if (!session) {
-            safeSend(ws, { type: "auth:error", error: "Sesión no válida." });
-            ws.close(4001, "Unauthorized");
-            return;
-          }
-          if (client.authTimer) {
-            clearTimeout(client.authTimer);
-            client.authTimer = null;
-          }
-          client.user = session.user;
-          client.authenticated = true;
-          const schoolVersion = await getSchoolStateVersion().catch(() => 0);
-          safeSend(ws, {
-            type: "auth:ok",
-            userId: session.user.id,
-            role: session.user.role,
-            schoolVersion,
-          });
-        } catch {
-          safeSend(ws, { type: "auth:error", error: "Error de autenticación." });
-          ws.close(4001, "Auth error");
-        }
+        await completeAuthWithToken(msg.token);
       }
     });
 

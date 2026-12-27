@@ -99,6 +99,15 @@ import {
 } from "./realtime.ts";
 import { executeAdminBulkDelete } from "./bulkCleanup.ts";
 import type { BulkDeleteEntityType } from "../src/utils/bulkCleanup.ts";
+import {
+  countPushSubscriptionsForUser,
+  getPublicVapidKey,
+  removePushSubscriptionForUser,
+  savePushSubscriptionForUser,
+  sendWebPushForNotification,
+  sendWebPushToUsers,
+  validatePushSubscriptionInput,
+} from "./webPush.ts";
 
 async function loadStoredSchoolPayload(): Promise<StoredSchoolPayload | null> {
   const cached = await readSchoolStateParsed<StoredSchoolPayload>();
@@ -1745,8 +1754,92 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
   });
 
   // -------------------------------------------------------------------------
-  // Institutional Notifications (in-app + Web/PWA + Admin broadcast/scheduler)
+  // Institutional Notifications (in-app + Web/PWA + Web Push + Admin scheduler)
   // -------------------------------------------------------------------------
+  app.get("/api/push/vapid-public-key", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const [publicKey, subscribedCount] = await Promise.all([
+        getPublicVapidKey(),
+        countPushSubscriptionsForUser(auth.user.id),
+      ]);
+      res.json({ publicKey, subscribedCount });
+    } catch (err) {
+      res.status(503).json({ error: sanitizeDbError(err) });
+    }
+  });
+
+  app.post("/api/push/subscribe", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const validated = validatePushSubscriptionInput(req.body?.subscription ?? req.body);
+      if (!validated) {
+        res.status(400).json({
+          error: "Suscripción push inválida. Debe usar HTTPS y claves válidas.",
+        });
+        return;
+      }
+      const ua = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"] : null;
+      await savePushSubscriptionForUser(auth.user.id, validated, ua);
+      const subscribedCount = await countPushSubscriptionsForUser(auth.user.id);
+      res.status(201).json({ ok: true, subscribedCount });
+    } catch (err) {
+      res.status(503).json({ error: sanitizeDbError(err) });
+    }
+  });
+
+  app.post("/api/push/unsubscribe", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint.trim() : "";
+      if (!endpoint) {
+        res.status(400).json({ error: "Endpoint requerido para desactivar." });
+        return;
+      }
+      await removePushSubscriptionForUser(auth.user.id, endpoint);
+      const subscribedCount = await countPushSubscriptionsForUser(auth.user.id);
+      res.json({ ok: true, subscribedCount });
+    } catch (err) {
+      res.status(503).json({ error: sanitizeDbError(err) });
+    }
+  });
+
+  app.post("/api/push/test", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const pushResult = await sendWebPushToUsers([auth.user.id], {
+        title: "Prueba de notificación · Liceo Guacolda",
+        body: "Las alertas en segundo plano están activas en este dispositivo.",
+        tag: `guacolda-test-${Date.now()}`,
+        url: "/",
+        category: "general",
+      });
+      res.json({ ok: true, pushResult });
+    } catch (err) {
+      res.status(503).json({ error: sanitizeDbError(err) });
+    }
+  });
+
   app.get("/api/notifications", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     try {
@@ -1758,6 +1851,7 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       const delivered = await dispatchDueScheduledNotifications();
       for (const n of delivered) {
         broadcastNotificationDispatched(n);
+        void sendWebPushForNotification(n);
       }
       const notifications = await listNotificationsForUser(auth.user);
       res.json({ notifications });
@@ -1809,6 +1903,7 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       const delivered = await dispatchDueScheduledNotifications();
       for (const n of delivered) {
         broadcastNotificationDispatched(n);
+        void sendWebPushForNotification(n);
       }
       const notifications = await listAllAdminNotifications();
       res.json({ notifications });
@@ -1839,10 +1934,16 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         createdByUserId: auth.user.id,
         createdByName: auth.user.name,
       });
+      let pushResult = null;
       if (created.dispatched) {
         broadcastNotificationDispatched(created);
+        // Await Web Push delivery (bounded to 4s) before responding so Cloud Run never throttles background pushes
+        pushResult = await Promise.race([
+          sendWebPushForNotification(created),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+        ]);
       }
-      res.status(201).json({ notification: created });
+      res.status(201).json({ notification: created, pushResult });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "No se pudo crear la notificación.";
       res.status(400).json({ error: msg });

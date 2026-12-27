@@ -300,7 +300,9 @@ export function clearRememberSessionCookie(
   res.setHeader("Set-Cookie", parts.join("; "));
 }
 
-export function extractRememberCookieToken(req: express.Request): string | null {
+export function extractRememberCookieToken(req: {
+  headers: { cookie?: string };
+}): string | null {
   const cookieHeader = req.headers.cookie;
   if (!cookieHeader || typeof cookieHeader !== "string") return null;
   const pairs = cookieHeader.split(";");

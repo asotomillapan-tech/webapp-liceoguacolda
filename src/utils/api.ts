@@ -610,6 +610,63 @@ export async function deleteAdminNotificationApi(id: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Web Push Subscription API (Closed-App PWA Notifications)
+// ---------------------------------------------------------------------------
+export async function fetchVapidPublicKeyApi(): Promise<{
+  publicKey: string;
+  subscribedCount: number;
+}> {
+  const res = await fetch("/api/push/vapid-public-key", {
+    cache: "no-store",
+    credentials: "include",
+    headers: getAuthHeaders(),
+  });
+  return parseJsonOrThrow<{ publicKey: string; subscribedCount: number }>(res);
+}
+
+export async function subscribeWebPushApi(subscription: {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}): Promise<{ ok: boolean; subscribedCount: number }> {
+  const res = await fetch("/api/push/subscribe", {
+    method: "POST",
+    credentials: "include",
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ subscription }),
+  });
+  return parseJsonOrThrow<{ ok: boolean; subscribedCount: number }>(res);
+}
+
+export async function unsubscribeWebPushApi(
+  endpoint: string
+): Promise<{ ok: boolean; subscribedCount: number }> {
+  const res = await fetch("/api/push/unsubscribe", {
+    method: "POST",
+    credentials: "include",
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ endpoint }),
+  });
+  return parseJsonOrThrow<{ ok: boolean; subscribedCount: number }>(res);
+}
+
+export async function sendTestWebPushApi(): Promise<{
+  ok: boolean;
+  pushResult: {
+    targetedDevices: number;
+    delivered: number;
+    removedExpired: number;
+    failed: number;
+  };
+}> {
+  const res = await fetch("/api/push/test", {
+    method: "POST",
+    credentials: "include",
+    headers: getAuthHeaders(),
+  });
+  return parseJsonOrThrow(res);
+}
+
+// ---------------------------------------------------------------------------
 // Admin Bulk Delete API (Teachers, Students, Courses)
 // ---------------------------------------------------------------------------
 export interface AdminBulkDeleteResponse {

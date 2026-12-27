@@ -5,10 +5,12 @@ import {
   AlertTriangle,
   BarChart3,
   Bell,
+  BellRing,
   BookOpen,
   Calendar,
   CalendarCheck,
   CalendarDays,
+  Check,
   ChevronLeft,
   ClipboardList,
   Clock,
@@ -22,10 +24,12 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Users,
+  X,
 } from "lucide-react";
 import {
   AcademicCalendarEvent,
   InstitutionalNotification,
+  NOTIFICATION_CATEGORY_LABELS,
   PersonalNote,
   SYSTEM_ROLE_LABELS,
   SystemRole,
@@ -44,6 +48,9 @@ interface AppShellProps {
   violationCount: number;
   lastSavedAt: string | null;
   notice: string | null;
+  liveNotification: InstitutionalNotification | null;
+  onDismissLiveNotification: () => void;
+  onMarkLiveNotificationRead: (id: string) => void;
   activeView: ViewSimulationState;
   activeTeacherName: string | null;
   notifications: InstitutionalNotification[];
@@ -335,6 +342,9 @@ export function AppShell({
   violationCount,
   lastSavedAt,
   notice,
+  liveNotification,
+  onDismissLiveNotification,
+  onMarkLiveNotificationRead,
   activeView,
   activeTeacherName,
   notifications,
@@ -716,6 +726,67 @@ export function AppShell({
           </div>
         )}
       </header>
+
+      {/* Real-Time Incoming Notification Card (never overwritten by subtle status notices) */}
+      <AnimatePresence>
+        {liveNotification && (
+          <motion.aside
+            role="alert"
+            aria-live="assertive"
+            initial={{ opacity: 0, y: -14, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.97 }}
+            transition={{ duration: 0.2, ease: "easeOut" }}
+            className="fixed top-[calc(4.5rem+env(safe-area-inset-top,0px))] right-3 sm:right-6 z-50 w-[360px] max-w-[calc(100vw-24px)] rounded-2xl bg-white border border-black/10 shadow-[0_20px_50px_rgba(17,19,24,0.18)] overflow-hidden"
+          >
+            <div className="h-1 bg-[#A5000E]" />
+            <div className="p-4 flex items-start gap-3">
+              <div className="h-9 w-9 rounded-xl bg-[#FDF2F2] text-[#A5000E] flex items-center justify-center shrink-0 mt-0.5">
+                <BellRing className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-[#A5000E]">
+                    {NOTIFICATION_CATEGORY_LABELS[liveNotification.category]} ·{" "}
+                    {liveNotification.createdByName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onDismissLiveNotification}
+                    aria-label="Cerrar notificación"
+                    className="p-1 -m-1 rounded-lg text-[#9CA3AF] hover:text-[#111318] hover:bg-[#F3F4F6] transition-colors shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                <p className="text-xs font-bold text-[#111318] leading-snug">
+                  {liveNotification.title}
+                </p>
+                <p className="text-xs text-[#4B5563] leading-relaxed line-clamp-3">
+                  {liveNotification.body}
+                </p>
+                <div className="pt-1.5 flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onMarkLiveNotificationRead(liveNotification.id)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#A5000E] hover:underline"
+                  >
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    <span>Marcar leída</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onDismissLiveNotification}
+                    className="text-[11px] font-medium text-[#6B7280] hover:text-[#111318]"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              </div>
+            </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
       {/* Subtle Floating Toast Feedback */}
       <AnimatePresence>

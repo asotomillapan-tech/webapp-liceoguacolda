@@ -131,8 +131,6 @@ export function connectRealtimeClient(options: {
 
   const scheduleReconnect = () => {
     if (closedByUser || reconnectTimer !== null) return;
-    const token = options.getToken();
-    if (!token) return;
     const delayMs = Math.min(10_000, 1000 * Math.pow(2, reconnectAttempts));
     reconnectAttempts = Math.min(reconnectAttempts + 1, 5);
     reconnectTimer = window.setTimeout(() => {
@@ -143,8 +141,6 @@ export function connectRealtimeClient(options: {
 
   const openSocket = () => {
     if (closedByUser) return;
-    const token = options.getToken();
-    if (!token) return;
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
       return;
     }
@@ -160,12 +156,14 @@ export function connectRealtimeClient(options: {
     }
 
     ws.addEventListener("open", () => {
-      const currentToken = options.getToken();
-      if (!currentToken || closedByUser) {
+      if (closedByUser) {
         ws?.close();
         return;
       }
-      ws?.send(JSON.stringify({ type: "auth", token: currentToken }));
+      const currentToken = options.getToken();
+      if (currentToken) {
+        ws?.send(JSON.stringify({ type: "auth", token: currentToken }));
+      }
       if (pingTimer !== null) window.clearInterval(pingTimer);
       pingTimer = window.setInterval(() => {
         if (ws && ws.readyState === WebSocket.OPEN) {

@@ -48,7 +48,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
         ) : (
           <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         )}
-        <span>{isInstallable ? "Instalar app Android" : "Instalar en Tablet"}</span>
+        <span>Instalar en tu dispositivo</span>
       </button>
 
       {showGuide && (
@@ -68,8 +68,8 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                 className="text-base font-bold text-slate-900"
               >
                 {isIOS
-                  ? "Instalar en iPad / iPhone"
-                  : "Instalar como App en Tablet Android"}
+                  ? "Instalar en tu iPhone o iPad"
+                  : "Instalar en tu dispositivo"}
               </h3>
               <button
                 type="button"
@@ -87,25 +87,24 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                     Abre esta aplicación en <strong>Safari</strong>.
                   </li>
                   <li>
-                    Toca el botón <strong>Compartir</strong> en la barra superior.
+                    Toca el botón <strong>Compartir</strong> en la barra del navegador.
                   </li>
                   <li>
-                    Selecciona <strong>Agregar a pantalla de inicio</strong> y confirma.
+                    Selecciona <strong>Agregar a pantalla de inicio</strong> y confirma para recibir notificaciones como app.
                   </li>
                 </ol>
               ) : (
                 <ol className="list-decimal pl-5 space-y-2">
                   <li>
-                    Abre el enlace de la aplicación directamente en{" "}
-                    <strong>Google Chrome</strong> en tu tablet Android.
+                    Abre este enlace en <strong>Google Chrome</strong> o <strong>Edge</strong> desde tu teléfono, tablet o computador.
                   </li>
                   <li>
-                    Toca el menú superior derecho (<strong>⋮</strong>) y elige{" "}
+                    Toca el menú superior derecho (<strong>⋮</strong>) o el icono de instalación en la barra de direcciones y elige{" "}
                     <strong>Instalar aplicación</strong> o{" "}
                     <strong>Agregar a pantalla principal</strong>.
                   </li>
                   <li>
-                    Se abrirá a pantalla completa sin barras del navegador y conservará todos tus horarios con <strong>guardado local sin conexión</strong>.
+                    Se abrirá como aplicación independiente y podrás activar notificaciones incluso cuando esté cerrada.
                   </li>
                 </ol>
               )}

@@ -73,8 +73,12 @@ import {
 import {
   hasNotifiedKey,
   markNotifiedKey,
+  playNotificationChime,
   showWebOrAppNotification,
+  syncExistingPushSubscription,
+  unlockNotificationAudio,
 } from "./utils/browserNotifications";
+import { markNotificationReadApi } from "./utils/api";
 import { getLocalChileTodayIso } from "./utils/attendanceRules";
 import {
   addCourseToSchoolData,
@@ -228,6 +232,8 @@ export default function App() {
   const [userNotifications, setUserNotifications] = useState<
     InstitutionalNotification[]
   >([]);
+  const [liveNotification, setLiveNotification] =
+    useState<InstitutionalNotification | null>(null);
   const [remoteDataReady, setRemoteDataReady] = useState(false);
 
   const isFirstMountRef = useRef(true);
@@ -236,6 +242,9 @@ export default function App() {
   const skipNextRemotePushRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const liveNotifTimerRef = useRef<number | null>(null);
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set());
+  const notificationsHydratedRef = useRef(false);
   const dataRef = useRef(data);
   dataRef.current = data;
 
@@ -250,10 +259,79 @@ export default function App() {
     }, 4500);
   }, []);
 
+  const dismissLiveNotification = useCallback(() => {
+    if (liveNotifTimerRef.current !== null) {
+      window.clearTimeout(liveNotifTimerRef.current);
+      liveNotifTimerRef.current = null;
+    }
+    setLiveNotification(null);
+  }, []);
+
+  const triggerIncomingNotificationAlert = useCallback(
+    (notification: InstitutionalNotification) => {
+      if (seenNotificationIdsRef.current.has(notification.id)) return;
+      seenNotificationIdsRef.current.add(notification.id);
+
+      setUserNotifications((prev) =>
+        prev.some((n) => n.id === notification.id)
+          ? prev
+          : [notification, ...prev]
+      );
+
+      setLiveNotification(notification);
+      if (liveNotifTimerRef.current !== null) {
+        window.clearTimeout(liveNotifTimerRef.current);
+      }
+      liveNotifTimerRef.current = window.setTimeout(() => {
+        setLiveNotification(null);
+        liveNotifTimerRef.current = null;
+      }, 9500);
+
+      playNotificationChime();
+      void showWebOrAppNotification({
+        title: notification.title,
+        body: notification.body,
+        tag: `guacolda-notif-${notification.id}`,
+      });
+    },
+    []
+  );
+
+  const handleMarkLiveNotificationRead = useCallback(
+    (id: string) => {
+      setUserNotifications((prev) =>
+        prev.map((n) =>
+          n.id === id ? { ...n, isRead: true, readAt: new Date().toISOString() } : n
+        )
+      );
+      dismissLiveNotification();
+      void markNotificationReadApi(id).catch(() => {});
+    },
+    [dismissLiveNotification]
+  );
+
+  // Unlock Web Audio on first user interaction so incoming real-time notifications play their chime reliably
+  useEffect(() => {
+    const unlock = () => {
+      unlockNotificationAudio();
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+    window.addEventListener("pointerdown", unlock, { passive: true });
+    window.addEventListener("keydown", unlock, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
+
   useEffect(() => {
     return () => {
       if (noticeTimerRef.current !== null) {
         window.clearTimeout(noticeTimerRef.current);
+      }
+      if (liveNotifTimerRef.current !== null) {
+        window.clearTimeout(liveNotifTimerRef.current);
       }
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -410,7 +488,21 @@ export default function App() {
 
     try {
       const notifs = await fetchUserNotifications();
-      setUserNotifications(notifs);
+      if (!notificationsHydratedRef.current) {
+        seenNotificationIdsRef.current = new Set(notifs.map((n) => n.id));
+        notificationsHydratedRef.current = true;
+        setUserNotifications(notifs);
+      } else {
+        const newlyArrived = notifs.filter(
+          (n) => !seenNotificationIdsRef.current.has(n.id)
+        );
+        setUserNotifications(notifs);
+        if (newlyArrived.length > 0) {
+          for (const n of newlyArrived.slice().reverse()) {
+            triggerIncomingNotificationAlert(n);
+          }
+        }
+      }
     } catch {
       // Keep prior notifications if temporary network error
     }
@@ -466,27 +558,106 @@ export default function App() {
     setCurrentUser(null);
     autoHydratedUserIdRef.current = null;
     remoteLoadedRef.current = false;
+    notificationsHydratedRef.current = false;
+    seenNotificationIdsRef.current = new Set();
     schoolVersionRef.current = 0;
     setRemoteDataReady(false);
     setAttendanceRecords([]);
     setSupportActions([]);
     setPersonalNotes([]);
     setUserNotifications([]);
+    dismissLiveNotification();
     setSyncMessage(null);
     setSyncStatus("idle");
     void loadAuthStatus();
-  }, [loadAuthStatus]);
+  }, [loadAuthStatus, dismissLiveNotification]);
+
+  // Silently keep existing granted Web Push subscription bound to the active user account
+  useEffect(() => {
+    if (!currentUser) return;
+    void syncExistingPushSubscription();
+  }, [currentUser?.id]);
+
+  // Resilient live notification sync (guarantees instant delivery even across Cloud Run multi-instance or proxy WS drops)
+  useEffect(() => {
+    if (!currentUser) return;
+    let cancelled = false;
+
+    const syncNotificationsNow = async () => {
+      if (cancelled) return;
+      try {
+        const latest = await fetchUserNotifications();
+        if (cancelled) return;
+        if (!notificationsHydratedRef.current) {
+          seenNotificationIdsRef.current = new Set(latest.map((n) => n.id));
+          notificationsHydratedRef.current = true;
+          setUserNotifications(latest);
+          return;
+        }
+        const newlyArrived = latest.filter(
+          (n) => !seenNotificationIdsRef.current.has(n.id)
+        );
+        setUserNotifications(latest);
+        if (newlyArrived.length > 0) {
+          for (const n of newlyArrived.slice().reverse()) {
+            triggerIncomingNotificationAlert(n);
+          }
+        }
+      } catch {
+        // Ignore transient network hiccups
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void syncNotificationsNow();
+      }
+    }, 4500);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        void syncNotificationsNow();
+      }
+    };
+
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === "guacolda:push-received") {
+        void syncNotificationsNow();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", handleSwMessage);
+    }
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", handleSwMessage);
+      }
+    };
+  }, [currentUser?.id, triggerIncomingNotificationAlert]);
 
   // Web/App (PWA) Notification watcher for each user's due personal notes & today's academic calendar events
   useEffect(() => {
     if (!currentUser) return;
     const today = attendanceTodayIso;
+    let playedLocalReminderChime = false;
 
     for (const note of personalNotes) {
       if (note.completed || !note.dueDate || note.dueDate !== today) continue;
       const key = `note:${currentUser.id}:${note.id}`;
       if (!hasNotifiedKey(key, today)) {
         markNotifiedKey(key, today);
+        if (!playedLocalReminderChime) {
+          playNotificationChime();
+          playedLocalReminderChime = true;
+        }
         void showWebOrAppNotification({
           title: `Recordatorio hoy: ${note.title}`,
           body: note.content || "Tienes una nota programada para hoy en Intranet Liceo Guacolda.",
@@ -501,6 +672,10 @@ export default function App() {
         const key = `cal:${currentUser.id}:${ev.id}`;
         if (!hasNotifiedKey(key, today)) {
           markNotifiedKey(key, today);
+          if (!playedLocalReminderChime) {
+            playNotificationChime();
+            playedLocalReminderChime = true;
+          }
           void showWebOrAppNotification({
             title: `Calendario Escolar: ${ev.title}`,
             body:
@@ -687,21 +862,13 @@ export default function App() {
           break;
         }
         case "notification:received": {
-          setUserNotifications((prev) =>
-            prev.some((n) => n.id === evt.notification.id)
-              ? prev
-              : [evt.notification, ...prev]
-          );
-          showNotice(`Nuevo aviso: ${evt.notification.title}`);
-          void showWebOrAppNotification({
-            title: evt.notification.title,
-            body: evt.notification.body,
-            tag: `guacolda-notif-${evt.notification.id}`,
-          });
+          triggerIncomingNotificationAlert(evt.notification);
           break;
         }
         case "notification:deleted": {
+          seenNotificationIdsRef.current.delete(evt.id);
           setUserNotifications((prev) => prev.filter((n) => n.id !== evt.id));
+          setLiveNotification((cur) => (cur?.id === evt.id ? null : cur));
           break;
         }
         case "user:updated": {
@@ -740,6 +907,7 @@ export default function App() {
     pullAttendanceAndSupport,
     handleLogout,
     showNotice,
+    triggerIncomingNotificationAlert,
   ]);
 
   // Persist structural changes locally (Admin only) & debounce full sync to Turso for Administrators
@@ -1551,6 +1719,9 @@ export default function App() {
       violationCount={hardViolations.length}
       lastSavedAt={lastSyncedAt || lastSavedAt}
       notice={notice}
+      liveNotification={liveNotification}
+      onDismissLiveNotification={dismissLiveNotification}
+      onMarkLiveNotificationRead={handleMarkLiveNotificationRead}
       activeView={effectiveView}
       activeTeacherName={activeTeacherName}
       notifications={userNotifications}

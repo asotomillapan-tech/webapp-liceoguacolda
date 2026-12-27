@@ -14,6 +14,8 @@ import {
   StickyNote,
   Trash2,
   Users,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import {
   ACADEMIC_EVENT_KIND_LABELS,
@@ -34,12 +36,19 @@ import {
   fetchAdminUsers,
   markAllNotificationsReadApi,
   markNotificationReadApi,
+  sendTestWebPushApi,
 } from "../utils/api";
 import {
   ADMIN_NOTIFICATION_TEMPLATES,
   BrowserNotificationPermissionState,
+  enableDeviceNotificationsAndPush,
   getBrowserNotificationPermission,
-  requestBrowserNotificationPermission,
+  getCurrentPushSubscription,
+  isNotificationSoundEnabled,
+  isWebPushSupported,
+  playNotificationChime,
+  setNotificationSoundEnabled,
+  showWebOrAppNotification,
 } from "../utils/browserNotifications";
 import { formatShortDateEs, getLocalChileTodayIso } from "../utils/attendanceRules";
 
@@ -94,10 +103,19 @@ export function NotificationBellDrawer({
   const [permission, setPermission] = useState<BrowserNotificationPermissionState>(
     () => getBrowserNotificationPermission()
   );
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [activatingPush, setActivatingPush] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
+    isNotificationSoundEnabled()
+  );
   const drawerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
+    setPermission(getBrowserNotificationPermission());
+    void getCurrentPushSubscription().then((sub) => {
+      setPushSubscribed(Boolean(sub));
+    });
     const handleOutside = (e: MouseEvent) => {
       if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -156,13 +174,61 @@ export function NotificationBellDrawer({
   }, [unreadInstitutionalCount, duePersonalNotes, upcomingCalendarAlerts, effectiveToday]);
 
   const handleEnableBrowserAlerts = async () => {
-    const res = await requestBrowserNotificationPermission();
-    setPermission(res);
-    if (res === "granted") {
-      onNotify("Notificaciones web y de app activadas en este dispositivo.");
-    } else if (res === "denied") {
-      onNotify("Permiso bloqueado en el navegador. Puedes habilitarlo en la configuración del sitio.");
+    setActivatingPush(true);
+    try {
+      const res = await enableDeviceNotificationsAndPush();
+      setPermission(res.permission);
+      setPushSubscribed(res.webPushActive);
+      if (res.permission === "granted") {
+        playNotificationChime();
+        if (res.webPushActive) {
+          onNotify(
+            "Notificaciones activadas en este dispositivo (llegarán incluso con la app cerrada)."
+          );
+        } else {
+          onNotify(
+            res.error ||
+              "Alertas activadas mientras la aplicación está abierta."
+          );
+        }
+      } else if (res.permission === "denied") {
+        onNotify(
+          "Permiso bloqueado en el navegador. Puedes habilitarlo en la configuración del sitio."
+        );
+      }
+    } finally {
+      setActivatingPush(false);
     }
+  };
+
+  const handleToggleSound = () => {
+    const next = !soundEnabled;
+    setSoundEnabled(next);
+    setNotificationSoundEnabled(next);
+    if (next) {
+      playNotificationChime({ force: true });
+    }
+  };
+
+  const handleTestNotification = async () => {
+    playNotificationChime({ force: true });
+    if (pushSubscribed) {
+      try {
+        await sendTestWebPushApi();
+        onNotify("Notificación de prueba enviada a tu dispositivo.");
+        return;
+      } catch {
+        // Fallback to local OS notification below
+      }
+    }
+    if (permission === "granted") {
+      await showWebOrAppNotification({
+        title: "Prueba de notificación · Liceo Guacolda",
+        body: "Las alertas en tiempo real con sonido están funcionando correctamente.",
+        tag: `guacolda-local-test-${Date.now()}`,
+      });
+    }
+    onNotify("Sonido y aviso de prueba reproducidos.");
   };
 
   const handleMarkRead = async (id: string) => {
@@ -237,27 +303,77 @@ export function NotificationBellDrawer({
               )}
             </div>
 
-            {/* Browser / App Permission Strip */}
+            {/* Browser / App Permission & Sound Strip */}
             {permission === "default" && (
               <div className="px-4 py-2.5 bg-[#F6F7F9] border-b border-black/6 flex items-center justify-between gap-2">
                 <span className="text-[11px] text-[#374151] leading-snug">
-                  Activa alertas en tu navegador o app instalada
+                  Activa alertas en tu dispositivo (incluso con la app cerrada)
                 </span>
                 <button
                   type="button"
+                  disabled={activatingPush}
                   onClick={() => void handleEnableBrowserAlerts()}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#111318] text-white text-[11px] font-semibold hover:bg-[#262932] whitespace-nowrap shrink-0"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#111318] text-white text-[11px] font-semibold hover:bg-[#262932] whitespace-nowrap shrink-0 disabled:opacity-60"
                 >
-                  Activar
+                  {activatingPush ? "Activando..." : "Activar"}
                 </button>
               </div>
             )}
             {permission === "granted" && (
-              <div className="px-4 py-2 bg-[#ECFDF5]/60 border-b border-black/6 flex items-center gap-1.5 text-[11px] font-medium text-[#15803D]">
-                <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>Alertas web y de app activadas en este dispositivo</span>
+              <div className="px-4 py-2 bg-[#ECFDF5]/60 border-b border-black/6 flex items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] min-w-0">
+                  <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {pushSubscribed
+                      ? "Push activo incluso con la app cerrada"
+                      : "Alertas activas en este dispositivo"}
+                  </span>
+                </span>
+                {!pushSubscribed && isWebPushSupported() ? (
+                  <button
+                    type="button"
+                    disabled={activatingPush}
+                    onClick={() => void handleEnableBrowserAlerts()}
+                    className="px-2 py-1 rounded-md bg-[#15803D] text-white text-[10px] font-semibold hover:bg-[#166534] whitespace-nowrap shrink-0"
+                  >
+                    {activatingPush ? "..." : "Activar en 2º plano"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleTestNotification()}
+                    className="text-[11px] font-semibold text-[#15803D] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    Probar
+                  </button>
+                )}
               </div>
             )}
+            <div className="px-4 py-2 bg-white border-b border-black/6 flex items-center justify-between gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={handleToggleSound}
+                className="inline-flex items-center gap-1.5 font-medium text-[#374151] hover:text-[#111318]"
+              >
+                {soundEnabled ? (
+                  <Volume2 className="h-3.5 w-3.5 text-[#A5000E]" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5 text-[#9CA3AF]" aria-hidden="true" />
+                )}
+                <span>
+                  {soundEnabled ? "Sonido de aviso activado" : "Sonido silenciado"}
+                </span>
+              </button>
+              {permission !== "granted" && (
+                <button
+                  type="button"
+                  onClick={() => void handleTestNotification()}
+                  className="text-[11px] font-semibold text-[#4B5563] hover:text-[#111318] whitespace-nowrap"
+                >
+                  Probar sonido
+                </button>
+              )}
+            </div>
 
             {/* Filter Tabs */}
             <div className="px-3 pt-2.5 pb-1">

@@ -840,15 +840,15 @@ function TeacherEditorModal({
             </div>
           </div>
 
-          {/* Official MINEDUC Contract Hours (45 min blocks + PIE + inter-class breaks) */}
+          {/* Official MINEDUC Contract Hours (40 min blocks + PIE + inter-class breaks) */}
           <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3.5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
                 <h3 className="text-xs font-semibold text-slate-800">
-                  Carga horaria contractual (tabla oficial MINEDUC · bloques de 45 min)
+                  Carga horaria contractual (tabla oficial MINEDUC · bloques de 40 min)
                 </h3>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  No lectivas = contrato − (horas lectivas × 45m + recreos entre clases asignadas). Almuerzo excluido.
+                  No lectivas = contrato − (horas lectivas × 40m + recreos entre clases asignadas). Almuerzo excluido.
                 </p>
               </div>
               <button
@@ -895,7 +895,7 @@ function TeacherEditorModal({
                     htmlFor="teacher-lectivas-hours"
                     className="block text-xs font-semibold text-slate-700"
                   >
-                    Lectivas aula (45 min)
+                    Lectivas aula (40 min)
                   </label>
                   {form.lectivasHours !== undefined && (
                     <button
@@ -933,7 +933,7 @@ function TeacherEditorModal({
                   htmlFor="teacher-pie-hours"
                   className="block text-xs font-semibold text-slate-700 mb-1"
                 >
-                  Horas PIE (45 min)
+                  Horas PIE (40 min)
                 </label>
                 <input
                   id="teacher-pie-hours"
@@ -1096,7 +1096,7 @@ function TeacherEditorModal({
                           Contrato (cron.)
                         </th>
                         <th className="px-3 py-1.5 text-right font-semibold">
-                          Máx. lectivas (45 min)
+                          Máx. lectivas (40 min)
                         </th>
                         <th className="px-3 py-1.5 text-right font-semibold">
                           Tiempo aula (cron.)

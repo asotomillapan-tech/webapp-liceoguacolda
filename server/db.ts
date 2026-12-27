@@ -174,6 +174,29 @@ const SCHEMA_SQL = `
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS app_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS push_reminder_log (
+    dedup_key TEXT PRIMARY KEY,
+    sent_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
   CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
@@ -186,6 +209,7 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_calendar_events_year_date ON academic_calendar_events(academic_year, start_date);
   CREATE INDEX IF NOT EXISTS idx_notifications_dispatch ON notifications(dispatched, scheduled_for);
   CREATE INDEX IF NOT EXISTS idx_notification_reads_user ON notification_reads(user_id);
+  CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user ON push_subscriptions(user_id);
 `;
 
 async function migrateUsersTableIfNeeded(db: Client): Promise<void> {
