@@ -490,7 +490,7 @@ export function AppShell({
                     animate={{ opacity: 1, scale: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.96, y: -6 }}
                     transition={{ duration: 0.16, ease: "easeOut" }}
-                    className="absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-24px)] rounded-3xl bg-white border border-black/8 shadow-[0_20px_50px_rgba(17,19,24,0.14)] p-2 z-50 origin-top-right"
+                    className="absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-24px)] max-h-[calc(100dvh-5rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-y-auto overscroll-contain rounded-3xl bg-white border border-black/8 shadow-[0_20px_50px_rgba(17,19,24,0.14)] p-2 z-50 origin-top-right"
                   >
                     <div className="px-3.5 py-3 border-b border-black/6 mb-1.5 space-y-2">
                       <div className="flex items-center gap-3">
@@ -694,7 +694,7 @@ export function AppShell({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.97 }}
             transition={{ duration: 0.2, ease: "easeOut" }}
-            className="fixed inset-x-3 sm:inset-x-auto sm:right-6 top-[calc(4.25rem+env(safe-area-inset-top,0px))] z-50 sm:w-[360px] rounded-2xl bg-white border border-black/10 shadow-[0_20px_50px_rgba(17,19,24,0.18)] overflow-hidden"
+            className="fixed inset-x-3 sm:inset-x-auto sm:right-6 top-[calc(4.25rem+env(safe-area-inset-top,0px))] z-[60] sm:w-[360px] rounded-2xl bg-white border border-black/10 shadow-[0_20px_50px_rgba(17,19,24,0.18)] overflow-hidden"
           >
             <div className="p-3.5 sm:p-4 flex items-start gap-3">
               <div className="h-8 w-8 rounded-xl bg-[#FDF2F2] text-[#A5000E] flex items-center justify-center shrink-0 mt-0.5">

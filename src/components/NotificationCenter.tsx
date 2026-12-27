@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -122,18 +123,37 @@ export function NotificationBellDrawer({
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
     isNotificationSoundEnabled()
   );
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? window.matchMedia("(max-width: 639px)").matches
+      : false
+  );
   const drawerRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 639px)");
+    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      setExpandedId(null);
+      return;
+    }
     setPermission(getBrowserNotificationPermission());
     void getCurrentPushSubscription().then((sub) => {
       setPushSubscribed(Boolean(sub));
     });
     const handleOutside = (e: MouseEvent) => {
-      if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      const target = e.target as Node;
+      if (drawerRef.current?.contains(target)) return;
+      if (panelRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
@@ -262,51 +282,39 @@ export function NotificationBellDrawer({
     await markAllNotificationsReadApi().catch(() => {});
   };
 
-  return (
-    <div className="relative" ref={drawerRef}>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={
-          todayAlertsCount > 0
-            ? `Notificaciones (${todayAlertsCount} pendientes)`
-            : "Notificaciones"
-        }
-        className="relative h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-[#F3F4F6] text-[#111318] hover:bg-[#E5E7EB] flex items-center justify-center transition-colors shrink-0"
-      >
-        <Bell className="h-4 w-4" aria-hidden="true" />
-        {todayAlertsCount > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#A5000E] text-white font-mono tabular-nums text-[10px] font-bold flex items-center justify-center leading-none">
-            {todayAlertsCount > 9 ? "9+" : todayAlertsCount}
-          </span>
-        )}
-      </button>
-
-      <AnimatePresence>
-        {open && (
-          <>
-            {/* Mobile backdrop so tapping outside closes cleanly */}
+  const overlayContent = (
+    <AnimatePresence>
+      {open && (
+        <>
+          {/* Mobile backdrop rendered at body level so header backdrop-blur never traps fixed positioning */}
+          {isMobile && (
             <motion.div
+              key="notif-backdrop"
               aria-hidden="true"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: 0.14 }}
               onClick={() => setOpen(false)}
-              className="sm:hidden fixed inset-0 bg-black/25 z-40"
+              className="fixed inset-0 bg-black/30 z-[60]"
             />
+          )}
 
-            <motion.div
-              role="dialog"
-              aria-label="Centro de notificaciones"
-              initial={{ opacity: 0, scale: 0.97, y: -6 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.97, y: -6 }}
-              transition={{ duration: 0.16, ease: "easeOut" }}
-              className="fixed inset-x-3 top-[calc(4rem+env(safe-area-inset-top,0px))] max-h-[calc(100dvh-5rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] flex flex-col sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2.5 sm:w-[360px] sm:max-h-[540px] rounded-2xl sm:rounded-3xl bg-white border border-black/8 shadow-[0_20px_50px_rgba(17,19,24,0.18)] overflow-hidden z-50 origin-top sm:origin-top-right"
-            >
+          <motion.div
+            key="notif-panel"
+            ref={panelRef}
+            role="dialog"
+            aria-label="Centro de notificaciones"
+            initial={{ opacity: 0, scale: 0.97, y: -6 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: -6 }}
+            transition={{ duration: 0.16, ease: "easeOut" }}
+            className={
+              isMobile
+                ? "fixed inset-x-3 top-[calc(4rem+env(safe-area-inset-top,0px))] max-h-[calc(100dvh-5rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] flex flex-col rounded-2xl bg-white border border-black/8 shadow-[0_20px_50px_rgba(17,19,24,0.22)] overflow-hidden z-[70] origin-top"
+                : "absolute right-0 mt-2.5 w-[360px] max-h-[540px] flex flex-col rounded-3xl bg-white border border-black/8 shadow-[0_20px_50px_rgba(17,19,24,0.18)] overflow-hidden z-50 origin-top-right"
+            }
+          >
               {/* Compact Header with integrated Sound toggle & Mobile Close */}
               <div className="px-4 py-3 border-b border-black/6 flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
@@ -401,7 +409,7 @@ export function NotificationBellDrawer({
               </div>
 
               {/* Scrollable Feed */}
-              <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-2.5">
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 py-2 space-y-2.5">
                 {(filter === "todas" || filter === "avisos") &&
                   todayNotifications.length > 0 && (
                     <div className="space-y-1">
@@ -660,9 +668,36 @@ export function NotificationBellDrawer({
                 )}
               </div>
             </motion.div>
-          </>
+        </>
+      )}
+    </AnimatePresence>
+  );
+
+  return (
+    <div className="relative" ref={drawerRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={
+          todayAlertsCount > 0
+            ? `Notificaciones (${todayAlertsCount} pendientes)`
+            : "Notificaciones"
+        }
+        className="relative h-9 w-9 sm:h-10 sm:w-10 rounded-full bg-[#F3F4F6] text-[#111318] hover:bg-[#E5E7EB] flex items-center justify-center transition-colors shrink-0"
+      >
+        <Bell className="h-4 w-4" aria-hidden="true" />
+        {todayAlertsCount > 0 && (
+          <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#A5000E] text-white font-mono tabular-nums text-[10px] font-bold flex items-center justify-center leading-none">
+            {todayAlertsCount > 9 ? "9+" : todayAlertsCount}
+          </span>
         )}
-      </AnimatePresence>
+      </button>
+
+      {isMobile && typeof document !== "undefined"
+        ? createPortal(overlayContent, document.body)
+        : overlayContent}
     </div>
   );
 }
@@ -1188,7 +1223,7 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
               key={t.id}
               type="button"
               onClick={() => setHistoryTab(t.id)}
-              className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              className={`flex-1 sm:flex-initial px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap ${
                 historyTab === t.id
                   ? "bg-white text-[#111318] shadow-xs"
                   : "text-[#6B7280] hover:text-[#111318]"

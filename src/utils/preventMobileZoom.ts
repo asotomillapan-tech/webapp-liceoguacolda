@@ -62,8 +62,14 @@ export function initPreventMobileZoom(): () => void {
   const handleTouchEnd = (event: TouchEvent) => {
     if (event.touches.length > 0) return;
     const now = Date.now();
-    const target = event.target as HTMLElement | null;
-    const isInteractive = Boolean(target?.closest(INTERACTIVE_SELECTOR));
+    const target = event.target;
+    const targetEl =
+      target instanceof Element
+        ? target
+        : target instanceof Node
+          ? target.parentElement
+          : null;
+    const isInteractive = Boolean(targetEl?.closest(INTERACTIVE_SELECTOR));
 
     if (!isInteractive && now - lastTouchEnd <= 300) {
       event.preventDefault();

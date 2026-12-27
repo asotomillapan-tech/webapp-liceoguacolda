@@ -508,12 +508,23 @@ function TeacherEditorModal({
   }, [onClose]);
 
   const classBlocks = useMemo(() => getClassBlocks(data.blocks), [data.blocks]);
-  const firstAfternoonBlockId = useMemo(
-    () =>
-      classBlocks.find((b) => isAfternoonBlock(data.blocks, b.id, "lunes"))
-        ?.id ?? null,
-    [classBlocks, data.blocks]
-  );
+  const firstAfternoonBlockId = useMemo(() => {
+    const lunch = [...data.blocks]
+      .sort((a, b) => a.order - b.order)
+      .find((b) => b.kind === "lunch");
+    if (lunch) {
+      return classBlocks.find((b) => b.order > lunch.order)?.id ?? null;
+    }
+    return (
+      classBlocks.find((b) =>
+        DAYS_OF_WEEK.some(
+          (d) =>
+            isBlockEnabledOnDay(b, d.id) &&
+            isAfternoonBlock(data.blocks, b.id, d.id)
+        )
+      )?.id ?? null
+    );
+  }, [classBlocks, data.blocks]);
 
   const toggleSubject = (subjectId: string) => {
     setForm((prev) => ({
@@ -556,7 +567,7 @@ function TeacherEditorModal({
       const current = prev.availability[day] ?? [];
       const next = current.includes(blockId)
         ? current.filter((id) => id !== blockId)
-        : [...current, blockId];
+        : Array.from(new Set([...current, blockId]));
       return {
         ...prev,
         availability: {
@@ -1484,7 +1495,10 @@ function TeacherEditorModal({
                     </th>
                     {classBlocks.map((b) => {
                       const custom = blockHasCustomDaySchedule(b);
-                      const mon = getBlockScheduleForDay(b, "lunes");
+                      const firstEnabledDay =
+                        DAYS_OF_WEEK.find((d) => isBlockEnabledOnDay(b, d.id))
+                          ?.id ?? "lunes";
+                      const refSched = getBlockScheduleForDay(b, firstEnabledDay);
                       const isAfternoonSplit = firstAfternoonBlockId === b.id;
                       return (
                         <th
@@ -1499,7 +1513,7 @@ function TeacherEditorModal({
                             {b.label}
                           </div>
                           <div className="font-mono text-[10px] font-normal text-slate-400 tabular-nums">
-                            {custom ? "Según día" : mon.startTime}
+                            {custom ? "Según día" : refSched.startTime}
                           </div>
                         </th>
                       );
