@@ -3,7 +3,9 @@ import { useNavigate } from "react-router-dom";
 import { motion } from "motion/react";
 import {
   ArrowRight,
+  BarChart3,
   BookOpen,
+  ClipboardList,
   Clock,
   Download,
   FileSpreadsheet,
@@ -755,6 +757,22 @@ export function OverviewView({ data, lastSavedAt }: OverviewViewProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate("/notas")}
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-xs font-semibold text-white transition-colors whitespace-nowrap"
+            >
+              <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Notas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/estadisticas")}
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
+            >
+              <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Estadísticas</span>
+            </button>
             <button
               type="button"
               onClick={() => navigate("/profesores")}

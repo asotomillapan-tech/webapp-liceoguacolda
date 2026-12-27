@@ -15,11 +15,14 @@ import {
   DAYS_OF_WEEK,
   DayOfWeek,
   SPECIALTY_LABELS,
+  SYSTEM_ROLE_LABELS,
   SchoolData,
+  SystemRole,
   Teacher,
   TeacherRole,
   subjectMatchesPlan,
 } from "../types/schedule";
+import { getEffectiveSystemRole } from "../utils/gradesRules";
 import {
   MINEDUC_65_35_MAX_PED_HOURS,
   PEDAGOGICAL_HOUR_MINUTES,
@@ -291,6 +294,9 @@ export function TeachersView({
                             Profesor Jefe · {homeroomCourse.name}
                           </p>
                         )}
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Rol: {SYSTEM_ROLE_LABELS[getEffectiveSystemRole(teacher)]}
+                        </p>
                       </td>
                       <td className="px-4 py-3.5 align-top max-w-[200px]">
                         <p className="text-slate-700 leading-relaxed">
@@ -777,6 +783,12 @@ function TeacherEditorModal({
                   setForm((prev) => ({
                     ...prev,
                     homeroomCourseId: nextHr,
+                    systemRole:
+                      prev.systemRole === "administrador"
+                        ? "administrador"
+                        : nextHr
+                          ? "profesor_jefe"
+                          : "docente",
                     courseIds:
                       nextHr &&
                       prev.courseIds.length > 0 &&
@@ -793,6 +805,37 @@ function TeacherEditorModal({
                     {c.name}
                   </option>
                 ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label
+                htmlFor="teacher-system-role"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Rol de acceso (sistema de notas)
+              </label>
+              <select
+                id="teacher-system-role"
+                value={form.systemRole ?? getEffectiveSystemRole(form)}
+                onChange={(e) => {
+                  const nextSys = e.target.value as SystemRole;
+                  setForm((prev) => ({
+                    ...prev,
+                    systemRole: nextSys,
+                  }));
+                }}
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
+              >
+                <option value="docente">
+                  Docente (Docente de aula sin jefatura)
+                </option>
+                <option value="profesor_jefe">
+                  Profesor Jefe (Docente de aula con jefatura)
+                </option>
+                <option value="administrador">
+                  Administrador (UTP / Dirección / Gestión total)
+                </option>
               </select>
             </div>
           </div>

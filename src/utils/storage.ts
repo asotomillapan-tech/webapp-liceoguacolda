@@ -1,13 +1,19 @@
 import {
   Course,
+  CourseSubjectGradesConfig,
   CourseSubjectRequirement,
   DAYS_OF_WEEK,
   DayBlockSchedule,
   DayOfWeek,
+  GradeRecord,
+  GradebookData,
   SchoolData,
+  Student,
   Subject,
   SubjectPlanType,
+  SystemRole,
   TimeBlock,
+  ViewSimulationState,
   getAllowedSpecialtiesForGrade,
 } from "../types/schedule";
 import {
@@ -17,6 +23,7 @@ import {
   DEFAULT_TEACHERS,
   createInitialGuacoldaData,
 } from "../data/seedGuacolda";
+import { createSampleGradebook } from "../data/seedGradebook";
 import {
   autoGenerateSchedule,
   deriveChronologicalHoursFromLegacyBlocks,
@@ -30,6 +37,7 @@ const STORAGE_KEY = "liceo_guacolda_horarios_v4";
 const META_KEY = "liceo_guacolda_horarios_meta_v4";
 const SNAPSHOTS_KEY = "liceo_guacolda_snapshots_v1";
 const MIG_3D_PARVULOS_KEY = "liceo_guacolda_mig_3d_parvulos_v1";
+const VIEW_SIM_KEY = "liceo_guacolda_view_sim_v1";
 
 const IDB_NAME = "LiceoGuacoldaHorariosDB";
 const IDB_VERSION = 1;
@@ -260,10 +268,27 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
         t.piePedagogicalHours >= 0
           ? Math.min(60, Math.round(t.piePedagogicalHours))
           : 0;
+      const normalizedHomeroom =
+        t.role === "diferencial"
+          ? null
+          : typeof t.homeroomCourseId === "string" &&
+              t.homeroomCourseId.trim() &&
+              validCourseIds.has(t.homeroomCourseId)
+            ? t.homeroomCourseId
+            : null;
+      const inferredSystemRole: SystemRole =
+        t.systemRole === "administrador" ||
+        t.systemRole === "profesor_jefe" ||
+        t.systemRole === "docente"
+          ? t.systemRole
+          : normalizedHomeroom
+            ? "profesor_jefe"
+            : "docente";
       return {
         ...t,
         email: typeof t.email === "string" ? t.email : "",
         role: t.role === "diferencial" ? ("diferencial" as const) : ("asignatura" as const),
+        systemRole: inferredSystemRole,
         subjectIds: Array.isArray(t.subjectIds)
           ? Array.from(
               new Set(t.subjectIds.filter((id): id is string => typeof id === "string"))
@@ -274,14 +299,7 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
               new Set(t.courseIds.filter((id): id is string => typeof id === "string"))
             )
           : [],
-        homeroomCourseId:
-          t.role === "diferencial"
-            ? null
-            : typeof t.homeroomCourseId === "string" &&
-                t.homeroomCourseId.trim() &&
-                validCourseIds.has(t.homeroomCourseId)
-              ? t.homeroomCourseId
-              : null,
+        homeroomCourseId: normalizedHomeroom,
         chronologicalHours,
         ...(lectivasHours !== undefined ? { lectivasHours } : {}),
         piePedagogicalHours,
@@ -344,6 +362,103 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
       )
   );
 
+  let normalizedGradebook: GradebookData | undefined;
+  if (parsed.gradebook && typeof parsed.gradebook === "object") {
+    const rawGb = parsed.gradebook as Partial<GradebookData>;
+    const students: Student[] = Array.isArray(rawGb.students)
+      ? rawGb.students.filter(
+          (s): s is Student =>
+            Boolean(
+              s &&
+                typeof s === "object" &&
+                typeof s.id === "string" &&
+                s.id.trim() &&
+                typeof s.courseId === "string" &&
+                validCourseIds.has(s.courseId) &&
+                typeof s.apellidoPaterno === "string" &&
+                typeof s.nombres === "string"
+            )
+        ).map((s) => ({
+          id: s.id,
+          courseId: s.courseId,
+          apellidoPaterno: s.apellidoPaterno.trim(),
+          apellidoMaterno: typeof s.apellidoMaterno === "string" ? s.apellidoMaterno.trim() : "",
+          nombres: s.nombres.trim(),
+        }))
+      : [];
+    const validStudentIds = new Set(students.map((s) => s.id));
+    const columns: CourseSubjectGradesConfig[] = Array.isArray(rawGb.columns)
+      ? rawGb.columns
+          .filter(
+            (c): c is CourseSubjectGradesConfig =>
+              Boolean(
+                c &&
+                  typeof c === "object" &&
+                  typeof c.courseId === "string" &&
+                  validCourseIds.has(c.courseId) &&
+                  typeof c.subjectId === "string"
+              )
+          )
+          .map((c) => {
+            const normSem = (sem: 1 | 2) => {
+              const rawSem = c.semesters?.[sem];
+              const count =
+                rawSem && typeof rawSem.count === "number" && Number.isFinite(rawSem.count)
+                  ? Math.max(1, Math.min(20, Math.round(rawSem.count)))
+                  : 1;
+              const lockedIndices =
+                rawSem && Array.isArray(rawSem.lockedIndices)
+                  ? Array.from(
+                      new Set(
+                        rawSem.lockedIndices.filter(
+                          (idx): idx is number =>
+                            typeof idx === "number" && idx >= 0 && idx < count
+                        )
+                      )
+                    ).sort((a, b) => a - b)
+                  : [];
+              return { count, lockedIndices };
+            };
+            return {
+              courseId: c.courseId,
+              subjectId: c.subjectId,
+              semesters: { 1: normSem(1), 2: normSem(2) },
+            };
+          })
+      : [];
+    const grades: GradeRecord[] = Array.isArray(rawGb.grades)
+      ? rawGb.grades.filter(
+          (g): g is GradeRecord =>
+            Boolean(
+              g &&
+                typeof g === "object" &&
+                typeof g.studentId === "string" &&
+                validStudentIds.has(g.studentId) &&
+                typeof g.courseId === "string" &&
+                validCourseIds.has(g.courseId) &&
+                typeof g.subjectId === "string" &&
+                (g.semester === 1 || g.semester === 2) &&
+                typeof g.slotIndex === "number" &&
+                g.slotIndex >= 0 &&
+                (g.value === null ||
+                  (typeof g.value === "number" &&
+                    Number.isFinite(g.value) &&
+                    g.value >= 2.0 &&
+                    g.value <= 7.0))
+            )
+        )
+      : [];
+    const subjectOrderByCourse: Record<string, string[]> = {};
+    if (rawGb.subjectOrderByCourse && typeof rawGb.subjectOrderByCourse === "object") {
+      for (const [cid, list] of Object.entries(rawGb.subjectOrderByCourse)) {
+        if (validCourseIds.has(cid) && Array.isArray(list)) {
+          subjectOrderByCourse[cid] = list.filter((x): x is string => typeof x === "string");
+        }
+      }
+    }
+    normalizedGradebook = { students, columns, grades, subjectOrderByCourse };
+  }
+
   return {
     institutionName:
       typeof parsed.institutionName === "string" && parsed.institutionName.trim()
@@ -363,6 +478,7 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
     teachers: normalizedTeachers,
     requirements: normalizedRequirements,
     entries: normalizedEntries,
+    ...(normalizedGradebook ? { gradebook: normalizedGradebook } : {}),
   };
 }
 
@@ -615,20 +731,30 @@ export function getLastSavedAt(): string | null {
   }
 }
 
+function ensureGradebook(data: SchoolData): SchoolData {
+  if (data.gradebook && data.gradebook.students.length > 0) {
+    return data;
+  }
+  return {
+    ...data,
+    gradebook: createSampleGradebook(data),
+  };
+}
+
 export function loadSchoolData(): SchoolData {
   try {
     if (typeof window === "undefined") {
-      return createInitialGuacoldaData();
+      return ensureGradebook(createInitialGuacoldaData());
     }
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) {
-      return createInitialGuacoldaData();
+      return ensureGradebook(createInitialGuacoldaData());
     }
     const normalized = normalizeSchoolData(JSON.parse(raw));
-    if (!normalized) return createInitialGuacoldaData();
-    return applyOneTime3DMigration(normalized);
+    if (!normalized) return ensureGradebook(createInitialGuacoldaData());
+    return ensureGradebook(applyOneTime3DMigration(normalized));
   } catch {
-    return createInitialGuacoldaData();
+    return ensureGradebook(createInitialGuacoldaData());
   }
 }
 
@@ -642,7 +768,7 @@ export async function hydrateSchoolDataFromLocalDB(): Promise<PersistedEnvelope 
   const normalized = normalizeSchoolData(env.data);
   if (!normalized) return null;
   return {
-    data: applyOneTime3DMigration(normalized),
+    data: ensureGradebook(applyOneTime3DMigration(normalized)),
     savedAt: env.savedAt,
   };
 }
@@ -662,9 +788,41 @@ export function saveSchoolData(data: SchoolData): string {
 }
 
 export function resetSchoolData(): SchoolData {
-  const fresh = createInitialGuacoldaData();
+  const fresh = ensureGradebook(createInitialGuacoldaData());
   saveSchoolData(fresh);
   return fresh;
+}
+
+export function loadViewSimulation(): ViewSimulationState {
+  try {
+    if (typeof window === "undefined") {
+      return { mode: "administrador", activeTeacherId: null };
+    }
+    const raw = window.localStorage.getItem(VIEW_SIM_KEY);
+    if (!raw) return { mode: "administrador", activeTeacherId: null };
+    const parsed = JSON.parse(raw) as Partial<ViewSimulationState>;
+    const mode: SystemRole =
+      parsed.mode === "docente" ||
+      parsed.mode === "profesor_jefe" ||
+      parsed.mode === "administrador"
+        ? parsed.mode
+        : "administrador";
+    const activeTeacherId =
+      typeof parsed.activeTeacherId === "string" ? parsed.activeTeacherId : null;
+    return { mode, activeTeacherId };
+  } catch {
+    return { mode: "administrador", activeTeacherId: null };
+  }
+}
+
+export function saveViewSimulation(state: ViewSimulationState): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(VIEW_SIM_KEY, JSON.stringify(state));
+    }
+  } catch {
+    // Best-effort local preference save
+  }
 }
 
 export async function loadLocalSnapshots(): Promise<LocalSnapshot[]> {

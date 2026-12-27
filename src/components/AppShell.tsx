@@ -3,17 +3,21 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
+  BarChart3,
   BookOpen,
   Calendar,
   ChevronLeft,
+  ClipboardList,
   Clock,
   Download,
+  Eye,
   LayoutGrid,
   Menu,
   ShieldCheck,
   SlidersHorizontal,
   Users,
 } from "lucide-react";
+import { SYSTEM_ROLE_LABELS, ViewSimulationState } from "../types/schedule";
 import { OfflineIndicator, PWAInstallButton } from "./PWAInstallButton";
 import { GuacoldaCrest } from "./GuacoldaCrest";
 
@@ -21,6 +25,9 @@ interface AppShellProps {
   violationCount: number;
   lastSavedAt: string | null;
   notice: string | null;
+  activeView: ViewSimulationState;
+  activeTeacherName: string | null;
+  onResetView: () => void;
   children: ReactNode;
 }
 
@@ -28,20 +35,43 @@ const MANAGEMENT_ROUTES = [
   { path: "/profesores", label: "Profesores", icon: Users },
   { path: "/asignaturas", label: "Asignaturas y Plan", icon: BookOpen },
   { path: "/jornada", label: "Jornada Escolar", icon: Clock },
+  { path: "/configuracion", label: "Vista", icon: Eye },
 ] as const;
 
-type DockId = "resumen" | "horarios" | "gestion" | "reportes";
+type DockId = "resumen" | "horarios" | "notas" | "estadisticas" | "gestion" | "reportes";
 
 const DOCK_ITEMS: ReadonlyArray<{
   id: DockId;
   path: string;
   label: string;
   icon: typeof LayoutGrid;
+  adminOnly?: boolean;
+  hideForDocente?: boolean;
 }> = [
   { id: "resumen", path: "/", label: "Resumen", icon: LayoutGrid },
   { id: "horarios", path: "/horarios", label: "Horarios", icon: Calendar },
-  { id: "gestion", path: "/profesores", label: "Gestión", icon: SlidersHorizontal },
-  { id: "reportes", path: "/reportes", label: "Descargas", icon: Download },
+  { id: "notas", path: "/notas", label: "Notas", icon: ClipboardList },
+  {
+    id: "estadisticas",
+    path: "/estadisticas",
+    label: "Estadísticas",
+    icon: BarChart3,
+    hideForDocente: true,
+  },
+  {
+    id: "gestion",
+    path: "/configuracion",
+    label: "Gestión",
+    icon: SlidersHorizontal,
+    adminOnly: true,
+  },
+  {
+    id: "reportes",
+    path: "/reportes",
+    label: "Descargas",
+    icon: Download,
+    adminOnly: true,
+  },
 ];
 
 function getRouteMeta(pathname: string): {
@@ -95,10 +125,37 @@ function getRouteMeta(pathname: string): {
       dockId: "gestion",
     };
   }
+  if (pathname.startsWith("/notas")) {
+    return {
+      title: "Calificaciones",
+      subtitle: "Planillas por asignatura, resumen por curso y Decreto de Evaluación",
+      showBack: false,
+      isManagement: false,
+      dockId: "notas",
+    };
+  }
+  if (pathname.startsWith("/estadisticas")) {
+    return {
+      title: "Estadísticas",
+      subtitle: "Rendimiento por asignatura, curso y riesgo de repitencia",
+      showBack: false,
+      isManagement: false,
+      dockId: "estadisticas",
+    };
+  }
+  if (pathname.startsWith("/configuracion")) {
+    return {
+      title: "Configuración",
+      subtitle: "Vista de roles (modo de prueba) y permisos",
+      showBack: true,
+      isManagement: true,
+      dockId: "gestion",
+    };
+  }
   if (pathname.startsWith("/reportes")) {
     return {
       title: "Descargas y Respaldo",
-      subtitle: "Horarios por curso y profesor (PDF / Excel) y caché local",
+      subtitle: "Horarios y respaldos locales (PDF / Excel)",
       showBack: false,
       isManagement: false,
       dockId: "reportes",
@@ -115,7 +172,7 @@ function getRouteMeta(pathname: string): {
   }
   return {
     title: "Profesores",
-    subtitle: "Docentes de asignatura, jefaturas y Educación Diferencial (PIE)",
+    subtitle: "Docentes de asignatura, jefaturas, roles y Educación Diferencial (PIE)",
     showBack: true,
     isManagement: true,
     dockId: "gestion",
@@ -140,6 +197,9 @@ export function AppShell({
   violationCount,
   lastSavedAt,
   notice,
+  activeView,
+  activeTeacherName,
+  onResetView,
   children,
 }: AppShellProps) {
   const location = useLocation();
@@ -148,6 +208,12 @@ export function AppShell({
   const menuRef = useRef<HTMLDivElement>(null);
 
   const meta = getRouteMeta(location.pathname);
+  const isAdmin = activeView.mode === "administrador";
+  const visibleDockItems = DOCK_ITEMS.filter((item) => {
+    if (item.adminOnly && !isAdmin) return false;
+    if (item.hideForDocente && activeView.mode === "docente") return false;
+    return true;
+  });
 
   useEffect(() => {
     setMenuOpen(false);
@@ -263,45 +329,75 @@ export function AppShell({
 
                     <div className="space-y-0.5">
                       <Link
+                        to="/notas"
+                        role="menuitem"
+                        className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                      >
+                        <ClipboardList className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
+                        <span>Calificaciones (Notas)</span>
+                      </Link>
+                      {activeView.mode !== "docente" && (
+                        <Link
+                          to="/estadisticas"
+                          role="menuitem"
+                          className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                        >
+                          <BarChart3 className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
+                          <span>Estadísticas</span>
+                        </Link>
+                      )}
+                      <Link
                         to="/horarios"
                         role="menuitem"
                         className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
                       >
                         <Calendar className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
-                        <span>Horarios (Curso / Profesor)</span>
+                        <span>Horarios</span>
                       </Link>
                       <Link
-                        to="/profesores"
+                        to="/configuracion"
                         role="menuitem"
                         className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
                       >
-                        <Users className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
-                        <span>Profesores</span>
+                        <Eye className="h-4 w-4 text-[#A5000E]" aria-hidden="true" />
+                        <span>Vista (Cambiar rol)</span>
                       </Link>
-                      <Link
-                        to="/asignaturas"
-                        role="menuitem"
-                        className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
-                      >
-                        <BookOpen className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
-                        <span>Asignaturas y Plan</span>
-                      </Link>
-                      <Link
-                        to="/jornada"
-                        role="menuitem"
-                        className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
-                      >
-                        <Clock className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
-                        <span>Jornada Escolar</span>
-                      </Link>
-                      <Link
-                        to="/reportes"
-                        role="menuitem"
-                        className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
-                      >
-                        <Download className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
-                        <span>Descargas y Respaldo</span>
-                      </Link>
+                      {isAdmin && (
+                        <>
+                          <Link
+                            to="/profesores"
+                            role="menuitem"
+                            className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                          >
+                            <Users className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
+                            <span>Profesores</span>
+                          </Link>
+                          <Link
+                            to="/asignaturas"
+                            role="menuitem"
+                            className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                          >
+                            <BookOpen className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
+                            <span>Asignaturas y Plan</span>
+                          </Link>
+                          <Link
+                            to="/jornada"
+                            role="menuitem"
+                            className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                          >
+                            <Clock className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
+                            <span>Jornada Escolar</span>
+                          </Link>
+                          <Link
+                            to="/reportes"
+                            role="menuitem"
+                            className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                          >
+                            <Download className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
+                            <span>Descargas y Respaldo</span>
+                          </Link>
+                        </>
+                      )}
                     </div>
 
                     <div className="mt-1.5 pt-1.5 border-t border-black/6">
@@ -363,6 +459,31 @@ export function AppShell({
             </nav>
           </div>
         )}
+
+        {/* Active Role Preview Banner (Trial Mode) */}
+        {activeView.mode !== "administrador" && (
+          <div className="bg-[#FDF2F2] border-y border-[#FECACA]">
+            <div className="max-w-[1360px] mx-auto px-4 sm:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-[#7F1D1D]">
+                <Eye className="h-3.5 w-3.5 shrink-0 text-[#A5000E]" aria-hidden="true" />
+                <span>
+                  Vista de prueba activa:{" "}
+                  <strong className="font-semibold">
+                    {SYSTEM_ROLE_LABELS[activeView.mode]}
+                  </strong>
+                  {activeTeacherName ? ` · ${activeTeacherName}` : ""}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onResetView}
+                className="px-3 py-1 rounded-lg bg-[#A5000E] hover:bg-[#8C000C] text-white font-semibold text-[11px] transition-colors whitespace-nowrap"
+              >
+                Volver a Administrador
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Subtle Floating Toast Feedback positioned cleanly above bottom dock */}
@@ -420,7 +541,7 @@ export function AppShell({
         className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 safe-pb max-w-[calc(100vw-16px)]"
       >
         <div className="flex items-center gap-0.5 sm:gap-1 p-1 sm:p-1.5 rounded-full bg-[#F3F4F6]/95 backdrop-blur-md border border-black/8 shadow-[0_12px_36px_rgba(17,19,24,0.12)]">
-          {DOCK_ITEMS.map((item) => {
+          {visibleDockItems.map((item) => {
             const Icon = item.icon;
             const active = meta.dockId === item.id;
             return (

@@ -169,6 +169,14 @@ export interface Course {
 
 export type TeacherRole = "asignatura" | "diferencial";
 
+export type SystemRole = "docente" | "profesor_jefe" | "administrador";
+
+export const SYSTEM_ROLE_LABELS: Record<SystemRole, string> = {
+  docente: "Docente",
+  profesor_jefe: "Profesor Jefe",
+  administrador: "Administrador",
+};
+
 export type HoursRoundingPriority = "pedagogical" | "non_teaching";
 
 export interface Teacher {
@@ -176,6 +184,7 @@ export interface Teacher {
   name: string;
   email: string;
   role: TeacherRole;
+  systemRole?: SystemRole;
   subjectIds: string[];
   courseIds: string[];
   homeroomCourseId: string | null;
@@ -186,6 +195,50 @@ export interface Teacher {
   maxWeeklyBlocks: number;
   availability: Record<DayOfWeek, string[]>;
   notes?: string;
+}
+
+export type SemesterNumber = 1 | 2;
+
+export type GradePeriod = "s1" | "s2" | "anual";
+
+export interface Student {
+  id: string;
+  courseId: string;
+  apellidoPaterno: string;
+  apellidoMaterno: string;
+  nombres: string;
+}
+
+export interface GradeColumnConfig {
+  count: number;
+  lockedIndices: number[];
+}
+
+export interface CourseSubjectGradesConfig {
+  courseId: string;
+  subjectId: string;
+  semesters: Record<SemesterNumber, GradeColumnConfig>;
+}
+
+export interface GradeRecord {
+  studentId: string;
+  courseId: string;
+  subjectId: string;
+  semester: SemesterNumber;
+  slotIndex: number;
+  value: number | null;
+}
+
+export interface GradebookData {
+  students: Student[];
+  columns: CourseSubjectGradesConfig[];
+  grades: GradeRecord[];
+  subjectOrderByCourse: Record<string, string[]>;
+}
+
+export interface ViewSimulationState {
+  mode: SystemRole;
+  activeTeacherId: string | null;
 }
 
 export interface CourseSubjectRequirement {
@@ -246,6 +299,7 @@ export interface SchoolData {
   teachers: Teacher[];
   requirements: CourseSubjectRequirement[];
   entries: ScheduleEntry[];
+  gradebook?: GradebookData;
 }
 
 export interface NoulAnswer {

@@ -15,9 +15,12 @@ import {
   DAYS_OF_WEEK,
   ScheduleEntry,
   SchoolData,
+  SemesterNumber,
+  Student,
   Subject,
   Teacher,
   TimeBlock,
+  ViewSimulationState,
   getSubjectPlans,
 } from "./types/schedule";
 import {
@@ -28,11 +31,13 @@ import {
   hydrateSchoolDataFromLocalDB,
   loadLocalSnapshots,
   loadSchoolData,
+  loadViewSimulation,
   normalizeSchoolData,
   parseSchoolDataBackupJson,
   requestPersistentStorage,
   resetSchoolData,
   saveSchoolData,
+  saveViewSimulation,
 } from "./utils/storage";
 import {
   addCourseToSchoolData,
@@ -43,6 +48,18 @@ import {
   updateCourseInSchoolData,
   validateFullSchedule,
 } from "./utils/schedulerRules";
+import {
+  addGradeColumn,
+  bulkAddStudentsToGradebook,
+  deleteStudentFromGradebook,
+  getGradebook,
+  moveCourseSubjectInOrder,
+  removeLastEmptyGradeColumn,
+  resetCourseSubjectOrder,
+  toggleGradeColumnLock,
+  upsertGradeValue,
+  upsertStudentInGradebook,
+} from "./utils/gradesRules";
 import { AppShell } from "./components/AppShell";
 import { OverviewView } from "./components/OverviewView";
 
@@ -76,6 +93,21 @@ const PrivacyPolicyView = lazy(() =>
     default: m.PrivacyPolicyView,
   }))
 );
+const GradesView = lazy(() =>
+  import("./components/GradesView").then((m) => ({
+    default: m.GradesView,
+  }))
+);
+const StatisticsView = lazy(() =>
+  import("./components/StatisticsView").then((m) => ({
+    default: m.StatisticsView,
+  }))
+);
+const SettingsView = lazy(() =>
+  import("./components/SettingsView").then((m) => ({
+    default: m.SettingsView,
+  }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -98,6 +130,9 @@ export default function App() {
   );
   const [snapshots, setSnapshots] = useState<LocalSnapshot[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [activeView, setActiveView] = useState<ViewSimulationState>(() =>
+    loadViewSimulation()
+  );
 
   const isFirstMountRef = useRef(true);
   const noticeTimerRef = useRef<number | null>(null);
@@ -153,6 +188,16 @@ export default function App() {
     const saved = saveSchoolData(data);
     setLastSavedAt(saved);
   }, [data]);
+
+  const handleChangeView = useCallback((next: ViewSimulationState) => {
+    setActiveView(next);
+    saveViewSimulation(next);
+  }, []);
+
+  const activeTeacherName = useMemo(() => {
+    if (!activeView.activeTeacherId) return null;
+    return data.teachers.find((t) => t.id === activeView.activeTeacherId)?.name ?? null;
+  }, [data.teachers, activeView.activeTeacherId]);
 
   const allViolations = useMemo(() => validateFullSchedule(data), [data]);
   const hardViolations = useMemo(
@@ -525,11 +570,138 @@ export default function App() {
     return true;
   };
 
+  // Gradebook & Student Roster Handlers
+  const handleSetGrade = (
+    studentId: string,
+    courseId: string,
+    subjectId: string,
+    semester: SemesterNumber,
+    slotIndex: number,
+    value: number | null
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      gradebook: upsertGradeValue(getGradebook(prev), {
+        studentId,
+        courseId,
+        subjectId,
+        semester,
+        slotIndex,
+        value,
+      }),
+    }));
+  };
+
+  const handleAddGradeColumn = (
+    courseId: string,
+    subjectId: string,
+    semester: SemesterNumber
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      gradebook: addGradeColumn(getGradebook(prev), courseId, subjectId, semester),
+    }));
+    showNotice("Nueva columna de nota agregada.");
+  };
+
+  const handleRemoveLastEmptyColumn = (
+    courseId: string,
+    subjectId: string,
+    semester: SemesterNumber
+  ) => {
+    setData((prev) => {
+      const res = removeLastEmptyGradeColumn(
+        getGradebook(prev),
+        courseId,
+        subjectId,
+        semester
+      );
+      if (!res.removed) {
+        showNotice("No se puede quitar la última columna si tiene notas o es Nota 1.");
+        return prev;
+      }
+      showNotice("Última columna vacía eliminada.");
+      return { ...prev, gradebook: res.gradebook };
+    });
+  };
+
+  const handleToggleColumnLock = (
+    courseId: string,
+    subjectId: string,
+    semester: SemesterNumber,
+    slotIndex: number
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      gradebook: toggleGradeColumnLock(
+        getGradebook(prev),
+        courseId,
+        subjectId,
+        semester,
+        slotIndex
+      ),
+    }));
+    showNotice(`Estado de bloqueo de Nota ${slotIndex + 1} actualizado.`);
+  };
+
+  const handleMoveCourseSubject = (
+    courseId: string,
+    subjectId: string,
+    direction: "up" | "down"
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      gradebook: moveCourseSubjectInOrder(prev, courseId, subjectId, direction),
+    }));
+  };
+
+  const handleResetCourseSubjectOrder = (courseId: string) => {
+    setData((prev) => ({
+      ...prev,
+      gradebook: resetCourseSubjectOrder(getGradebook(prev), courseId),
+    }));
+    showNotice("Orden restablecido (Plan Común primero, Especialidad TP después).");
+  };
+
+  const handleSaveStudent = (student: Student) => {
+    setData((prev) => ({
+      ...prev,
+      gradebook: upsertStudentInGradebook(getGradebook(prev), student),
+    }));
+    showNotice("Estudiante guardado en la nómina.");
+  };
+
+  const handleDeleteStudent = (studentId: string) => {
+    setData((prev) => ({
+      ...prev,
+      gradebook: deleteStudentFromGradebook(getGradebook(prev), studentId),
+    }));
+    showNotice("Estudiante eliminado de la nómina.");
+  };
+
+  const handleBulkAddStudents = (
+    courseId: string,
+    parsed: Array<{ apellidoPaterno: string; apellidoMaterno: string; nombres: string }>
+  ) => {
+    const res = bulkAddStudentsToGradebook(getGradebook(dataRef.current), courseId, parsed);
+    setData((prev) => ({ ...prev, gradebook: res.gradebook }));
+    showNotice(
+      `Importados ${res.addedCount} estudiantes${
+        res.skippedCount > 0 ? ` (${res.skippedCount} duplicados omitidos)` : ""
+      }.`
+    );
+  };
+
   return (
     <AppShell
       violationCount={hardViolations.length}
       lastSavedAt={lastSavedAt}
       notice={notice}
+      activeView={activeView}
+      activeTeacherName={activeTeacherName}
+      onResetView={() =>
+        handleChangeView({ mode: "administrador", activeTeacherId: null })
+      }
     >
       <AnimatePresence mode="wait">
         <motion.div
@@ -551,10 +723,45 @@ export default function App() {
                   <TimetableView
                     data={data}
                     violations={allViolations}
+                    activeView={activeView}
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
                     onAutoGenerate={handleAutoGenerate}
                     onClearCourse={handleClearCourse}
+                  />
+                }
+              />
+              <Route
+                path="/notas"
+                element={
+                  <GradesView
+                    data={data}
+                    activeView={activeView}
+                    onSetGrade={handleSetGrade}
+                    onAddColumn={handleAddGradeColumn}
+                    onRemoveLastEmptyColumn={handleRemoveLastEmptyColumn}
+                    onToggleColumnLock={handleToggleColumnLock}
+                    onMoveCourseSubject={handleMoveCourseSubject}
+                    onResetCourseSubjectOrder={handleResetCourseSubjectOrder}
+                    onSaveStudent={handleSaveStudent}
+                    onDeleteStudent={handleDeleteStudent}
+                    onBulkAddStudents={handleBulkAddStudents}
+                  />
+                }
+              />
+              <Route
+                path="/estadisticas"
+                element={
+                  <StatisticsView data={data} activeView={activeView} />
+                }
+              />
+              <Route
+                path="/configuracion"
+                element={
+                  <SettingsView
+                    data={data}
+                    activeView={activeView}
+                    onChangeView={handleChangeView}
                   />
                 }
               />

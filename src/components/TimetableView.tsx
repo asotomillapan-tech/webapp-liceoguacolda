@@ -23,6 +23,7 @@ import {
   ScheduleEntry,
   SchoolData,
   TimeBlock,
+  ViewSimulationState,
 } from "../types/schedule";
 import {
   getBlockScheduleForDay,
@@ -47,6 +48,7 @@ import { SlotEditorModal } from "./SlotEditorModal";
 interface TimetableViewProps {
   data: SchoolData;
   violations?: RuleViolation[];
+  activeView?: ViewSimulationState;
   onSaveEntry: (entry: ScheduleEntry) => void;
   onDeleteEntry: (entryId: string) => void;
   onAutoGenerate: (mode: "fill" | "rebuild") => void;
@@ -56,11 +58,23 @@ interface TimetableViewProps {
 export function TimetableView({
   data,
   violations,
+  activeView,
   onSaveEntry,
   onDeleteEntry,
   onAutoGenerate,
   onClearCourse,
 }: TimetableViewProps) {
+  const isAdmin = !activeView || activeView.mode === "administrador";
+  const isTeacherOnly = activeView?.mode === "docente";
+  const isHomeroomTeacher = activeView?.mode === "profesor_jefe";
+  const simulatedTeacher = useMemo(
+    () =>
+      !isAdmin && activeView?.activeTeacherId
+        ? data.teachers.find((t) => t.id === activeView.activeTeacherId) ?? null
+        : null,
+    [isAdmin, activeView, data.teachers]
+  );
+  const simulatedHomeroomCourseId = simulatedTeacher?.homeroomCourseId ?? null;
   const [searchParams] = useSearchParams();
   const [granularity, setGranularity] = useState<"week" | "day">("week");
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>("lunes");
@@ -103,6 +117,21 @@ export function TimetableView({
   teachersRef.current = data.teachers;
 
   useEffect(() => {
+    if (isTeacherOnly && simulatedTeacher) {
+      setViewMode("teacher");
+      setSelectedTeacherId(simulatedTeacher.id);
+      return;
+    }
+    if (isHomeroomTeacher && simulatedTeacher) {
+      setSelectedTeacherId(simulatedTeacher.id);
+      if (simulatedHomeroomCourseId) {
+        setSelectedCourseId(simulatedHomeroomCourseId);
+      }
+      if (viewMode === "course" && !simulatedHomeroomCourseId) {
+        setViewMode("teacher");
+      }
+      return;
+    }
     const paramCourse = searchParams.get("course");
     const paramTeacher = searchParams.get("teacher");
     if (
@@ -118,7 +147,14 @@ export function TimetableView({
       setSelectedCourseId(paramCourse);
       setViewMode("course");
     }
-  }, [searchParams]);
+  }, [
+    searchParams,
+    isTeacherOnly,
+    isHomeroomTeacher,
+    simulatedTeacher,
+    simulatedHomeroomCourseId,
+    viewMode,
+  ]);
 
   const sortedBlocks = useMemo(
     () => getSortedBlocks(data.blocks),
@@ -237,6 +273,7 @@ export function TimetableView({
   );
 
   const handleOpenCellEditor = (day: DayOfWeek, block: TimeBlock) => {
+    if (!isAdmin) return;
     if (block.kind !== "class" || !isBlockEnabledOnDay(block, day)) return;
     const slotKey = `${day}|${block.id}`;
     if (viewMode === "course" && selectedCourse) {
@@ -365,44 +402,51 @@ export function TimetableView({
               })}
             </div>
 
-            <div
-              role="tablist"
-              aria-label="Modo de visualización del horario"
-              className="inline-flex items-center p-1 rounded-2xl bg-[#F3F4F6]"
-            >
-              {(
-                [
-                  { id: "course", label: "Por Curso" },
-                  { id: "teacher", label: "Por Profesor" },
-                ] as const
-              ).map((item) => {
-                const active = viewMode === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => {
-                      setViewMode(item.id);
-                      setConfirmClear(false);
-                    }}
-                    className={`relative min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
-                      active
-                        ? "bg-white text-[#111318] shadow-xs"
-                        : "text-[#6B7280] hover:text-[#111318]"
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
+            {!isTeacherOnly && (
+              <div
+                role="tablist"
+                aria-label="Modo de visualización del horario"
+                className="inline-flex items-center p-1 rounded-2xl bg-[#F3F4F6]"
+              >
+                {(
+                  isHomeroomTeacher && simulatedHomeroomCourseId
+                    ? ([
+                        { id: "teacher", label: "Mi Horario" },
+                        { id: "course", label: "Horario Jefatura" },
+                      ] as const)
+                    : ([
+                        { id: "course", label: "Por Curso" },
+                        { id: "teacher", label: "Por Profesor" },
+                      ] as const)
+                ).map((item) => {
+                  const active = viewMode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        setViewMode(item.id);
+                        setConfirmClear(false);
+                      }}
+                      className={`relative min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                        active
+                          ? "bg-white text-[#111318] shadow-xs"
+                          : "text-[#6B7280] hover:text-[#111318]"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Center: Stepper Selector */}
           <div className="flex items-center gap-1.5 min-w-0 max-w-full">
-            {viewMode === "course" && selectedCourse && (
+            {viewMode === "course" && selectedCourse && isAdmin && (
               <>
                 <button
                   type="button"
@@ -441,7 +485,7 @@ export function TimetableView({
               </>
             )}
 
-            {viewMode === "teacher" && selectedTeacher && (
+            {viewMode === "teacher" && selectedTeacher && isAdmin && (
               <>
                 <button
                   type="button"
@@ -501,7 +545,7 @@ export function TimetableView({
 
           {/* Right: Primary jet-black CTA */}
           <div className="flex flex-wrap items-center gap-2">
-            {viewMode === "course" ? (
+            {viewMode === "course" && isAdmin ? (
               <button
                 type="button"
                 onClick={handleQuickCreateSlot}
@@ -511,6 +555,7 @@ export function TimetableView({
                 <span>Asignar bloque</span>
               </button>
             ) : (
+              viewMode === "teacher" &&
               selectedTeacher && (
                 <button
                   type="button"
@@ -638,22 +683,26 @@ export function TimetableView({
           ) : null}
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => onAutoGenerate("fill")}
-              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
-            >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Completar</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onAutoGenerate("rebuild")}
-              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
-            >
-              <CalendarCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Reorganizar</span>
-            </button>
+            {isAdmin && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onAutoGenerate("fill")}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Completar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAutoGenerate("rebuild")}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
+                >
+                  <CalendarCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Reorganizar</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -686,7 +735,8 @@ export function TimetableView({
               <span>Excel</span>
             </button>
 
-            {viewMode === "course" &&
+            {isAdmin &&
+              viewMode === "course" &&
               selectedCourse &&
               (confirmClear ? (
                 <span className="inline-flex items-center gap-1.5 pl-1">
