@@ -31,6 +31,8 @@ import {
   getCourseCoverageStats,
   getHomeroomTeacherForCourse,
   getSortedBlocks,
+  getSortedBlocksForDay,
+  hasDifferentDayBlockOrders,
   formatMinutesAsHoursMinutes,
   getTeacherMineducHoursBreakdown,
   isBlockEnabledOnDay,
@@ -228,6 +230,10 @@ export function TimetableView({
     () => getSortedBlocks(data.blocks),
     [data.blocks]
   );
+  const differentDayOrders = useMemo(
+    () => hasDifferentDayBlockOrders(data.blocks),
+    [data.blocks]
+  );
   const allViolations = useMemo(
     () => violations ?? validateFullSchedule(data),
     [violations, data]
@@ -347,6 +353,14 @@ export function TimetableView({
         ? DAYS_OF_WEEK.filter((d) => d.id === selectedDay)
         : DAYS_OF_WEEK,
     [granularity, selectedDay]
+  );
+
+  const displayBlocks = useMemo(
+    () =>
+      granularity === "day"
+        ? getSortedBlocksForDay(data.blocks, selectedDay)
+        : sortedBlocks,
+    [granularity, data.blocks, selectedDay, sortedBlocks]
   );
 
   const handleOpenCellEditor = (day: DayOfWeek, block: TimeBlock) => {
@@ -891,7 +905,21 @@ export function TimetableView({
         </div>
       ) : (
       /* Dashed-Line Editorial Timetable Grid */
-      <div className="bg-white overflow-hidden">
+      <div className="bg-white overflow-hidden space-y-2">
+        {granularity === "week" && differentDayOrders && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F6F7F9] border border-black/6 text-[11px] text-[#4B5563]">
+            <span>
+              Algunos días tienen distinto orden de bloques o almuerzo (ej. lunes vs martes–viernes).
+            </span>
+            <button
+              type="button"
+              onClick={() => setGranularity("day")}
+              className="font-semibold text-[#A5000E] hover:underline whitespace-nowrap"
+            >
+              Ver secuencia por día
+            </button>
+          </div>
+        )}
         <div className="overflow-x-auto touch-scroll-x">
           <table
             className={`w-full border-collapse ${
@@ -912,7 +940,7 @@ export function TimetableView({
               </tr>
             </thead>
             <tbody>
-              {sortedBlocks.map((block) => {
+              {displayBlocks.map((block) => {
                 const visibleScheds = visibleDays.map((d) => ({
                   day: d,
                   sched: getBlockScheduleForDay(block, d.id),

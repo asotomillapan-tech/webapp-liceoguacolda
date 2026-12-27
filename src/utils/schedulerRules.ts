@@ -48,24 +48,224 @@ export function isBlockEnabledOnDay(
   return getBlockScheduleForDay(block, day).enabled;
 }
 
+export function getBlockOrderForDay(
+  block: TimeBlock,
+  day: DayOfWeek
+): number {
+  const overrideOrder = block.daySchedules?.[day]?.order;
+  return typeof overrideOrder === "number" &&
+    Number.isFinite(overrideOrder) &&
+    overrideOrder > 0
+    ? overrideOrder
+    : block.order;
+}
+
+export function getAllBlocksSortedForDay(
+  blocks: TimeBlock[],
+  day: DayOfWeek
+): TimeBlock[] {
+  return [...blocks].sort((a, b) => {
+    const orderDiff = getBlockOrderForDay(a, day) - getBlockOrderForDay(b, day);
+    if (orderDiff !== 0) return orderDiff;
+    return a.order - b.order;
+  });
+}
+
 export function getSortedBlocksForDay(
   blocks: TimeBlock[],
   day: DayOfWeek
 ): TimeBlock[] {
-  return getSortedBlocks(blocks)
+  return getAllBlocksSortedForDay(blocks, day)
     .map((block) => {
       const sched = getBlockScheduleForDay(block, day);
+      const dayOrder = getBlockOrderForDay(block, day);
       return {
         block: {
           ...block,
           startTime: sched.startTime,
           endTime: sched.endTime,
+          order: dayOrder,
         },
         enabled: sched.enabled,
       };
     })
     .filter((item) => item.enabled)
     .map((item) => item.block);
+}
+
+export function hasDifferentDayBlockOrders(blocks: TimeBlock[]): boolean {
+  if (blocks.length <= 1) return false;
+  const baseline = getSortedBlocksForDay(blocks, "lunes").map((b) => b.id);
+  for (const day of DAYS_OF_WEEK) {
+    if (day.id === "lunes") continue;
+    const ids = getSortedBlocksForDay(blocks, day.id).map((b) => b.id);
+    const commonBaseline = baseline.filter((id) => ids.includes(id));
+    const commonCurrent = ids.filter((id) => baseline.includes(id));
+    if (
+      commonBaseline.length !== commonCurrent.length ||
+      commonBaseline.some((id, idx) => id !== commonCurrent[idx])
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Builds the official Liceo Guacolda weekly bell schedule preset:
+ * - Lunes (09:55–16:30): B1, R1, B2, Almuerzo, B3, R3, B4 (4 blq.)
+ * - Martes & Miércoles (08:15–16:25): B1, R1, B2, R2, B3, Almuerzo, B4, R3, B5 (5 blq.)
+ * - Jueves (08:15–14:50): B1, R1, B2, R2, B3, Almuerzo, B4 (4 blq.)
+ * - Viernes (08:15–12:45): B1, R1, B2, R2, B3 (3 blq.)
+ * Uses 40-min pedagogical hours (80 min per 2-hr block), 15-min breaks, and 45-min lunch.
+ */
+export function buildGuacoldaWeeklyScheduleBlocks(): TimeBlock[] {
+  return [
+    {
+      id: "b1",
+      label: "Bloque 1",
+      startTime: "08:15",
+      endTime: "09:35",
+      kind: "class",
+      pedagogicalHours: 2,
+      order: 1,
+      daySchedules: {
+        lunes: { startTime: "09:55", endTime: "11:15", enabled: true, order: 1 },
+        martes: { startTime: "08:15", endTime: "09:35", enabled: true, order: 1 },
+        miercoles: { startTime: "08:15", endTime: "09:35", enabled: true, order: 1 },
+        jueves: { startTime: "08:15", endTime: "09:35", enabled: true, order: 1 },
+        viernes: { startTime: "08:15", endTime: "09:35", enabled: true, order: 1 },
+      },
+    },
+    {
+      id: "r1",
+      label: "Recreo 1",
+      startTime: "09:35",
+      endTime: "09:50",
+      kind: "break",
+      pedagogicalHours: 0,
+      order: 2,
+      daySchedules: {
+        lunes: { startTime: "11:15", endTime: "11:30", enabled: true, order: 2 },
+        martes: { startTime: "09:35", endTime: "09:50", enabled: true, order: 2 },
+        miercoles: { startTime: "09:35", endTime: "09:50", enabled: true, order: 2 },
+        jueves: { startTime: "09:35", endTime: "09:50", enabled: true, order: 2 },
+        viernes: { startTime: "09:35", endTime: "09:50", enabled: true, order: 2 },
+      },
+    },
+    {
+      id: "b2",
+      label: "Bloque 2",
+      startTime: "09:50",
+      endTime: "11:10",
+      kind: "class",
+      pedagogicalHours: 2,
+      order: 3,
+      daySchedules: {
+        lunes: { startTime: "11:30", endTime: "12:50", enabled: true, order: 3 },
+        martes: { startTime: "09:50", endTime: "11:10", enabled: true, order: 3 },
+        miercoles: { startTime: "09:50", endTime: "11:10", enabled: true, order: 3 },
+        jueves: { startTime: "09:50", endTime: "11:10", enabled: true, order: 3 },
+        viernes: { startTime: "09:50", endTime: "11:10", enabled: true, order: 3 },
+      },
+    },
+    {
+      id: "r2",
+      label: "Recreo 2",
+      startTime: "11:10",
+      endTime: "11:25",
+      kind: "break",
+      pedagogicalHours: 0,
+      order: 4,
+      daySchedules: {
+        lunes: { startTime: "11:10", endTime: "11:25", enabled: false, order: 8 },
+        martes: { startTime: "11:10", endTime: "11:25", enabled: true, order: 4 },
+        miercoles: { startTime: "11:10", endTime: "11:25", enabled: true, order: 4 },
+        jueves: { startTime: "11:10", endTime: "11:25", enabled: true, order: 4 },
+        viernes: { startTime: "11:10", endTime: "11:25", enabled: true, order: 4 },
+      },
+    },
+    {
+      id: "b3",
+      label: "Bloque 3",
+      startTime: "11:25",
+      endTime: "12:45",
+      kind: "class",
+      pedagogicalHours: 2,
+      order: 5,
+      daySchedules: {
+        lunes: { startTime: "13:35", endTime: "14:55", enabled: true, order: 5 },
+        martes: { startTime: "11:25", endTime: "12:45", enabled: true, order: 5 },
+        miercoles: { startTime: "11:25", endTime: "12:45", enabled: true, order: 5 },
+        jueves: { startTime: "11:25", endTime: "12:45", enabled: true, order: 5 },
+        viernes: { startTime: "11:25", endTime: "12:45", enabled: true, order: 5 },
+      },
+    },
+    {
+      id: "alm",
+      label: "Almuerzo",
+      startTime: "12:45",
+      endTime: "13:30",
+      kind: "lunch",
+      pedagogicalHours: 0,
+      order: 6,
+      daySchedules: {
+        lunes: { startTime: "12:50", endTime: "13:35", enabled: true, order: 4 },
+        martes: { startTime: "12:45", endTime: "13:30", enabled: true, order: 6 },
+        miercoles: { startTime: "12:45", endTime: "13:30", enabled: true, order: 6 },
+        jueves: { startTime: "12:45", endTime: "13:30", enabled: true, order: 6 },
+        viernes: { startTime: "12:45", endTime: "13:30", enabled: false, order: 6 },
+      },
+    },
+    {
+      id: "b4",
+      label: "Bloque 4",
+      startTime: "13:30",
+      endTime: "14:50",
+      kind: "class",
+      pedagogicalHours: 2,
+      order: 7,
+      daySchedules: {
+        lunes: { startTime: "15:10", endTime: "16:30", enabled: true, order: 7 },
+        martes: { startTime: "13:30", endTime: "14:50", enabled: true, order: 7 },
+        miercoles: { startTime: "13:30", endTime: "14:50", enabled: true, order: 7 },
+        jueves: { startTime: "13:30", endTime: "14:50", enabled: true, order: 7 },
+        viernes: { startTime: "13:30", endTime: "14:50", enabled: false, order: 7 },
+      },
+    },
+    {
+      id: "r3",
+      label: "Recreo 3",
+      startTime: "14:50",
+      endTime: "15:05",
+      kind: "break",
+      pedagogicalHours: 0,
+      order: 8,
+      daySchedules: {
+        lunes: { startTime: "14:55", endTime: "15:10", enabled: true, order: 6 },
+        martes: { startTime: "14:50", endTime: "15:05", enabled: true, order: 8 },
+        miercoles: { startTime: "14:50", endTime: "15:05", enabled: true, order: 8 },
+        jueves: { startTime: "14:50", endTime: "15:05", enabled: false, order: 8 },
+        viernes: { startTime: "14:50", endTime: "15:05", enabled: false, order: 8 },
+      },
+    },
+    {
+      id: "b5",
+      label: "Bloque 5",
+      startTime: "15:05",
+      endTime: "16:25",
+      kind: "class",
+      pedagogicalHours: 2,
+      order: 9,
+      daySchedules: {
+        lunes: { startTime: "15:05", endTime: "16:25", enabled: false, order: 9 },
+        martes: { startTime: "15:05", endTime: "16:25", enabled: true, order: 9 },
+        miercoles: { startTime: "15:05", endTime: "16:25", enabled: true, order: 9 },
+        jueves: { startTime: "15:05", endTime: "16:25", enabled: false, order: 9 },
+        viernes: { startTime: "15:05", endTime: "16:25", enabled: false, order: 9 },
+      },
+    },
+  ];
 }
 
 export function getClassBlocksForDay(
@@ -115,10 +315,18 @@ export function updateBlockDaySchedule(
   patch: Partial<DayBlockSchedule>
 ): TimeBlock {
   const current = getBlockScheduleForDay(block, day);
+  const existingOrder = block.daySchedules?.[day]?.order;
+  const nextOrder =
+    typeof patch.order === "number" &&
+    Number.isFinite(patch.order) &&
+    patch.order > 0
+      ? Math.round(patch.order)
+      : existingOrder;
   const nextForDay: DayBlockSchedule = {
     startTime: patch.startTime ?? current.startTime,
     endTime: patch.endTime ?? current.endTime,
     enabled: patch.enabled ?? current.enabled,
+    ...(nextOrder !== undefined ? { order: nextOrder } : {}),
   };
   return {
     ...block,
@@ -239,11 +447,11 @@ export function isAfternoonBlock(
   day: DayOfWeek
 ): boolean {
   const sortedForDay = getSortedBlocksForDay(blocks, day);
-  const target = sortedForDay.find((b) => b.id === blockId);
-  if (target) {
-    const lunch = sortedForDay.find((b) => b.kind === "lunch");
-    if (lunch) return target.order > lunch.order;
-    const mins = parseTimeToMinutes(target.startTime);
+  const targetIdx = sortedForDay.findIndex((b) => b.id === blockId);
+  if (targetIdx !== -1) {
+    const lunchIdx = sortedForDay.findIndex((b) => b.kind === "lunch");
+    if (lunchIdx !== -1) return targetIdx > lunchIdx;
+    const mins = parseTimeToMinutes(sortedForDay[targetIdx].startTime);
     return mins !== null && mins >= 13 * 60 + 30;
   }
   const rawTarget = blocks.find((b) => b.id === blockId);

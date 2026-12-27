@@ -6,11 +6,13 @@ import {
   areBlocksConsecutiveOnDay,
   autoGenerateSchedule,
   blockHasCustomDaySchedule,
+  buildGuacoldaWeeklyScheduleBlocks,
   calculateMineducTeacherHoursBreakdown,
   calculateTeacherHoursBreakdown,
   deleteCourseFromSchoolData,
   formatHoursDecimalEs,
   formatMinutesAsHoursMinutes,
+  getBlockOrderForDay,
   getBlockScheduleForDay,
   getCourseCoverageStats,
   getCurrentTimeInsertionIndex,
@@ -23,6 +25,7 @@ import {
   getTeacherHoursBreakdown,
   getTeacherMineducHoursBreakdown,
   getTeacherScheduledBreakMinutes,
+  hasDifferentDayBlockOrders,
   isAfternoonBlock,
   normalizeCourseSection,
   parseTimeToMinutes,
@@ -1553,4 +1556,75 @@ test("syncTeachersAvailabilityWithBlocks activates new blocks only on days where
   assert.deepEqual(synced.availability.jueves, ["b5", "b6", "b7"]);
   assert.deepEqual(synced.availability.viernes, []);
 });
+
+test("buildGuacoldaWeeklyScheduleBlocks supports independent per-day sequences, lunch placement, and preserves per-day order on normalization", () => {
+  const blocks = buildGuacoldaWeeklyScheduleBlocks();
+
+  assert.equal(hasDifferentDayBlockOrders(blocks), true);
+
+  // Lunes starts 09:55: B1, R1, B2, Almuerzo, B3, R3, B4
+  const lun = getSortedBlocksForDay(blocks, "lunes");
+  assert.equal(lun[0].startTime, "09:55");
+  assert.deepEqual(
+    lun.map((b) => b.id),
+    ["b1", "r1", "b2", "alm", "b3", "r3", "b4"]
+  );
+  const lunPart = partitionClassBlocksForDay(blocks, "lunes");
+  assert.deepEqual(lunPart.morning.map((b) => b.id), ["b1", "b2"]);
+  assert.deepEqual(lunPart.afternoon.map((b) => b.id), ["b3", "b4"]);
+
+  // Martes & Miércoles start 08:15: B1, R1, B2, R2, B3, Almuerzo, B4, R3, B5
+  for (const day of ["martes", "miercoles"] as const) {
+    const dayBlocks = getSortedBlocksForDay(blocks, day);
+    assert.equal(dayBlocks[0].startTime, "08:15");
+    assert.deepEqual(
+      dayBlocks.map((b) => b.id),
+      ["b1", "r1", "b2", "r2", "b3", "alm", "b4", "r3", "b5"]
+    );
+    const part = partitionClassBlocksForDay(blocks, day);
+    assert.deepEqual(part.morning.map((b) => b.id), ["b1", "b2", "b3"]);
+    assert.deepEqual(part.afternoon.map((b) => b.id), ["b4", "b5"]);
+  }
+
+  // Jueves starts 08:15: B1, R1, B2, R2, B3, Almuerzo, B4
+  const jue = getSortedBlocksForDay(blocks, "jueves");
+  assert.equal(jue[0].startTime, "08:15");
+  assert.deepEqual(
+    jue.map((b) => b.id),
+    ["b1", "r1", "b2", "r2", "b3", "alm", "b4"]
+  );
+  const juePart = partitionClassBlocksForDay(blocks, "jueves");
+  assert.deepEqual(juePart.morning.map((b) => b.id), ["b1", "b2", "b3"]);
+  assert.deepEqual(juePart.afternoon.map((b) => b.id), ["b4"]);
+
+  // Viernes starts 08:15: B1, R1, B2, R2, B3 (no lunch, no B4/B5)
+  const vie = getSortedBlocksForDay(blocks, "viernes");
+  assert.equal(vie[0].startTime, "08:15");
+  assert.deepEqual(
+    vie.map((b) => b.id),
+    ["b1", "r1", "b2", "r2", "b3"]
+  );
+  const viePart = partitionClassBlocksForDay(blocks, "viernes");
+  assert.deepEqual(viePart.morning.map((b) => b.id), ["b1", "b2", "b3"]);
+  assert.deepEqual(viePart.afternoon.map((b) => b.id), []);
+
+  // Editing Friday leaves Monday–Thursday untouched
+  const edited = blocks.map((b) =>
+    b.id === "b3"
+      ? updateBlockDaySchedule(b, "viernes", { startTime: "11:30", endTime: "12:50" })
+      : b
+  );
+  assert.equal(getBlockScheduleForDay(edited.find((b) => b.id === "b3")!, "viernes").startTime, "11:30");
+  assert.equal(getBlockScheduleForDay(edited.find((b) => b.id === "b3")!, "lunes").startTime, "13:35");
+  assert.equal(getBlockScheduleForDay(edited.find((b) => b.id === "b3")!, "jueves").startTime, "11:25");
+
+  // Normalization preserves per-day order
+  const seed = createInitialGuacoldaData();
+  const normalized = normalizeSchoolData({ ...seed, blocks: edited });
+  assert.ok(normalized);
+  const normAlm = normalized.blocks.find((b) => b.id === "alm")!;
+  assert.equal(getBlockOrderForDay(normAlm, "lunes"), 4);
+  assert.equal(getBlockOrderForDay(normAlm, "martes"), 6);
+});
+
 

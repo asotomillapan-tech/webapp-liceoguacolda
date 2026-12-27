@@ -14,6 +14,7 @@ export interface DayBlockSchedule {
   startTime: string;
   endTime: string;
   enabled?: boolean;
+  order?: number;
 }
 
 export interface TimeBlock {

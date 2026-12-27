@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  ArrowUpDown,
+  CalendarCog,
   Check,
   Clock,
   Copy,
@@ -17,6 +19,9 @@ import {
   TimeBlock,
 } from "../types/schedule";
 import {
+  buildGuacoldaWeeklyScheduleBlocks,
+  getAllBlocksSortedForDay,
+  getBlockOrderForDay,
   getBlockScheduleForDay,
   getDayTimeSpan,
   getSortedBlocks,
@@ -42,10 +47,13 @@ function isDayDifferentFromMonday(blocks: TimeBlock[], day: DayOfWeek): boolean 
   return blocks.some((block) => {
     const mon = getBlockScheduleForDay(block, "lunes");
     const cur = getBlockScheduleForDay(block, day);
+    const monOrder = getBlockOrderForDay(block, "lunes");
+    const curOrder = getBlockOrderForDay(block, day);
     return (
       mon.enabled !== cur.enabled ||
       mon.startTime !== cur.startTime ||
-      mon.endTime !== cur.endTime
+      mon.endTime !== cur.endTime ||
+      monOrder !== curOrder
     );
   });
 }
@@ -54,32 +62,38 @@ export function BellScheduleView({
   data,
   onUpdateBlocks,
 }: BellScheduleViewProps) {
-  const sorted = useMemo(() => getSortedBlocks(data.blocks), [data.blocks]);
+  const sortedGlobal = useMemo(() => getSortedBlocks(data.blocks), [data.blocks]);
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>("lunes");
+  const sortedForSelectedDay = useMemo(
+    () => getAllBlocksSortedForDay(sortedGlobal, selectedDay),
+    [sortedGlobal, selectedDay]
+  );
   const [copySourceDay, setCopySourceDay] = useState<DayOfWeek>("lunes");
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [confirmApplyWeek, setConfirmApplyWeek] = useState(false);
+  const [confirmPreset, setConfirmPreset] = useState(false);
 
-  const [newLabel, setNewLabel] = useState("Bloque 7");
-  const [newStart, setNewStart] = useState("17:30");
-  const [newEnd, setNewEnd] = useState("18:15");
+  const [newLabel, setNewLabel] = useState("Bloque 6");
+  const [newStart, setNewStart] = useState("15:05");
+  const [newEnd, setNewEnd] = useState("16:25");
   const [newKind, setNewKind] = useState<BlockKind>("class");
-  const [newPedHours, setNewPedHours] = useState(1);
-  const [newOnlySelectedDay, setNewOnlySelectedDay] = useState(false);
+  const [newPedHours, setNewPedHours] = useState(2);
+  const [newOnlySelectedDay, setNewOnlySelectedDay] = useState(true);
   const [blockError, setBlockError] = useState<string | null>(null);
 
   const selectedDayInfo =
     DAYS_OF_WEEK.find((d) => d.id === selectedDay) ?? DAYS_OF_WEEK[0];
 
-  const classBlocks = sorted.filter((b) => b.kind === "class");
+  const classBlocks = sortedGlobal.filter((b) => b.kind === "class");
 
   const daySpans = useMemo(
     () =>
       DAYS_OF_WEEK.map((d) => ({
         day: d,
-        span: getDayTimeSpan(sorted, d.id),
-        differsFromMonday: isDayDifferentFromMonday(sorted, d.id),
+        span: getDayTimeSpan(sortedGlobal, d.id),
+        differsFromMonday: isDayDifferentFromMonday(sortedGlobal, d.id),
       })),
-    [sorted]
+    [sortedGlobal]
   );
 
   const selectedSpan =
@@ -122,7 +136,9 @@ export function BellScheduleView({
   };
 
   const updateBlockGlobal = (id: string, patch: Partial<TimeBlock>) => {
-    const updated = sorted.map((b) => (b.id === id ? { ...b, ...patch } : b));
+    const updated = sortedGlobal.map((b) =>
+      b.id === id ? { ...b, ...patch } : b
+    );
     onUpdateBlocks(updated);
   };
 
@@ -130,7 +146,7 @@ export function BellScheduleView({
     id: string,
     patch: Partial<DayBlockSchedule>
   ) => {
-    const target = sorted.find((b) => b.id === id);
+    const target = sortedGlobal.find((b) => b.id === id);
     if (!target) return;
 
     if (
@@ -146,14 +162,14 @@ export function BellScheduleView({
     }
 
     setBlockError(null);
-    const updated = sorted.map((b) =>
+    const updated = sortedGlobal.map((b) =>
       b.id === id ? updateBlockDaySchedule(b, selectedDay, patch) : b
     );
     onUpdateBlocks(updated);
   };
 
   const handleShiftSelectedDay = (deltaMinutes: number) => {
-    const activeBlocks = sorted.filter((b) =>
+    const activeBlocks = sortedGlobal.filter((b) =>
       isBlockEnabledOnDay(b, selectedDay)
     );
     if (activeBlocks.length === 0) return;
@@ -186,7 +202,7 @@ export function BellScheduleView({
     }
 
     setBlockError(null);
-    const updated = sorted.map((b) => {
+    const updated = sortedGlobal.map((b) => {
       const shifted = shiftedMap.get(b.id);
       if (!shifted) return b;
       return updateBlockDaySchedule(b, selectedDay, {
@@ -203,12 +219,14 @@ export function BellScheduleView({
 
   const handleCopyFromDay = (sourceDay: DayOfWeek) => {
     if (sourceDay === selectedDay) return;
-    const updated = sorted.map((b) => {
+    const updated = sortedGlobal.map((b) => {
       const src = getBlockScheduleForDay(b, sourceDay);
+      const srcOrder = getBlockOrderForDay(b, sourceDay);
       return updateBlockDaySchedule(b, selectedDay, {
         startTime: src.startTime,
         endTime: src.endTime,
         enabled: src.enabled,
+        order: srcOrder,
       });
     });
 
@@ -232,7 +250,7 @@ export function BellScheduleView({
     const srcLabel =
       DAYS_OF_WEEK.find((d) => d.id === sourceDay)?.label ?? sourceDay;
     showInlineFeedback(
-      `Horario de ${srcLabel} copiado al día ${selectedDayInfo.label}.`
+      `Jornada y orden de ${srcLabel} copiados al día ${selectedDayInfo.label}.`
     );
   };
 
@@ -244,16 +262,20 @@ export function BellScheduleView({
       setBlockError(
         `El día ${selectedDayInfo.label} no tiene bloques lectivos activos para aplicar a toda la semana.`
       );
+      setConfirmApplyWeek(false);
       return;
     }
 
     setBlockError(null);
-    const updated = sorted.map((b) => {
+    const dayOrdered = getAllBlocksSortedForDay(sortedGlobal, selectedDay);
+    const updated = dayOrdered.map((b, idx) => {
       const src = getBlockScheduleForDay(b, selectedDay);
+      const newOrder = idx + 1;
       if (src.enabled) {
         const { daySchedules: _cleared, ...rest } = b;
         return {
           ...rest,
+          order: newOrder,
           startTime: src.startTime,
           endTime: src.endTime,
         };
@@ -264,36 +286,81 @@ export function BellScheduleView({
           startTime: src.startTime,
           endTime: src.endTime,
           enabled: false,
+          order: newOrder,
         };
       }
       return {
         ...b,
+        order: newOrder,
         startTime: src.startTime,
         endTime: src.endTime,
         daySchedules: allDisabled,
       };
     });
+    setConfirmApplyWeek(false);
     onUpdateBlocks(updated);
     showInlineFeedback(
       `Jornada de ${selectedDayInfo.label} aplicada de Lunes a Viernes.`
     );
   };
 
-  const moveBlock = (index: number, delta: -1 | 1) => {
+  const handleApplyGuacoldaPreset = () => {
+    setBlockError(null);
+    setConfirmPreset(false);
+    setConfirmApplyWeek(false);
+    onUpdateBlocks(buildGuacoldaWeeklyScheduleBlocks());
+    showInlineFeedback(
+      "Jornada diferenciada Lun–Vie cargada. Puedes ajustar cada día de forma independiente."
+    );
+  };
+
+  const moveBlockForSelectedDay = (index: number, delta: -1 | 1) => {
     const target = index + delta;
-    if (target < 0 || target >= sorted.length) return;
-    const copy = [...sorted];
-    const [moved] = copy.splice(index, 1);
-    copy.splice(target, 0, moved);
-    onUpdateBlocks(copy.map((b, i) => ({ ...b, order: i + 1 })));
+    if (target < 0 || target >= sortedForSelectedDay.length) return;
+    const reordered = [...sortedForSelectedDay];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(target, 0, moved);
+    const orderById = new Map(reordered.map((b, i) => [b.id, i + 1]));
+
+    const updated = sortedGlobal.map((b) => {
+      const nextOrder = orderById.get(b.id);
+      if (nextOrder === undefined) return b;
+      return updateBlockDaySchedule(b, selectedDay, { order: nextOrder });
+    });
+    onUpdateBlocks(updated);
+  };
+
+  const handleSortSelectedDayByTime = () => {
+    const sortedByTime = [...sortedForSelectedDay].sort((a, b) => {
+      const sa = getBlockScheduleForDay(a, selectedDay);
+      const sb = getBlockScheduleForDay(b, selectedDay);
+      if (sa.enabled !== sb.enabled) return sa.enabled ? -1 : 1;
+      const ma = parseTimeToMinutes(sa.startTime) ?? 9999;
+      const mb = parseTimeToMinutes(sb.startTime) ?? 9999;
+      if (ma !== mb) return ma - mb;
+      return (
+        getBlockOrderForDay(a, selectedDay) -
+        getBlockOrderForDay(b, selectedDay)
+      );
+    });
+    const orderById = new Map(sortedByTime.map((b, i) => [b.id, i + 1]));
+    const updated = sortedGlobal.map((b) =>
+      updateBlockDaySchedule(b, selectedDay, {
+        order: orderById.get(b.id) ?? getBlockOrderForDay(b, selectedDay),
+      })
+    );
+    onUpdateBlocks(updated);
+    showInlineFeedback(
+      `Bloques del ${selectedDayInfo.label} ordenados cronológicamente.`
+    );
   };
 
   const removeBlock = (id: string) => {
-    const target = sorted.find((b) => b.id === id);
+    const target = sortedGlobal.find((b) => b.id === id);
     if (target?.kind === "class" && classBlocks.length <= 1) {
       return;
     }
-    const filtered = sorted
+    const filtered = sortedGlobal
       .filter((b) => b.id !== id)
       .map((b, i) => ({ ...b, order: i + 1 }));
     onUpdateBlocks(filtered);
@@ -315,16 +382,20 @@ export function BellScheduleView({
     }
     setBlockError(null);
 
-    let daySchedules: Partial<Record<DayOfWeek, DayBlockSchedule>> | undefined;
-    if (newOnlySelectedDay) {
-      daySchedules = {};
-      for (const d of DAYS_OF_WEEK) {
-        daySchedules[d.id] = {
-          startTime: newStart,
-          endTime: newEnd,
-          enabled: d.id === selectedDay,
-        };
-      }
+    const nextGlobalOrder = sortedGlobal.length + 1;
+    const daySchedules: Partial<Record<DayOfWeek, DayBlockSchedule>> = {};
+    for (const d of DAYS_OF_WEEK) {
+      const nextDayOrder =
+        sortedGlobal.reduce(
+          (max, b) => Math.max(max, getBlockOrderForDay(b, d.id)),
+          0
+        ) + 1;
+      daySchedules[d.id] = {
+        startTime: newStart,
+        endTime: newEnd,
+        enabled: newOnlySelectedDay ? d.id === selectedDay : true,
+        order: nextDayOrder,
+      };
     }
 
     const block: TimeBlock = {
@@ -334,10 +405,10 @@ export function BellScheduleView({
       endTime: newEnd,
       kind: newKind,
       pedagogicalHours: newKind === "class" ? Math.max(1, newPedHours) : 0,
-      order: sorted.length + 1,
-      ...(daySchedules ? { daySchedules } : {}),
+      order: nextGlobalOrder,
+      daySchedules,
     };
-    onUpdateBlocks([...sorted, block]);
+    onUpdateBlocks([...sortedGlobal, block]);
     setNewLabel(`Bloque ${classBlocks.length + 2}`);
     showInlineFeedback(
       newOnlySelectedDay
@@ -403,6 +474,7 @@ export function BellScheduleView({
               onClick={() => {
                 setSelectedDay(day.id);
                 setBlockError(null);
+                setConfirmApplyWeek(false);
               }}
               className={`text-left rounded-2xl border px-3.5 py-3 transition-all ${
                 active
@@ -506,14 +578,118 @@ export function BellScheduleView({
 
           <button
             type="button"
-            onClick={handleApplySelectedDayToWeek}
+            onClick={handleSortSelectedDayByTime}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
           >
+            <ArrowUpDown className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Ordenar por hora</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmPreset((v) => !v);
+              setConfirmApplyWeek(false);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FDF2F2] border border-[#FECACA] hover:bg-[#FCE5E5] text-xs font-semibold text-[#A5000E] transition-colors whitespace-nowrap"
+          >
+            <CalendarCog className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Cargar jornada Lun–Vie</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmApplyWeek((v) => !v);
+              setConfirmPreset(false);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-medium text-slate-600 hover:text-[#111318] transition-colors whitespace-nowrap"
+          >
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Aplicar {selectedDayInfo.label} a toda la semana</span>
+            <span>Copiar {selectedDayInfo.label} a toda la semana</span>
           </button>
         </div>
       </div>
+
+      {/* Inline Confirmation: Apply Selected Day to Entire Week */}
+      {confirmApplyWeek && (
+        <div
+          role="alertdialog"
+          aria-label="Confirmar copia a toda la semana"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+        >
+          <p className="leading-snug">
+            ¿Reemplazar <strong>Lunes a Viernes</strong> con la jornada de{" "}
+            <strong>
+              {selectedDayInfo.label} ({selectedSpan?.classBlockCount ?? 0} blq.)
+            </strong>
+            ? Los demás días perderán sus horarios y bloques propios.
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setConfirmApplyWeek(false)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold hover:bg-amber-100/60"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleApplySelectedDayToWeek}
+              className="px-3 py-1.5 rounded-lg bg-amber-900 text-white font-semibold hover:bg-amber-800"
+            >
+              Sí, sobrescribir semana
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Confirmation: Official Liceo Guacolda Weekly Preset */}
+      {confirmPreset && (
+        <div
+          role="alertdialog"
+          aria-label="Confirmar carga de jornada semanal del establecimiento"
+          className="rounded-2xl border border-[#FECACA] bg-[#FDF2F2] px-4 py-3.5 text-xs text-[#7F1D1D] space-y-2.5"
+        >
+          <p className="font-bold text-[#111318]">
+            Cargar estructura semanal del establecimiento (cada día queda editable):
+          </p>
+          <ul className="space-y-1 text-[11px] font-mono tabular-nums text-[#4B5563]">
+            <li>
+              <strong className="font-sans text-[#111318]">Lunes (09:55–16:30):</strong>{" "}
+              B1 · Recreo · B2 · Almuerzo · B3 · Recreo · B4 (4 blq.)
+            </li>
+            <li>
+              <strong className="font-sans text-[#111318]">Mar y Mié (08:15–16:25):</strong>{" "}
+              B1 · Recreo · B2 · Recreo · B3 · Almuerzo · B4 · Recreo · B5 (5 blq.)
+            </li>
+            <li>
+              <strong className="font-sans text-[#111318]">Jueves (08:15–14:50):</strong>{" "}
+              B1 · Recreo · B2 · Recreo · B3 · Almuerzo · B4 (4 blq.)
+            </li>
+            <li>
+              <strong className="font-sans text-[#111318]">Viernes (08:15–12:45):</strong>{" "}
+              B1 · Recreo · B2 · Recreo · B3 (3 blq.)
+            </li>
+          </ul>
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setConfirmPreset(false)}
+              className="px-3 py-1.5 rounded-lg bg-white border border-black/10 text-[#374151] font-semibold hover:bg-slate-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleApplyGuacoldaPreset}
+              className="px-3 py-1.5 rounded-lg bg-[#A5000E] text-white font-semibold hover:bg-[#8C000C]"
+            >
+              Aplicar estructura Lun–Vie
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Inline Feedback or Validation Error */}
       {feedback && (
@@ -552,7 +728,7 @@ export function BellScheduleView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {sorted.map((block, index) => {
+              {sortedForSelectedDay.map((block, index) => {
                 const daySched = getBlockScheduleForDay(block, selectedDay);
                 const startMin = parseTimeToMinutes(daySched.startTime);
                 const endMin = parseTimeToMinutes(daySched.endTime);
@@ -580,17 +756,17 @@ export function BellScheduleView({
                         <button
                           type="button"
                           disabled={index === 0}
-                          onClick={() => moveBlock(index, -1)}
-                          aria-label={`Subir ${block.label}`}
+                          onClick={() => moveBlockForSelectedDay(index, -1)}
+                          aria-label={`Subir ${block.label} el ${selectedDayInfo.label}`}
                           className="p-1 rounded text-slate-500 hover:bg-slate-200/70 disabled:opacity-30"
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
-                          disabled={index === sorted.length - 1}
-                          onClick={() => moveBlock(index, 1)}
-                          aria-label={`Bajar ${block.label}`}
+                          disabled={index === sortedForSelectedDay.length - 1}
+                          onClick={() => moveBlockForSelectedDay(index, 1)}
+                          aria-label={`Bajar ${block.label} el ${selectedDayInfo.label}`}
                           className="p-1 rounded text-slate-500 hover:bg-slate-200/70 disabled:opacity-30"
                         >
                           <ArrowDown className="h-3.5 w-3.5" />
@@ -748,8 +924,8 @@ export function BellScheduleView({
           </table>
         </div>
         <div className="px-4 py-2.5 bg-slate-50/70 border-t border-slate-100 text-[11px] text-slate-500">
-          Los horarios de inicio, término y estado activo se guardan de forma independiente para{" "}
-          <strong className="text-slate-700">{selectedDayInfo.label}</strong>. Al desactivar un bloque de clase en un día, se liberan automáticamente las clases asignadas en ese día y bloque.
+          El orden, estado activo y horas de inicio/término se guardan de forma independiente para{" "}
+          <strong className="text-slate-700">{selectedDayInfo.label}</strong> y no modifican el resto de la semana. Al desactivar un bloque de clase en un día, solo se liberan las clases de ese día.
         </div>
       </div>
 
@@ -762,15 +938,30 @@ export function BellScheduleView({
           <h3 className="text-sm font-bold text-[#111318]">
             Agregar bloque horario o pausa
           </h3>
-          <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={newOnlySelectedDay}
-              onChange={(e) => setNewOnlySelectedDay(e.target.checked)}
-              className="rounded border-slate-300 text-[#111318] focus:ring-[#111318]"
-            />
-            <span>Activar solo el día {selectedDayInfo.label}</span>
-          </label>
+          <div className="inline-flex items-center p-1 rounded-xl bg-[#F3F4F6] text-[11px]">
+            <button
+              type="button"
+              onClick={() => setNewOnlySelectedDay(true)}
+              className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+                newOnlySelectedDay
+                  ? "bg-white text-[#111318] shadow-xs"
+                  : "text-[#6B7280] hover:text-[#111318]"
+              }`}
+            >
+              Solo {selectedDayInfo.label}
+            </button>
+            <button
+              type="button"
+              onClick={() => setNewOnlySelectedDay(false)}
+              className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+                !newOnlySelectedDay
+                  ? "bg-white text-[#111318] shadow-xs"
+                  : "text-[#6B7280] hover:text-[#111318]"
+              }`}
+            >
+              Toda la semana
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-6 gap-3 items-end">

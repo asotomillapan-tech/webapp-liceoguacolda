@@ -116,10 +116,17 @@ export function normalizeSchoolData(
           parseTimeToMinutes(entry.endTime) !== null
             ? entry.endTime
             : b.endTime;
+        const cleanOrder =
+          typeof entry.order === "number" &&
+          Number.isFinite(entry.order) &&
+          entry.order > 0
+            ? Math.round(entry.order)
+            : undefined;
         cleanDaySchedules[dayKey as DayOfWeek] = {
           startTime,
           endTime,
           enabled: entry.enabled === false ? false : true,
+          ...(cleanOrder !== undefined ? { order: cleanOrder } : {}),
         };
       }
       return Object.keys(cleanDaySchedules).length > 0
