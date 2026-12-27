@@ -324,11 +324,24 @@ export async function updateAcademicCalendarEvent(
   };
 }
 
-export async function deleteAcademicCalendarEvent(eventId: string): Promise<boolean> {
+export async function deleteAcademicCalendarEvent(
+  eventId: string
+): Promise<{ deleted: boolean; academicYear?: number }> {
   const db = await ensureDbSchema();
+  const existing = await db.execute({
+    sql: "SELECT academic_year FROM academic_calendar_events WHERE id = ? LIMIT 1",
+    args: [eventId],
+  });
+  if (existing.rows.length === 0) {
+    return { deleted: false };
+  }
+  const academicYear = Number(existing.rows[0].academic_year);
   const res = await db.execute({
     sql: "DELETE FROM academic_calendar_events WHERE id = ?",
     args: [eventId],
   });
-  return Number(res.rowsAffected ?? 0) > 0;
+  return {
+    deleted: Number(res.rowsAffected ?? 0) > 0,
+    academicYear: Number.isInteger(academicYear) ? academicYear : undefined,
+  };
 }

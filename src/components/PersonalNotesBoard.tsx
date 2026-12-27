@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from "react";
+import { Dispatch, FormEvent, SetStateAction, useMemo, useState } from "react";
 import {
   CalendarClock,
   Check,
@@ -21,7 +21,7 @@ interface PersonalNotesBoardProps {
   notes: PersonalNote[];
   todayIso?: string;
   isSimulatingOtherRole?: boolean;
-  onNotesChanged: (next: PersonalNote[]) => void;
+  onNotesChanged: Dispatch<SetStateAction<PersonalNote[]>>;
   onNotify: (msg: string) => void;
 }
 
@@ -167,8 +167,8 @@ export function PersonalNotesBoard({
           dueDate: dueDate || null,
           pinned,
         });
-        onNotesChanged(
-          notes.map((n) => (n.id === updated.id ? updated : n))
+        onNotesChanged((prev) =>
+          prev.map((n) => (n.id === updated.id ? updated : n))
         );
         onNotify("Nota actualizada.");
       } else {
@@ -179,7 +179,10 @@ export function PersonalNotesBoard({
           dueDate: dueDate || null,
           pinned,
         });
-        onNotesChanged([created, ...notes.filter((n) => n.id !== created.id)]);
+        onNotesChanged((prev) => [
+          created,
+          ...prev.filter((n) => n.id !== created.id),
+        ]);
         onNotify(dueDate ? "Recordatorio personal guardado." : "Nota personal guardada.");
       }
       setModalOpen(false);
@@ -194,17 +197,22 @@ export function PersonalNotesBoard({
 
   const handleToggleCompleted = async (note: PersonalNote) => {
     const nextCompleted = !note.completed;
-    const prev = notes;
-    onNotesChanged(
-      notes.map((n) => (n.id === note.id ? { ...n, completed: nextCompleted } : n))
+    onNotesChanged((prev) =>
+      prev.map((n) => (n.id === note.id ? { ...n, completed: nextCompleted } : n))
     );
     try {
       const updated = await updatePersonalNoteApi(note.id, {
         completed: nextCompleted,
       });
-      onNotesChanged(notes.map((n) => (n.id === updated.id ? updated : n)));
+      onNotesChanged((prev) =>
+        prev.map((n) => (n.id === updated.id ? updated : n))
+      );
     } catch (err) {
-      onNotesChanged(prev);
+      onNotesChanged((prev) =>
+        prev.map((n) =>
+          n.id === note.id ? { ...n, completed: note.completed } : n
+        )
+      );
       onNotify(
         err instanceof Error ? err.message : "No se pudo actualizar la nota."
       );
@@ -213,17 +221,20 @@ export function PersonalNotesBoard({
 
   const handleTogglePinned = async (note: PersonalNote) => {
     const nextPinned = !note.pinned;
-    const prev = notes;
-    onNotesChanged(
-      notes.map((n) => (n.id === note.id ? { ...n, pinned: nextPinned } : n))
+    onNotesChanged((prev) =>
+      prev.map((n) => (n.id === note.id ? { ...n, pinned: nextPinned } : n))
     );
     try {
       const updated = await updatePersonalNoteApi(note.id, {
         pinned: nextPinned,
       });
-      onNotesChanged(notes.map((n) => (n.id === updated.id ? updated : n)));
+      onNotesChanged((prev) =>
+        prev.map((n) => (n.id === updated.id ? updated : n))
+      );
     } catch (err) {
-      onNotesChanged(prev);
+      onNotesChanged((prev) =>
+        prev.map((n) => (n.id === note.id ? { ...n, pinned: note.pinned } : n))
+      );
       onNotify(
         err instanceof Error ? err.message : "No se pudo fijar la nota."
       );
@@ -231,13 +242,14 @@ export function PersonalNotesBoard({
   };
 
   const handleDelete = async (note: PersonalNote) => {
-    const prev = notes;
-    onNotesChanged(notes.filter((n) => n.id !== note.id));
+    onNotesChanged((prev) => prev.filter((n) => n.id !== note.id));
     try {
       await deletePersonalNoteApi(note.id);
       onNotify("Nota eliminada.");
     } catch (err) {
-      onNotesChanged(prev);
+      onNotesChanged((prev) =>
+        prev.some((n) => n.id === note.id) ? prev : [note, ...prev]
+      );
       onNotify(
         err instanceof Error ? err.message : "No se pudo eliminar la nota."
       );

@@ -158,6 +158,10 @@ export function AuditReportsView({
       ? evalScope
       : "all";
 
+  const effectiveReqTeacherId = data.teachers.some((t) => t.id === reqTeacherId)
+    ? reqTeacherId
+    : data.teachers[0]?.id ?? "";
+
   const buildScheduleSummaryPayload = () => {
     const classBlocks = getClassBlocks(data.blocks);
     const lateBlockIds = new Set(classBlocks.slice(-2).map((b) => b.id));
@@ -261,12 +265,19 @@ export function AuditReportsView({
 
       const response = await fetch("/api/decisions/evaluate-schedule", {
         method: "POST",
+        credentials: "include",
         headers: getAuthHeaders(),
         body: JSON.stringify({
           scopeLabel,
           summary: buildScheduleSummaryPayload(),
         }),
       });
+      const contentType = response.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error(
+          `El servidor respondió en un formato inesperado (${response.status}).`
+        );
+      }
       const json = await response.json();
       if (!response.ok) {
         throw new Error(json.error || "Error al ejecutar la evaluación.");
@@ -289,7 +300,7 @@ export function AuditReportsView({
     setReqLoading(true);
     setReqError(null);
     try {
-      const teacher = data.teachers.find((t) => t.id === reqTeacherId);
+      const teacher = data.teachers.find((t) => t.id === effectiveReqTeacherId);
       const assigned = teacher
         ? getTeacherAssignedBlocks(data.entries, teacher.id).length
         : 0;
@@ -302,6 +313,7 @@ export function AuditReportsView({
 
       const response = await fetch("/api/decisions/evaluate-request", {
         method: "POST",
+        credentials: "include",
         headers: getAuthHeaders(),
         body: JSON.stringify({
           teacherName: teacher?.name ?? "Docente",
@@ -326,6 +338,12 @@ export function AuditReportsView({
           },
         }),
       });
+      const contentType = response.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error(
+          `El servidor respondió en un formato inesperado (${response.status}).`
+        );
+      }
       const json = await response.json();
       if (!response.ok) {
         throw new Error(json.error || "Error al clasificar la solicitud.");
@@ -676,8 +694,8 @@ export function AuditReportsView({
               </h2>
             </div>
             <p className="text-xs text-[#6B7280]">
-              Todos los cambios se guardan automáticamente en la memoria local
-              del navegador (sin cuentas ni conexión externa). Último guardado:{" "}
+              Además de la sincronización en base de datos, puedes guardar copias
+              locales de respaldo en este dispositivo o exportar en JSON. Último guardado:{" "}
               <strong className="font-mono font-semibold text-[#111318] tabular-nums">
                 {formatLocalDateTime(lastSavedAt)}
               </strong>
@@ -1092,7 +1110,7 @@ export function AuditReportsView({
               </label>
               <select
                 id="req-teacher-select"
-                value={reqTeacherId}
+                value={effectiveReqTeacherId}
                 onChange={(e) => setReqTeacherId(e.target.value)}
                 className="w-full min-h-[40px] rounded-xl border border-black/10 bg-[#F6F7F9] px-3 py-2 text-xs text-[#111318]"
               >

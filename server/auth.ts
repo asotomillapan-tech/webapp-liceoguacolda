@@ -605,5 +605,23 @@ export async function deleteUserAccount(userId: string): Promise<boolean> {
     sql: "DELETE FROM users WHERE id = ?",
     args: [userId],
   });
-  return res.rowsAffected > 0;
+  if (Number(res.rowsAffected ?? 0) === 0) {
+    return false;
+  }
+  await Promise.all([
+    db.execute({ sql: "DELETE FROM sessions WHERE user_id = ?", args: [userId] }),
+    db.execute({
+      sql: "DELETE FROM push_subscriptions WHERE user_id = ?",
+      args: [userId],
+    }),
+    db.execute({
+      sql: "DELETE FROM personal_notes WHERE user_id = ?",
+      args: [userId],
+    }),
+    db.execute({
+      sql: "DELETE FROM notification_reads WHERE user_id = ?",
+      args: [userId],
+    }),
+  ]);
+  return true;
 }

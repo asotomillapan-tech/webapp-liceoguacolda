@@ -18,15 +18,23 @@ self.skipWaiting();
 clientsClaim();
 
 cleanupOutdatedCaches();
-precacheAndRoute(self.__WB_MANIFEST);
+const rawManifest = self.__WB_MANIFEST;
+const manifestEntries = Array.isArray(rawManifest) ? rawManifest : [];
+precacheAndRoute(manifestEntries);
 
-// SPA navigation fallback (exclude API and WebSocket routes)
-const navigationHandler = createHandlerBoundToURL("/index.html");
-registerRoute(
-  new NavigationRoute(navigationHandler, {
-    denylist: [/^\/api\//, /^\/ws$/],
-  })
-);
+// SPA navigation fallback (only bind when index.html is precached, avoiding dev-mode Workbox errors)
+const hasPrecachedIndex = manifestEntries.some((entry) => {
+  const url = typeof entry === "string" ? entry : entry.url;
+  return url === "/index.html" || url === "index.html";
+});
+if (hasPrecachedIndex) {
+  const navigationHandler = createHandlerBoundToURL("/index.html");
+  registerRoute(
+    new NavigationRoute(navigationHandler, {
+      denylist: [/^\/api\//, /^\/ws$/],
+    })
+  );
+}
 
 // Runtime caching for Google Fonts
 registerRoute(

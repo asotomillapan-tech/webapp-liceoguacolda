@@ -705,6 +705,12 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
         setError("Selecciona una fecha y hora válida para programar.");
         return;
       }
+      if (parsed.getTime() <= Date.now()) {
+        setError(
+          "La fecha y hora programada debe ser posterior al momento actual."
+        );
+        return;
+      }
       scheduledForIso = parsed.toISOString();
     }
 
@@ -1005,7 +1011,16 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSendMode("scheduled")}
+                  onClick={() => {
+                    setSendMode("scheduled");
+                    const currentParsed = new Date(scheduledLocal);
+                    if (
+                      Number.isNaN(currentParsed.getTime()) ||
+                      currentParsed.getTime() <= Date.now()
+                    ) {
+                      setScheduledLocal(getDefaultScheduleInput());
+                    }
+                  }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                     sendMode === "scheduled"
                       ? "bg-white text-[#111318] shadow-xs"

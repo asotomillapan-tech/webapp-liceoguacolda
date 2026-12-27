@@ -221,12 +221,19 @@ export async function exportStudentReportPDF(
     },
   });
 
-  const finalY =
+  const rawFinalY =
     (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable
       ?.finalY ?? 150;
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const neededHeight = summary.hasPartialS1Only ? 78 : 72;
+  let summaryTopY = rawFinalY + 6;
+  if (summaryTopY + neededHeight > pageHeight - 14) {
+    doc.addPage();
+    summaryTopY = 20;
+  }
 
   doc.setFillColor(246, 247, 249);
-  doc.roundedRect(14, finalY + 6, 188, 36, 2, 2, "F");
+  doc.roundedRect(14, summaryTopY, 188, 36, 2, 2, "F");
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10);
@@ -236,7 +243,7 @@ export async function exportStudentReportPDF(
       summary.hasPartialS1Only ? "  (Parcial S1)" : ""
     }`,
     19,
-    finalY + 14
+    summaryTopY + 8
   );
 
   // Attendance percentage up to issuance date
@@ -247,7 +254,7 @@ export async function exportStudentReportPDF(
     doc.text(
       `Asistencia acumulada al ${formatDateCl()}: Sin registros`,
       19,
-      finalY + 21
+      summaryTopY + 15
     );
   } else {
     doc.setTextColor(
@@ -261,7 +268,7 @@ export async function exportStudentReportPDF(
     doc.text(
       `Asistencia al ${formatDateCl()}: ${formatPercent(attendanceStats.percent)}  (${attDetail})`,
       19,
-      finalY + 21
+      summaryTopY + 15
     );
   }
 
@@ -272,12 +279,16 @@ export async function exportStudentReportPDF(
     summary.risk.isAtRisk ? 28 : 128,
     summary.risk.isAtRisk ? 28 : 61
   );
-  doc.text(`Situación Decreto de Evaluación: ${summary.risk.label}`, 19, finalY + 29);
+  doc.text(
+    `Situación Decreto de Evaluación: ${summary.risk.label}`,
+    19,
+    summaryTopY + 23
+  );
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(75, 85, 99);
-  doc.text(summary.risk.detail, 19, finalY + 35);
+  doc.text(summary.risk.detail, 19, summaryTopY + 29);
 
   if (summary.hasPartialS1Only) {
     doc.setFontSize(7.5);
@@ -285,12 +296,12 @@ export async function exportStudentReportPDF(
     doc.text(
       "* Promedio anual provisorio calculado con el promedio truncado del 1º Semestre.",
       14,
-      finalY + 47
+      summaryTopY + 41
     );
   }
 
-  // Signature lines
-  const sigY = Math.min(252, finalY + 68);
+  // Signature lines positioned safely below the summary card
+  const sigY = Math.min(pageHeight - 20, summaryTopY + (summary.hasPartialS1Only ? 60 : 56));
   doc.setDrawColor(156, 163, 175);
   doc.line(25, sigY, 85, sigY);
   doc.line(125, sigY, 185, sigY);

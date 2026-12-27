@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Dispatch, SetStateAction, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   CalendarDays,
@@ -47,7 +47,7 @@ interface AttendanceViewProps {
   activeView: ViewSimulationState;
   attendanceRecords: DailyAttendanceRecord[];
   todayIso: string;
-  onRecordsChanged: (records: DailyAttendanceRecord[]) => void;
+  onRecordsChanged: Dispatch<SetStateAction<DailyAttendanceRecord[]>>;
   onNotify: (msg: string) => void;
 }
 
@@ -176,26 +176,28 @@ export function AttendanceView({
       for (const u of updates) {
         keySet.set(`${courseId}|${u.studentId}|${u.dateIso}`, u.status);
       }
-      const next = attendanceRecords.filter(
-        (r) => !keySet.has(`${r.courseId}|${r.studentId}|${r.dateIso}`)
-      );
       const nowIso = new Date().toISOString();
-      for (const u of updates) {
-        if (u.status !== null) {
-          next.push({
-            courseId,
-            studentId: u.studentId,
-            dateIso: u.dateIso,
-            status: u.status,
-            recordedByUserId: currentUser.id,
-            recordedByName: currentUser.name,
-            updatedAt: nowIso,
-          });
+      onRecordsChanged((prev) => {
+        const next = prev.filter(
+          (r) => !keySet.has(`${r.courseId}|${r.studentId}|${r.dateIso}`)
+        );
+        for (const u of updates) {
+          if (u.status !== null) {
+            next.push({
+              courseId,
+              studentId: u.studentId,
+              dateIso: u.dateIso,
+              status: u.status,
+              recordedByUserId: currentUser.id,
+              recordedByName: currentUser.name,
+              updatedAt: nowIso,
+            });
+          }
         }
-      }
-      onRecordsChanged(next);
+        return next;
+      });
     },
-    [attendanceRecords, currentUser.id, currentUser.name, onRecordsChanged]
+    [currentUser.id, currentUser.name, onRecordsChanged]
   );
 
   const handleToggleCell = async (studentId: string, dateIso: string) => {
@@ -206,7 +208,6 @@ export function AttendanceView({
       `${selectedCourse.id}|${studentId}|${dateIso}`
     );
     const nextStatus: AttendanceStatus = current === "P" ? "A" : "P";
-    const previousSnapshot = attendanceRecords;
     const cellKey = `${studentId}|${dateIso}`;
     setSavingKey(cellKey);
     setError(null);
@@ -221,7 +222,9 @@ export function AttendanceView({
         entries: [{ studentId, dateIso, status: nextStatus }],
       });
     } catch (err) {
-      onRecordsChanged(previousSnapshot);
+      applyBatchLocally(selectedCourse.id, [
+        { studentId, dateIso, status: current ?? null },
+      ]);
       setError(
         err instanceof Error
           ? err.message
@@ -236,7 +239,12 @@ export function AttendanceView({
     if (!selectedCourse || !canEdit || courseStudents.length === 0) return;
     if (!isSchoolDayEditable(dateIso, effectiveTodayIso, canEdit)) return;
 
-    const previousSnapshot = attendanceRecords;
+    const previousEntries = courseStudents.map((s) => ({
+      studentId: s.id,
+      dateIso,
+      status:
+        recordLookup.get(`${selectedCourse.id}|${s.id}|${dateIso}`) ?? null,
+    }));
     setSavingKey(`day|${dateIso}`);
     setError(null);
 
@@ -258,7 +266,7 @@ export function AttendanceView({
         }.`
       );
     } catch (err) {
-      onRecordsChanged(previousSnapshot);
+      applyBatchLocally(selectedCourse.id, previousEntries);
       setError(
         err instanceof Error
           ? err.message

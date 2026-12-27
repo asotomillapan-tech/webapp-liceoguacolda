@@ -519,7 +519,7 @@ export default function App() {
       const actions = await fetchSupportActions();
       setSupportActions(actions);
     } catch {
-      setSupportActions([]);
+      // Keep prior support actions if temporary network error
     }
   }, []);
 
@@ -554,6 +554,10 @@ export default function App() {
   }, [currentUser, pullFromRemote, pullAttendanceAndSupport]);
 
   const handleLogout = useCallback(async () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     await logoutSession();
     setCurrentUser(null);
     autoHydratedUserIdRef.current = null;
@@ -1873,7 +1877,7 @@ export default function App() {
               <Route
                 path="/notificaciones"
                 element={
-                  isRealAdmin && effectiveView.mode === "administrador" ? (
+                  isRealAdmin ? (
                     <AdminNotificationsView onNotify={showNotice} />
                   ) : (
                     <Navigate to="/" replace />

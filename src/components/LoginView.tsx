@@ -318,8 +318,11 @@ export function LoginView({
         </motion.div>
       </main>
 
-      <footer className="w-full max-w-[960px] mx-auto px-4 sm:px-6 lg:px-0 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] text-center text-xs text-[#6B7280]">
-        Liceo Intercultural Técnico Profesional Guacolda · Chol-Chol
+      <footer className="w-full max-w-[960px] mx-auto px-4 sm:px-6 lg:px-0 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] flex flex-col items-center gap-3 text-center text-xs text-[#6B7280]">
+        <div className="sm:hidden">
+          <PWAInstallButton compact />
+        </div>
+        <p>Liceo Intercultural Técnico Profesional Guacolda · Chol-Chol</p>
       </footer>
     </div>
   );

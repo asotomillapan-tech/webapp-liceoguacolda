@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Dispatch, SetStateAction, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { motion } from "motion/react";
 import {
@@ -72,7 +72,7 @@ interface OverviewViewProps {
   calendarSettings?: AcademicCalendarSettings;
   calendarEvents?: AcademicCalendarEvent[];
   todayIso?: string;
-  onPersonalNotesChanged?: (next: PersonalNote[]) => void;
+  onPersonalNotesChanged?: Dispatch<SetStateAction<PersonalNote[]>>;
   onToggleReminderStatus?: (action: IndividualSupportAction) => void;
   onNotify?: (msg: string) => void;
 }

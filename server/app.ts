@@ -1738,13 +1738,13 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         });
         return;
       }
-      const deleted = await deleteAcademicCalendarEvent(req.params.id);
-      if (!deleted) {
+      const result = await deleteAcademicCalendarEvent(req.params.id);
+      if (!result.deleted) {
         res.status(404).json({ error: "Evento no encontrado." });
         return;
       }
       broadcastAcademicCalendarUpdated({
-        academicYear: getChileTodayInfo().year,
+        academicYear: result.academicYear ?? getChileTodayInfo().year,
         actorUserId: auth.user.id,
       });
       res.json({ ok: true });
@@ -1849,9 +1849,14 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         return;
       }
       const delivered = await dispatchDueScheduledNotifications();
-      for (const n of delivered) {
-        broadcastNotificationDispatched(n);
-        void sendWebPushForNotification(n);
+      if (delivered.length > 0) {
+        for (const n of delivered) {
+          broadcastNotificationDispatched(n);
+        }
+        await Promise.race([
+          Promise.allSettled(delivered.map((n) => sendWebPushForNotification(n))),
+          new Promise<void>((resolve) => setTimeout(resolve, 3500)),
+        ]);
       }
       const notifications = await listNotificationsForUser(auth.user);
       res.json({ notifications });
@@ -1901,9 +1906,14 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         return;
       }
       const delivered = await dispatchDueScheduledNotifications();
-      for (const n of delivered) {
-        broadcastNotificationDispatched(n);
-        void sendWebPushForNotification(n);
+      if (delivered.length > 0) {
+        for (const n of delivered) {
+          broadcastNotificationDispatched(n);
+        }
+        await Promise.race([
+          Promise.allSettled(delivered.map((n) => sendWebPushForNotification(n))),
+          new Promise<void>((resolve) => setTimeout(resolve, 3500)),
+        ]);
       }
       const notifications = await listAllAdminNotifications();
       res.json({ notifications });
