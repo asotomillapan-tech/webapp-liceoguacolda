@@ -1,10 +1,12 @@
 import "dotenv/config";
+import http from "node:http";
 import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApiApp } from "./server/app.ts";
 import { ensureDbSchema } from "./server/db.ts";
 import { syncEnvAdminAccount } from "./server/auth.ts";
+import { attachRealtimeServer } from "./server/realtime.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,7 +93,10 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const httpServer = http.createServer(app);
+  attachRealtimeServer(httpServer);
+
+  httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Intranet Liceo Guacolda escuchando en http://0.0.0.0:${PORT}`);
   });
 }

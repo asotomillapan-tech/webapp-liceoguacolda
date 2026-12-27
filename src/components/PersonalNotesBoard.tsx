@@ -179,7 +179,7 @@ export function PersonalNotesBoard({
           dueDate: dueDate || null,
           pinned,
         });
-        onNotesChanged([created, ...notes]);
+        onNotesChanged([created, ...notes.filter((n) => n.id !== created.id)]);
         onNotify(dueDate ? "Recordatorio personal guardado." : "Nota personal guardada.");
       }
       setModalOpen(false);

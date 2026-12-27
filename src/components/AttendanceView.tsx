@@ -118,12 +118,14 @@ export function AttendanceView({
     }
   }, [monthDays, mobileDateIso, effectiveTodayIso]);
 
+  const selectedYear = selectedMonth.slice(0, 4);
+
   const refreshAttendance = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await fetchAttendanceRecords({
-        year: selectedMonth.slice(0, 4),
+        year: selectedYear,
       });
       onRecordsChanged(res.records);
     } catch (err) {
@@ -135,7 +137,7 @@ export function AttendanceView({
     } finally {
       setLoading(false);
     }
-  }, [selectedMonth, onRecordsChanged]);
+  }, [selectedYear, onRecordsChanged]);
 
   useEffect(() => {
     void refreshAttendance();

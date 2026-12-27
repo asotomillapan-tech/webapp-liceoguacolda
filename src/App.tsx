@@ -52,11 +52,16 @@ import {
   fetchPersonalNotes,
   fetchRemoteSchoolData,
   fetchSupportActions,
+  getAuthToken,
   logoutSession,
   saveRemoteGradeMutation,
   saveRemoteSchoolData,
   updateSupportActionApi,
 } from "./utils/api";
+import {
+  type RealtimeServerEvent,
+  connectRealtimeClient,
+} from "./utils/realtimeClient";
 import { getLocalChileTodayIso } from "./utils/attendanceRules";
 import {
   addCourseToSchoolData,
@@ -180,9 +185,11 @@ export default function App() {
   );
   const [supportActions, setSupportActions] = useState<IndividualSupportAction[]>([]);
   const [personalNotes, setPersonalNotes] = useState<PersonalNote[]>([]);
+  const [remoteDataReady, setRemoteDataReady] = useState(false);
 
   const isFirstMountRef = useRef(true);
   const remoteLoadedRef = useRef(false);
+  const schoolVersionRef = useRef(0);
   const skipNextRemotePushRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -234,7 +241,7 @@ export default function App() {
     void loadAuthStatus();
   }, [loadAuthStatus]);
 
-  // Hydrate local IndexedDB + snapshots
+  // Hydrate local IndexedDB + snapshots (only before authenticated non-admin scoped load)
   useEffect(() => {
     requestPersistentStorage();
     void loadLocalSnapshots().then(setSnapshots);
@@ -254,32 +261,57 @@ export default function App() {
   }, []);
 
   const pullFromRemote = useCallback(
-    async (user: AuthUser, seedIfEmpty: boolean) => {
+    async (
+      user: AuthUser,
+      seedIfEmpty: boolean,
+      options?: { sinceVersion?: number; fresh?: boolean }
+    ) => {
       try {
-        const res = await fetchRemoteSchoolData();
+        const res = await fetchRemoteSchoolData(options);
         setDbMode(res.dbMode);
         setTursoConfigured(res.tursoConfigured);
 
+        if (res.unchanged) {
+          if (res.version > schoolVersionRef.current) {
+            schoolVersionRef.current = res.version;
+          }
+          if (res.updatedAt) {
+            setLastSyncedAt(res.updatedAt);
+          }
+          remoteLoadedRef.current = true;
+          setRemoteDataReady(true);
+          return;
+        }
+
         if (res.data) {
-          const normalized = normalizeSchoolData(res.data);
+          const normalized = normalizeSchoolData(res.data, {
+            allowEmptyCourses: user.role !== "administrador",
+          });
           if (normalized) {
             skipNextRemotePushRef.current = true;
+            schoolVersionRef.current = res.version;
             setData(normalized);
-            const savedAt = saveSchoolData(normalized);
-            setLastSavedAt(res.updatedAt || savedAt);
-            setLastSyncedAt(res.updatedAt || savedAt);
+            if (user.role === "administrador") {
+              const savedAt = saveSchoolData(normalized);
+              setLastSavedAt(res.updatedAt || savedAt);
+            } else {
+              setLastSavedAt(res.updatedAt);
+            }
+            setLastSyncedAt(res.updatedAt);
             setSyncStatus("saved");
             setSyncMessage(null);
           }
         } else if (seedIfEmpty && user.role === "administrador") {
           setSyncStatus("saving");
           const saved = await saveRemoteSchoolData(dataRef.current);
+          schoolVersionRef.current = saved.version;
           setLastSyncedAt(saved.updatedAt);
           setLastSavedAt(saved.updatedAt);
           setSyncStatus("saved");
           setSyncMessage("Datos iniciales cargados en la base de datos.");
         }
         remoteLoadedRef.current = true;
+        setRemoteDataReady(true);
       } catch (err) {
         setSyncStatus("error");
         setSyncMessage(
@@ -287,6 +319,7 @@ export default function App() {
             ? err.message
             : "No se pudo leer la base de datos remota."
         );
+        setRemoteDataReady(true);
       }
     },
     []
@@ -332,8 +365,10 @@ export default function App() {
 
   const handleAuthenticated = useCallback(
     (user: AuthUser) => {
-      setCurrentUser(user);
+      schoolVersionRef.current = 0;
       remoteLoadedRef.current = false;
+      setRemoteDataReady(user.role === "administrador");
+      setCurrentUser(user);
       void pullFromRemote(user, true);
       void pullAttendanceAndSupport(user);
     },
@@ -344,6 +379,8 @@ export default function App() {
     await logoutSession();
     setCurrentUser(null);
     remoteLoadedRef.current = false;
+    schoolVersionRef.current = 0;
+    setRemoteDataReady(false);
     setAttendanceRecords([]);
     setSupportActions([]);
     setPersonalNotes([]);
@@ -352,14 +389,220 @@ export default function App() {
     void loadAuthStatus();
   }, [loadAuthStatus]);
 
-  // Persist every change locally & debounce full sync to Turso for Administrators
+  // Real-Time WebSocket synchronization across all connected users
+  useEffect(() => {
+    if (!currentUser) return;
+    const activeUser = currentUser;
+
+    const handleRealtimeEvent = (evt: RealtimeServerEvent) => {
+      switch (evt.type) {
+        case "auth:ok": {
+          if (
+            remoteLoadedRef.current &&
+            evt.schoolVersion > schoolVersionRef.current
+          ) {
+            void pullFromRemote(activeUser, false, {
+              sinceVersion: schoolVersionRef.current,
+            });
+          }
+          break;
+        }
+        case "school:updated": {
+          if (evt.version <= schoolVersionRef.current) return;
+          void pullFromRemote(activeUser, false, {
+            sinceVersion: schoolVersionRef.current,
+          });
+          break;
+        }
+        case "grade:updated": {
+          if (evt.version > schoolVersionRef.current) {
+            schoolVersionRef.current = evt.version;
+          }
+          setLastSyncedAt(evt.updatedAt);
+          skipNextRemotePushRef.current = true;
+          setData((prev) => {
+            const gb = getGradebook(prev);
+            if (
+              evt.action === "set_grade" &&
+              typeof evt.studentId === "string" &&
+              typeof evt.slotIndex === "number"
+            ) {
+              return {
+                ...prev,
+                gradebook: upsertGradeValue(gb, {
+                  studentId: evt.studentId,
+                  courseId: evt.courseId,
+                  subjectId: evt.subjectId,
+                  semester: evt.semester,
+                  slotIndex: evt.slotIndex,
+                  value: evt.value ?? null,
+                }),
+              };
+            }
+            if (evt.action === "add_column") {
+              return {
+                ...prev,
+                gradebook: addGradeColumn(
+                  gb,
+                  evt.courseId,
+                  evt.subjectId,
+                  evt.semester
+                ),
+              };
+            }
+            if (evt.action === "remove_column") {
+              const res = removeLastEmptyGradeColumn(
+                gb,
+                evt.courseId,
+                evt.subjectId,
+                evt.semester
+              );
+              return res.removed ? { ...prev, gradebook: res.gradebook } : prev;
+            }
+            if (
+              evt.action === "toggle_lock" &&
+              typeof evt.slotIndex === "number"
+            ) {
+              return {
+                ...prev,
+                gradebook: toggleGradeColumnLock(
+                  gb,
+                  evt.courseId,
+                  evt.subjectId,
+                  evt.semester,
+                  evt.slotIndex
+                ),
+              };
+            }
+            return prev;
+          });
+          break;
+        }
+        case "attendance:updated": {
+          setAttendanceRecords((prev) => {
+            const deltaKeys = new Set(
+              evt.entries.map(
+                (entry) => `${evt.courseId}|${entry.studentId}|${entry.dateIso}`
+              )
+            );
+            const remaining = prev.filter(
+              (rec) =>
+                !deltaKeys.has(`${rec.courseId}|${rec.studentId}|${rec.dateIso}`)
+            );
+            const additions: DailyAttendanceRecord[] = [];
+            for (const entry of evt.entries) {
+              if (entry.status === "P" || entry.status === "A") {
+                additions.push({
+                  courseId: evt.courseId,
+                  studentId: entry.studentId,
+                  dateIso: entry.dateIso,
+                  status: entry.status,
+                  recordedByUserId: evt.recordedByUserId,
+                  recordedByName: evt.recordedByName,
+                  updatedAt: evt.updatedAt,
+                });
+              }
+            }
+            return [...remaining, ...additions];
+          });
+          break;
+        }
+        case "support:created": {
+          setSupportActions((prev) => {
+            if (prev.some((item) => item.id === evt.action.id)) {
+              return prev.map((item) =>
+                item.id === evt.action.id ? evt.action : item
+              );
+            }
+            return [evt.action, ...prev];
+          });
+          break;
+        }
+        case "support:updated": {
+          setSupportActions((prev) =>
+            prev.some((item) => item.id === evt.action.id)
+              ? prev.map((item) =>
+                  item.id === evt.action.id ? evt.action : item
+                )
+              : [evt.action, ...prev]
+          );
+          break;
+        }
+        case "support:deleted": {
+          setSupportActions((prev) =>
+            prev.filter((item) => item.id !== evt.id)
+          );
+          break;
+        }
+        case "note:created": {
+          setPersonalNotes((prev) =>
+            prev.some((n) => n.id === evt.note.id)
+              ? prev.map((n) => (n.id === evt.note.id ? evt.note : n))
+              : [evt.note, ...prev]
+          );
+          break;
+        }
+        case "note:updated": {
+          setPersonalNotes((prev) =>
+            prev.some((n) => n.id === evt.note.id)
+              ? prev.map((n) => (n.id === evt.note.id ? evt.note : n))
+              : [evt.note, ...prev]
+          );
+          break;
+        }
+        case "note:deleted": {
+          setPersonalNotes((prev) => prev.filter((n) => n.id !== evt.id));
+          break;
+        }
+        case "user:updated": {
+          setCurrentUser(evt.user);
+          schoolVersionRef.current = 0;
+          void pullFromRemote(evt.user, false, { fresh: true });
+          void pullAttendanceAndSupport(evt.user);
+          showNotice("Tus permisos de cuenta fueron actualizados en tiempo real.");
+          break;
+        }
+        case "session:revoked": {
+          showNotice("Tu sesión fue cerrada por Administración.");
+          void handleLogout();
+          break;
+        }
+      }
+    };
+
+    const handle = connectRealtimeClient({
+      getToken: getAuthToken,
+      onEvent: handleRealtimeEvent,
+      onReconnect: () => {
+        void pullFromRemote(activeUser, false, {
+          sinceVersion: schoolVersionRef.current,
+        });
+        void pullAttendanceAndSupport(activeUser);
+      },
+    });
+
+    return () => {
+      handle.disconnect();
+    };
+  }, [
+    currentUser?.id,
+    pullFromRemote,
+    pullAttendanceAndSupport,
+    handleLogout,
+    showNotice,
+  ]);
+
+  // Persist structural changes locally (Admin only) & debounce full sync to Turso for Administrators
   useEffect(() => {
     if (isFirstMountRef.current) {
       isFirstMountRef.current = false;
       return;
     }
-    const saved = saveSchoolData(data);
-    setLastSavedAt(saved);
+
+    if (currentUser?.role === "administrador") {
+      const saved = saveSchoolData(data);
+      setLastSavedAt(saved);
+    }
 
     if (skipNextRemotePushRef.current) {
       skipNextRemotePushRef.current = false;
@@ -377,6 +620,7 @@ export default function App() {
       saveTimerRef.current = null;
       void saveRemoteSchoolData(dataRef.current)
         .then((res) => {
+          schoolVersionRef.current = res.version;
           setDbMode(res.dbMode);
           setTursoConfigured(res.tursoConfigured);
           setLastSyncedAt(res.updatedAt);
@@ -400,6 +644,7 @@ export default function App() {
     setSyncMessage(null);
     void saveRemoteSchoolData(dataRef.current)
       .then((res) => {
+        schoolVersionRef.current = res.version;
         setDbMode(res.dbMode);
         setTursoConfigured(res.tursoConfigured);
         setLastSyncedAt(res.updatedAt);
@@ -422,8 +667,9 @@ export default function App() {
 
   const handleReloadRemote = useCallback(() => {
     if (!currentUser) return;
+    schoolVersionRef.current = 0;
     void Promise.all([
-      pullFromRemote(currentUser, false),
+      pullFromRemote(currentUser, false, { fresh: true }),
       pullAttendanceAndSupport(currentUser),
     ]).then(() => {
       showNotice("Datos actualizados desde la base de datos.");
@@ -844,7 +1090,7 @@ export default function App() {
     return true;
   };
 
-  // Gradebook & Student Roster Handlers (teachers persist directly via RBAC-checked /api/grades)
+  // Gradebook & Student Roster Handlers (ALL roles use granular /api/grades for fast writes + live broadcast)
   const handleSetGrade = (
     studentId: string,
     courseId: string,
@@ -853,6 +1099,7 @@ export default function App() {
     slotIndex: number,
     value: number | null
   ) => {
+    skipNextRemotePushRef.current = true;
     setData((prev) => ({
       ...prev,
       gradebook: upsertGradeValue(getGradebook(prev), {
@@ -865,7 +1112,7 @@ export default function App() {
       }),
     }));
 
-    if (currentUser && currentUser.role !== "administrador") {
+    if (currentUser) {
       setSyncStatus("saving");
       void saveRemoteGradeMutation({
         action: "set_grade",
@@ -877,6 +1124,10 @@ export default function App() {
         value,
       })
         .then((res) => {
+          schoolVersionRef.current = Math.max(
+            schoolVersionRef.current,
+            res.version
+          );
           setLastSyncedAt(res.updatedAt);
           setSyncStatus("saved");
         })
@@ -885,6 +1136,9 @@ export default function App() {
           showNotice(
             err instanceof Error ? err.message : "No se pudo guardar la nota en el servidor."
           );
+          if (currentUser) {
+            void pullFromRemote(currentUser, false, { fresh: true });
+          }
         });
     }
   };
@@ -894,21 +1148,30 @@ export default function App() {
     subjectId: string,
     semester: SemesterNumber
   ) => {
+    skipNextRemotePushRef.current = true;
     setData((prev) => ({
       ...prev,
       gradebook: addGradeColumn(getGradebook(prev), courseId, subjectId, semester),
     }));
-    if (currentUser && currentUser.role !== "administrador") {
+    if (currentUser) {
       void saveRemoteGradeMutation({
         action: "add_column",
         courseId,
         subjectId,
         semester,
-      }).catch((err) => {
-        showNotice(
-          err instanceof Error ? err.message : "No se pudo agregar la columna en el servidor."
-        );
-      });
+      })
+        .then((res) => {
+          schoolVersionRef.current = Math.max(
+            schoolVersionRef.current,
+            res.version
+          );
+          setLastSyncedAt(res.updatedAt);
+        })
+        .catch((err) => {
+          showNotice(
+            err instanceof Error ? err.message : "No se pudo agregar la columna en el servidor."
+          );
+        });
     }
     showNotice("Nueva columna de nota agregada.");
   };
@@ -918,20 +1181,39 @@ export default function App() {
     subjectId: string,
     semester: SemesterNumber
   ) => {
-    setData((prev) => {
-      const res = removeLastEmptyGradeColumn(
-        getGradebook(prev),
+    const check = removeLastEmptyGradeColumn(
+      getGradebook(dataRef.current),
+      courseId,
+      subjectId,
+      semester
+    );
+    if (!check.removed) {
+      showNotice("No se puede quitar la última columna si tiene notas o es Nota 1.");
+      return;
+    }
+    skipNextRemotePushRef.current = true;
+    setData((prev) => ({ ...prev, gradebook: check.gradebook }));
+    if (currentUser) {
+      void saveRemoteGradeMutation({
+        action: "remove_column",
         courseId,
         subjectId,
-        semester
-      );
-      if (!res.removed) {
-        showNotice("No se puede quitar la última columna si tiene notas o es Nota 1.");
-        return prev;
-      }
-      showNotice("Última columna vacía eliminada.");
-      return { ...prev, gradebook: res.gradebook };
-    });
+        semester,
+      })
+        .then((res) => {
+          schoolVersionRef.current = Math.max(
+            schoolVersionRef.current,
+            res.version
+          );
+          setLastSyncedAt(res.updatedAt);
+        })
+        .catch((err) => {
+          showNotice(
+            err instanceof Error ? err.message : "No se pudo quitar la columna."
+          );
+        });
+    }
+    showNotice("Última columna vacía eliminada.");
   };
 
   const handleToggleColumnLock = (
@@ -940,6 +1222,7 @@ export default function App() {
     semester: SemesterNumber,
     slotIndex: number
   ) => {
+    skipNextRemotePushRef.current = true;
     setData((prev) => ({
       ...prev,
       gradebook: toggleGradeColumnLock(
@@ -950,6 +1233,27 @@ export default function App() {
         slotIndex
       ),
     }));
+    if (currentUser) {
+      void saveRemoteGradeMutation({
+        action: "toggle_lock",
+        courseId,
+        subjectId,
+        semester,
+        slotIndex,
+      })
+        .then((res) => {
+          schoolVersionRef.current = Math.max(
+            schoolVersionRef.current,
+            res.version
+          );
+          setLastSyncedAt(res.updatedAt);
+        })
+        .catch((err) => {
+          showNotice(
+            err instanceof Error ? err.message : "No se pudo actualizar el bloqueo."
+          );
+        });
+    }
     showNotice(`Estado de bloqueo de Nota ${slotIndex + 1} actualizado.`);
   };
 
@@ -1023,6 +1327,20 @@ export default function App() {
         onAuthenticated={handleAuthenticated}
         onRetryStatus={() => void loadAuthStatus()}
       />
+    );
+  }
+
+  if (!remoteDataReady && currentUser.role !== "administrador") {
+    return (
+      <div className="min-h-screen bg-[#F6F7F9] flex items-center justify-center p-6">
+        <div
+          role="status"
+          aria-live="polite"
+          className="text-sm font-medium text-[#6B7280]"
+        >
+          Cargando tus cursos y horarios...
+        </div>
+      </div>
     );
   }
 

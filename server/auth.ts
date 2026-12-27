@@ -253,14 +253,14 @@ export function extractBearerToken(req: express.Request): string | null {
   return token.length >= 16 ? token : null;
 }
 
-export async function authenticateRequest(
-  req: express.Request
+export async function authenticateToken(
+  rawToken: string
 ): Promise<AuthSession | null> {
-  const rawToken = extractBearerToken(req);
-  if (!rawToken) return null;
+  const token = rawToken.trim();
+  if (token.length < 16) return null;
 
   const db = await ensureDbSchema();
-  const tokenHash = hashToken(rawToken);
+  const tokenHash = hashToken(token);
   const res = await db.execute({
     sql: `
       SELECT u.id, u.email, u.name, u.role, u.linked_teacher_id, u.assigned_course_ids_json, u.active, u.created_at, u.updated_at, s.expires_at
@@ -284,6 +284,14 @@ export async function authenticateRequest(
     user: rowToPublicUser(row as unknown as Record<string, unknown>),
     tokenHash,
   };
+}
+
+export async function authenticateRequest(
+  req: express.Request
+): Promise<AuthSession | null> {
+  const rawToken = extractBearerToken(req);
+  if (!rawToken) return null;
+  return authenticateToken(rawToken);
 }
 
 export function checkLoginRateLimit(ipKey: string): {

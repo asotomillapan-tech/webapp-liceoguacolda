@@ -9,7 +9,7 @@ import {
   getDbMode,
   getTursoError,
   isTursoConfigured,
-  readSchoolStateRow,
+  readSchoolStateParsed,
   sanitizeDbError,
   writeSchoolStateRow,
 } from "./db.ts";
@@ -59,91 +59,24 @@ import {
   updatePersonalNoteForUser,
   validateNoteColor,
 } from "./personalNotes.ts";
-
-interface StoredGradeColumn {
-  courseId: string;
-  subjectId: string;
-  semesters: Record<string, { count: number; lockedIndices: number[] }>;
-}
-
-interface StoredGradeRecord {
-  studentId: string;
-  courseId: string;
-  subjectId: string;
-  semester: 1 | 2;
-  slotIndex: number;
-  value: number | null;
-}
-
-interface StoredSchoolPayload {
-  teachers?: Array<{
-    id: string;
-    homeroomCourseId?: string | null;
-    courseIds?: string[];
-  }>;
-  entries?: Array<{
-    courseId: string;
-    subjectId: string;
-    teacherId: string;
-    supportTeacherId?: string | null;
-  }>;
-  requirements?: Array<{
-    courseId: string;
-    subjectId: string;
-    preferredTeacherId?: string;
-  }>;
-  gradebook?: {
-    students?: Array<{ id: string; courseId: string }>;
-    columns?: StoredGradeColumn[];
-    grades?: StoredGradeRecord[];
-    subjectOrderByCourse?: Record<string, string[]>;
-  };
-}
+import {
+  type StoredSchoolPayload,
+  getTeacherHomeroomCourseId,
+  getTeacherVisibleCourseIds,
+  scopeSchoolDataForUser,
+} from "./schoolScope.ts";
+import {
+  broadcastAttendanceUpdated,
+  broadcastGradeUpdated,
+  broadcastPersonalNoteEvent,
+  broadcastSchoolUpdated,
+  broadcastSupportEvent,
+  broadcastUserAccountUpdated,
+} from "./realtime.ts";
 
 async function loadStoredSchoolPayload(): Promise<StoredSchoolPayload | null> {
-  const row = await readSchoolStateRow();
-  if (!row) return null;
-  try {
-    return JSON.parse(row.payloadJson) as StoredSchoolPayload;
-  } catch {
-    return null;
-  }
-}
-
-function getTeacherHomeroomCourseId(
-  school: StoredSchoolPayload | null,
-  teacherId: string | null
-): string | null {
-  if (!school || !teacherId) return null;
-  const teacher = (school.teachers ?? []).find((t) => t.id === teacherId);
-  return teacher?.homeroomCourseId ?? null;
-}
-
-function getTeacherVisibleCourseIds(
-  school: StoredSchoolPayload | null,
-  teacherId: string | null,
-  includeHomeroom: boolean
-): string[] {
-  if (!school || !teacherId) return [];
-  const ids = new Set<string>();
-  const teacher = (school.teachers ?? []).find((t) => t.id === teacherId);
-  if (includeHomeroom && teacher?.homeroomCourseId) {
-    ids.add(teacher.homeroomCourseId);
-  }
-  for (const cid of teacher?.courseIds ?? []) {
-    ids.add(cid);
-  }
-  for (const e of school.entries ?? []) {
-    if (e.teacherId === teacherId || e.supportTeacherId === teacherId) {
-      ids.add(e.courseId);
-    }
-  }
-  for (const r of school.requirements ?? []) {
-    if (r.preferredTeacherId === teacherId) {
-      ids.add(r.courseId);
-    }
-  }
-  return Array.from(ids);
+  const cached = await readSchoolStateParsed<StoredSchoolPayload>();
+  return cached ? cached.data : null;
 }
 
 function getClientIp(req: express.Request): string {
@@ -387,7 +320,7 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
     }
   });
 
-  // Read shared SchoolData state (authenticated users)
+  // Read role-scoped SchoolData state (authenticated users, cached + conditional sinceVersion)
   app.get("/api/school-data", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     try {
@@ -396,10 +329,19 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         res.status(401).json({ error: "Debes iniciar sesión para acceder." });
         return;
       }
-      const row = await readSchoolStateRow();
-      if (!row) {
+      const bypassCache = req.query.fresh === "1";
+      const sinceVersionRaw =
+        typeof req.query.sinceVersion === "string"
+          ? Number.parseInt(req.query.sinceVersion, 10)
+          : NaN;
+      const cached = await readSchoolStateParsed<StoredSchoolPayload>({
+        bypassCache,
+      });
+      if (!cached) {
         res.json({
           data: null,
+          unchanged: false,
+          scoped: auth.user.role !== "administrador",
           version: 0,
           updatedAt: null,
           dbMode: getDbMode(),
@@ -407,11 +349,27 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         });
         return;
       }
+      if (Number.isInteger(sinceVersionRaw) && sinceVersionRaw >= cached.version) {
+        res.json({
+          data: null,
+          unchanged: true,
+          scoped: auth.user.role !== "administrador",
+          version: cached.version,
+          updatedAt: cached.updatedAt,
+          updatedBy: cached.updatedBy,
+          dbMode: getDbMode(),
+          tursoConfigured: isTursoConfigured() && getDbMode() === "turso",
+        });
+        return;
+      }
+      const projected = scopeSchoolDataForUser(cached.data, auth.user);
       res.json({
-        data: JSON.parse(row.payloadJson),
-        version: row.version,
-        updatedAt: row.updatedAt,
-        updatedBy: row.updatedBy,
+        data: projected,
+        unchanged: false,
+        scoped: auth.user.role !== "administrador",
+        version: cached.version,
+        updatedAt: cached.updatedAt,
+        updatedBy: cached.updatedBy,
         dbMode: getDbMode(),
         tursoConfigured: isTursoConfigured() && getDbMode() === "turso",
       });
@@ -420,7 +378,7 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
     }
   });
 
-  // Save full SchoolData state (Administrator only)
+  // Save full SchoolData state (Administrator only) + real-time broadcast
   app.put("/api/school-data", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     try {
@@ -450,8 +408,14 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       }
       const saved = await writeSchoolStateRow(
         JSON.stringify(payload),
-        auth.user.email
+        auth.user.email,
+        payload
       );
+      broadcastSchoolUpdated({
+        version: saved.version,
+        updatedAt: saved.updatedAt,
+        actorUserId: auth.user.id,
+      });
       res.json({
         ok: true,
         version: saved.version,
@@ -464,7 +428,7 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
     }
   });
 
-  // Granular grade/column update (Teachers allowed only on their own unlocked pairs)
+  // Granular grade/column update (Admin or Teachers on their own unlocked pairs) + scoped real-time broadcast
   app.put("/api/grades", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     try {
@@ -485,12 +449,14 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         return;
       }
 
-      const row = await readSchoolStateRow();
-      if (!row) {
+      const cached = await readSchoolStateParsed<StoredSchoolPayload>();
+      if (!cached) {
         res.status(404).json({ error: "No hay datos base inicializados en el servidor." });
         return;
       }
-      const school = JSON.parse(row.payloadJson) as StoredSchoolPayload;
+      // Clone safely before mutating so in-memory cache stays immutable until DB write succeeds
+      const school = structuredClone(cached.data);
+
       if (auth.user.role !== "administrador") {
         if (
           !auth.user.linkedTeacherId ||
@@ -515,7 +481,11 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       if (!Array.isArray(gb.columns)) gb.columns = [];
       if (!Array.isArray(gb.grades)) gb.grades = [];
 
+      let broadcastAction: "set_grade" | "add_column" | "remove_column" | "toggle_lock";
+      let normalizedValue: number | null | undefined = undefined;
+
       if (action === "add_column") {
+        broadcastAction = "add_column";
         let cfg = gb.columns.find(
           (c) => c.courseId === courseId && c.subjectId === subjectId
         );
@@ -534,7 +504,81 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         const semCfg = cfg.semesters[semKey] ?? { count: 1, lockedIndices: [] };
         semCfg.count = Math.min(20, semCfg.count + 1);
         cfg.semesters[semKey] = semCfg;
+      } else if (action === "remove_column") {
+        broadcastAction = "remove_column";
+        const cfg = gb.columns.find(
+          (c) => c.courseId === courseId && c.subjectId === subjectId
+        );
+        const semKey = String(semester);
+        const semCfg = cfg?.semesters?.[semKey];
+        if (!cfg || !semCfg || semCfg.count <= 1) {
+          res.status(400).json({ error: "No se puede quitar la columna Nota 1." });
+          return;
+        }
+        const lastIdx = semCfg.count - 1;
+        const hasValues = gb.grades.some(
+          (g) =>
+            g.courseId === courseId &&
+            g.subjectId === subjectId &&
+            g.semester === semester &&
+            g.slotIndex === lastIdx &&
+            g.value !== null
+        );
+        if (hasValues) {
+          res.status(400).json({ error: "La última columna tiene calificaciones registradas." });
+          return;
+        }
+        if (
+          auth.user.role !== "administrador" &&
+          Array.isArray(semCfg.lockedIndices) &&
+          semCfg.lockedIndices.includes(lastIdx)
+        ) {
+          res.status(403).json({ error: "Esta columna está bloqueada por Administración." });
+          return;
+        }
+        semCfg.count = lastIdx;
+        semCfg.lockedIndices = (semCfg.lockedIndices ?? []).filter((i) => i < lastIdx);
+      } else if (action === "toggle_lock") {
+        if (auth.user.role !== "administrador") {
+          res.status(403).json({ error: "Solo Administración puede bloquear columnas." });
+          return;
+        }
+        if (
+          typeof slotIndex !== "number" ||
+          !Number.isInteger(slotIndex) ||
+          slotIndex < 0 ||
+          slotIndex > 19
+        ) {
+          res.status(400).json({ error: "Índice de columna inválido." });
+          return;
+        }
+        broadcastAction = "toggle_lock";
+        let cfg = gb.columns.find(
+          (c) => c.courseId === courseId && c.subjectId === subjectId
+        );
+        if (!cfg) {
+          cfg = {
+            courseId,
+            subjectId,
+            semesters: {
+              "1": { count: Math.max(1, slotIndex + 1), lockedIndices: [] },
+              "2": { count: Math.max(1, slotIndex + 1), lockedIndices: [] },
+            },
+          };
+          gb.columns.push(cfg);
+        }
+        const semKey = String(semester);
+        const semCfg = cfg.semesters[semKey] ?? {
+          count: Math.max(1, slotIndex + 1),
+          lockedIndices: [],
+        };
+        const exists = semCfg.lockedIndices.includes(slotIndex);
+        semCfg.lockedIndices = exists
+          ? semCfg.lockedIndices.filter((i) => i !== slotIndex)
+          : [...semCfg.lockedIndices, slotIndex].sort((a, b) => a - b);
+        cfg.semesters[semKey] = semCfg;
       } else if (action === "set_grade") {
+        broadcastAction = "set_grade";
         if (
           typeof studentId !== "string" ||
           typeof slotIndex !== "number" ||
@@ -574,9 +618,11 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
             g.slotIndex === slotIndex
         );
         if (value === null) {
+          normalizedValue = null;
           if (idx >= 0) gb.grades.splice(idx, 1);
         } else {
           const rounded = Math.round(value * 10) / 10;
+          normalizedValue = rounded;
           if (idx >= 0) {
             gb.grades[idx] = { ...gb.grades[idx], value: rounded };
           } else {
@@ -595,7 +641,24 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         return;
       }
 
-      const saved = await writeSchoolStateRow(JSON.stringify(school), auth.user.email);
+      const saved = await writeSchoolStateRow(
+        JSON.stringify(school),
+        auth.user.email,
+        school
+      );
+      broadcastGradeUpdated({
+        action: broadcastAction,
+        courseId,
+        subjectId,
+        semester,
+        studentId: typeof studentId === "string" ? studentId : undefined,
+        slotIndex: typeof slotIndex === "number" ? slotIndex : undefined,
+        value: normalizedValue,
+        version: saved.version,
+        updatedAt: saved.updatedAt,
+        actorUserId: auth.user.id,
+        school,
+      });
       res.json({
         ok: true,
         version: saved.version,
@@ -776,6 +839,7 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         res.status(404).json({ error: "Cuenta no encontrada." });
         return;
       }
+      broadcastUserAccountUpdated({ userId: updated.id, user: updated });
       res.json({ user: updated });
     } catch {
       res.status(500).json({ error: "No se pudo actualizar la cuenta." });
@@ -950,6 +1014,16 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         courseId,
         entries: validatedEntries,
       });
+      const school = await loadStoredSchoolPayload();
+      broadcastAttendanceUpdated({
+        courseId,
+        entries: validatedEntries,
+        recordedByUserId: auth.user.id,
+        recordedByName: auth.user.name,
+        updatedAt: saved.updatedAt,
+        actorUserId: auth.user.id,
+        school,
+      });
       res.json({ ok: true, ...saved });
     } catch {
       res.status(500).json({ error: "No se pudo guardar la asistencia." });
@@ -1091,6 +1165,15 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         scheduledDate,
         status,
       });
+      const school = await loadStoredSchoolPayload();
+      broadcastSupportEvent({
+        kind: "created",
+        courseId: action.courseId,
+        id: action.id,
+        action,
+        actorUserId: auth.user.id,
+        school,
+      });
       res.status(201).json({ action });
     } catch {
       res.status(500).json({ error: "No se pudo registrar la acción." });
@@ -1183,6 +1266,17 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       }
 
       const updated = await updateSupportAction(existing.id, patch);
+      if (updated) {
+        const school = await loadStoredSchoolPayload();
+        broadcastSupportEvent({
+          kind: "updated",
+          courseId: updated.courseId,
+          id: updated.id,
+          action: updated,
+          actorUserId: auth.user.id,
+          school,
+        });
+      }
       res.json({ action: updated });
     } catch {
       res.status(500).json({ error: "No se pudo actualizar el registro." });
@@ -1220,6 +1314,14 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       }
 
       await deleteSupportAction(existing.id);
+      const school = await loadStoredSchoolPayload();
+      broadcastSupportEvent({
+        kind: "deleted",
+        courseId: existing.courseId,
+        id: existing.id,
+        actorUserId: auth.user.id,
+        school,
+      });
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: "No se pudo eliminar el registro." });
@@ -1247,6 +1349,11 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         res.status(404).json({ error: "Cuenta no encontrada." });
         return;
       }
+      broadcastUserAccountUpdated({
+        userId: req.params.id,
+        user: null,
+        deleted: true,
+      });
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: "No se pudo eliminar la cuenta." });
@@ -1312,6 +1419,12 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         color,
         dueDate,
         pinned,
+      });
+      broadcastPersonalNoteEvent({
+        kind: "created",
+        userId: auth.user.id,
+        id: note.id,
+        note,
       });
       res.status(201).json({ note });
     } catch {
@@ -1380,6 +1493,12 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         res.status(404).json({ error: "Nota no encontrada." });
         return;
       }
+      broadcastPersonalNoteEvent({
+        kind: "updated",
+        userId: auth.user.id,
+        id: updated.id,
+        note: updated,
+      });
       res.json({ note: updated });
     } catch {
       res.status(500).json({ error: "No se pudo actualizar la nota." });
@@ -1399,6 +1518,11 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         res.status(404).json({ error: "Nota no encontrada." });
         return;
       }
+      broadcastPersonalNoteEvent({
+        kind: "deleted",
+        userId: auth.user.id,
+        id: req.params.id,
+      });
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: "No se pudo eliminar la nota." });

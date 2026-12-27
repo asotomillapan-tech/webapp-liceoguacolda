@@ -27,6 +27,12 @@ export function isServerlessReadOnly(): boolean {
 }
 
 function createLocalClient(): Client {
+  const customPath = process.env.LOCAL_DB_PATH?.trim();
+  if (customPath) {
+    fs.mkdirSync(path.dirname(path.resolve(customPath)), { recursive: true });
+    currentMode = "local-libsql";
+    return createClient({ url: `file:${path.resolve(customPath)}` });
+  }
   const dataDir = path.resolve(process.cwd(), "data");
   fs.mkdirSync(dataDir, { recursive: true });
   const dbPath = path.join(dataDir, "intranet-guacolda.db");
@@ -338,48 +344,169 @@ export async function checkDbHealth(): Promise<{
   }
 }
 
-export async function readSchoolStateRow(): Promise<{
+interface CachedSchoolStateRow {
+  payloadJson: string;
+  parsed: unknown;
+  version: number;
+  updatedAt: string;
+  updatedBy: string | null;
+  cachedAt: number;
+}
+
+const SCHOOL_STATE_CACHE_TTL_MS = 15_000;
+let schoolStateCache: CachedSchoolStateRow | null = null;
+
+export function clearSchoolStateCache(): void {
+  schoolStateCache = null;
+}
+
+export async function readSchoolStateRow(options?: {
+  bypassCache?: boolean;
+}): Promise<{
   payloadJson: string;
   version: number;
   updatedAt: string;
   updatedBy: string | null;
 } | null> {
+  if (
+    !options?.bypassCache &&
+    schoolStateCache &&
+    Date.now() - schoolStateCache.cachedAt < SCHOOL_STATE_CACHE_TTL_MS
+  ) {
+    return {
+      payloadJson: schoolStateCache.payloadJson,
+      version: schoolStateCache.version,
+      updatedAt: schoolStateCache.updatedAt,
+      updatedBy: schoolStateCache.updatedBy,
+    };
+  }
+
   const db = await ensureDbSchema();
   const res = await db.execute({
     sql: "SELECT payload_json, version, updated_at, updated_by FROM school_state WHERE id = ? LIMIT 1",
     args: ["primary"],
   });
   const row = res.rows[0];
-  if (!row) return null;
-  return {
-    payloadJson: String(row.payload_json),
-    version: Number(row.version ?? 1),
-    updatedAt: String(row.updated_at),
-    updatedBy: row.updated_by ? String(row.updated_by) : null,
+  if (!row) {
+    schoolStateCache = null;
+    return null;
+  }
+
+  const payloadJson = String(row.payload_json);
+  const version = Number(row.version ?? 1);
+  const updatedAt = String(row.updated_at);
+  const updatedBy = row.updated_by ? String(row.updated_by) : null;
+
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(payloadJson);
+  } catch {
+    parsed = null;
+  }
+
+  schoolStateCache = {
+    payloadJson,
+    parsed,
+    version,
+    updatedAt,
+    updatedBy,
+    cachedAt: Date.now(),
   };
+
+  return { payloadJson, version, updatedAt, updatedBy };
+}
+
+export async function readSchoolStateParsed<T = unknown>(options?: {
+  bypassCache?: boolean;
+}): Promise<{
+  data: T;
+  version: number;
+  updatedAt: string;
+  updatedBy: string | null;
+} | null> {
+  if (
+    !options?.bypassCache &&
+    schoolStateCache &&
+    schoolStateCache.parsed !== null &&
+    Date.now() - schoolStateCache.cachedAt < SCHOOL_STATE_CACHE_TTL_MS
+  ) {
+    return {
+      data: schoolStateCache.parsed as T,
+      version: schoolStateCache.version,
+      updatedAt: schoolStateCache.updatedAt,
+      updatedBy: schoolStateCache.updatedBy,
+    };
+  }
+
+  const row = await readSchoolStateRow(options);
+  if (!row || !schoolStateCache || schoolStateCache.parsed === null) {
+    return null;
+  }
+  return {
+    data: schoolStateCache.parsed as T,
+    version: schoolStateCache.version,
+    updatedAt: schoolStateCache.updatedAt,
+    updatedBy: schoolStateCache.updatedBy,
+  };
+}
+
+export async function getSchoolStateVersion(): Promise<number> {
+  if (
+    schoolStateCache &&
+    Date.now() - schoolStateCache.cachedAt < SCHOOL_STATE_CACHE_TTL_MS
+  ) {
+    return schoolStateCache.version;
+  }
+  const db = await ensureDbSchema();
+  const res = await db.execute({
+    sql: "SELECT version FROM school_state WHERE id = ? LIMIT 1",
+    args: ["primary"],
+  });
+  return res.rows[0] ? Number(res.rows[0].version ?? 0) : 0;
 }
 
 export async function writeSchoolStateRow(
   payloadJson: string,
-  updatedBy: string | null
+  updatedBy: string | null,
+  parsedObj?: unknown
 ): Promise<{ version: number; updatedAt: string }> {
   const db = await ensureDbSchema();
   const now = new Date().toISOString();
-  const existing = await readSchoolStateRow();
-  const nextVersion = existing ? existing.version + 1 : 1;
 
-  await db.execute({
+  const res = await db.execute({
     sql: `
       INSERT INTO school_state (id, payload_json, version, updated_at, updated_by)
-      VALUES (?, ?, ?, ?, ?)
+      VALUES (?, ?, 1, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         payload_json = excluded.payload_json,
-        version = excluded.version,
+        version = school_state.version + 1,
         updated_at = excluded.updated_at,
         updated_by = excluded.updated_by
+      RETURNING version, updated_at
     `,
-    args: ["primary", payloadJson, nextVersion, now, updatedBy],
+    args: ["primary", payloadJson, now, updatedBy],
   });
 
-  return { version: nextVersion, updatedAt: now };
+  const version = Number(res.rows[0]?.version ?? 1);
+  const updatedAt = String(res.rows[0]?.updated_at ?? now);
+
+  let parsed = parsedObj;
+  if (parsed === undefined) {
+    try {
+      parsed = JSON.parse(payloadJson);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  schoolStateCache = {
+    payloadJson,
+    parsed: parsed ?? null,
+    version,
+    updatedAt,
+    updatedBy,
+    cachedAt: Date.now(),
+  };
+
+  return { version, updatedAt };
 }

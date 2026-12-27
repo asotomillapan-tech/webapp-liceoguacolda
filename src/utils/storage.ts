@@ -65,7 +65,10 @@ export interface PersistedEnvelope {
  * Pure validator & normalizer for SchoolData loaded from localStorage, IndexedDB, or JSON backup files.
  * Safely migrates legacy schemas (planType -> planTypes, weeklyBlocks -> weeklyHours, missing courseIds).
  */
-export function normalizeSchoolData(raw: unknown): SchoolData | null {
+export function normalizeSchoolData(
+  raw: unknown,
+  options?: { allowEmptyCourses?: boolean }
+): SchoolData | null {
   if (!raw || typeof raw !== "object") return null;
   const parsed = raw as Partial<SchoolData>;
   if (
@@ -141,7 +144,10 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
           c.id.trim()
       )
   );
-  if (validBlocks.length === 0 || rawValidCourses.length === 0) {
+  if (
+    validBlocks.length === 0 ||
+    (!options?.allowEmptyCourses && rawValidCourses.length === 0)
+  ) {
     return null;
   }
 

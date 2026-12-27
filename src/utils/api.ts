@@ -35,6 +35,8 @@ export interface AuthStatusResponse {
 
 export interface SchoolDataRemoteResponse {
   data: SchoolData | null;
+  unchanged?: boolean;
+  scoped?: boolean;
   version: number;
   updatedAt: string | null;
   updatedBy?: string | null;
@@ -129,8 +131,23 @@ export async function logoutSession(): Promise<void> {
   inMemoryToken = null;
 }
 
-export async function fetchRemoteSchoolData(): Promise<SchoolDataRemoteResponse> {
-  const res = await fetch("/api/school-data", {
+export async function fetchRemoteSchoolData(options?: {
+  sinceVersion?: number;
+  fresh?: boolean;
+}): Promise<SchoolDataRemoteResponse> {
+  const qs = new URLSearchParams();
+  if (
+    typeof options?.sinceVersion === "number" &&
+    Number.isInteger(options.sinceVersion) &&
+    options.sinceVersion > 0
+  ) {
+    qs.set("sinceVersion", String(options.sinceVersion));
+  }
+  if (options?.fresh) {
+    qs.set("fresh", "1");
+  }
+  const query = qs.toString();
+  const res = await fetch(`/api/school-data${query ? `?${query}` : ""}`, {
     cache: "no-store",
     headers: getAuthHeaders(),
   });
@@ -158,7 +175,7 @@ export async function saveRemoteGradeMutation(input: {
   courseId: string;
   subjectId: string;
   semester: SemesterNumber;
-  action: "set_grade" | "add_column";
+  action: "set_grade" | "add_column" | "remove_column" | "toggle_lock";
   studentId?: string;
   slotIndex?: number;
   value?: number | null;
