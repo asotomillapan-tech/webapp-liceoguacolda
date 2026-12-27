@@ -258,10 +258,10 @@ export function AppShell({
   }, [menuOpen]);
 
   return (
-    <div className="min-h-screen bg-white text-[#111318] flex flex-col">
+    <div className="min-h-dvh bg-white text-[#111318] flex flex-col">
       {/* Top Editorial Header */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-black/[0.05] safe-pt">
-        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-3 sm:py-3.5 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-black/[0.05] pt-[env(safe-area-inset-top,0px)]">
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             {meta.showBack ? (
               <button
@@ -590,7 +590,7 @@ export function AppShell({
       {/* Mobile Edge-to-Edge Bottom Navigation Bar (< md / 768px) — Zero Clipping on Any Phone */}
       <nav
         aria-label="Navegación móvil"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-black/10 shadow-[0_-8px_24px_rgba(17,19,24,0.06)] safe-pb"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-black/10 shadow-[0_-8px_24px_rgba(17,19,24,0.06)] pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
       >
         <div className="flex items-stretch justify-around px-1 pt-1.5">
           {visibleDockItems.map((item) => {
@@ -616,7 +616,7 @@ export function AppShell({
       {/* Tablet & Desktop Centered Floating Pill Dock (>= md / 768px) — Fits All 6 Items Cleanly at 768px+ */}
       <nav
         aria-label="Navegación principal"
-        className="hidden md:block fixed bottom-4 left-1/2 -translate-x-1/2 z-40 safe-pb max-w-[calc(100vw-24px)]"
+        className="hidden md:block fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)]"
       >
         <div className="flex items-center gap-0.5 lg:gap-1 p-1.5 rounded-full bg-[#F3F4F6]/95 backdrop-blur-md border border-black/8 shadow-[0_12px_36px_rgba(17,19,24,0.12)]">
           {visibleDockItems.map((item) => {

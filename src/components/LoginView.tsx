@@ -72,16 +72,16 @@ export function LoginView({
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F7F9] flex flex-col">
-      {/* Minimal Top Bar */}
-      <header className="w-full max-w-[1200px] mx-auto px-4 sm:px-8 pt-6 pb-2 flex items-center justify-between gap-3 safe-pt">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <GuacoldaCrest variant="shield" className="h-9 w-auto shrink-0" />
+    <div className="min-h-dvh bg-[#F6F7F9] flex flex-col">
+      {/* Minimal Top Bar aligned cleanly with the login card */}
+      <header className="w-full max-w-[960px] mx-auto px-4 sm:px-6 lg:px-0 pt-[calc(1.25rem+env(safe-area-inset-top,0px))] sm:pt-[calc(1.75rem+env(safe-area-inset-top,0px))] pb-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <GuacoldaCrest variant="shield" className="h-9 sm:h-10 w-auto shrink-0" />
           <div className="min-w-0">
             <p className="font-display text-sm sm:text-base font-bold text-[#111318] leading-tight truncate">
               Intranet Liceo Guacolda
             </p>
-            <p className="text-[11px] text-[#6B7280] truncate">
+            <p className="text-[11px] sm:text-xs text-[#6B7280] truncate">
               Chol-Chol · Acceso institucional
             </p>
           </div>
@@ -92,7 +92,7 @@ export function LoginView({
       </header>
 
       {/* Main Split Card */}
-      <main className="flex-1 flex items-center justify-center px-4 sm:px-8 py-6 sm:py-10">
+      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 lg:px-0 py-4 sm:py-8">
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -317,7 +317,7 @@ export function LoginView({
         </motion.div>
       </main>
 
-      <footer className="w-full max-w-[1200px] mx-auto px-4 sm:px-8 pb-6 text-center text-xs text-[#6B7280] safe-pb">
+      <footer className="w-full max-w-[960px] mx-auto px-4 sm:px-6 lg:px-0 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] text-center text-xs text-[#6B7280]">
         Liceo Intercultural Técnico Profesional Guacolda · Chol-Chol
       </footer>
     </div>

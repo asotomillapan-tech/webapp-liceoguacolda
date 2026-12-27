@@ -54,12 +54,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-.safe-pb {
-  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
-}
+@layer utilities {
+  .safe-pb {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+  }
 
-.safe-pt {
-  padding-top: env(safe-area-inset-top);
+  .safe-pt {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
 }
 
 .touch-scroll-x {
