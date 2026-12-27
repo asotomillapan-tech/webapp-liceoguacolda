@@ -3,12 +3,13 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  CalendarCog,
   Check,
   Clock,
   Copy,
+  Download,
   Plus,
   Trash2,
+  Upload,
 } from "lucide-react";
 import {
   BlockKind,
@@ -19,7 +20,6 @@ import {
   TimeBlock,
 } from "../types/schedule";
 import {
-  buildGuacoldaWeeklyScheduleBlocks,
   getAllBlocksSortedForDay,
   getBlockOrderForDay,
   getBlockScheduleForDay,
@@ -30,6 +30,11 @@ import {
   shiftTimeString,
   updateBlockDaySchedule,
 } from "../utils/schedulerRules";
+import {
+  getBellScheduleExportFilename,
+  parseBellScheduleImportJson,
+  serializeBellScheduleBackup,
+} from "../utils/bellScheduleBackup";
 
 interface BellScheduleViewProps {
   data: SchoolData;
@@ -71,7 +76,12 @@ export function BellScheduleView({
   const [copySourceDay, setCopySourceDay] = useState<DayOfWeek>("lunes");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmApplyWeek, setConfirmApplyWeek] = useState(false);
-  const [confirmPreset, setConfirmPreset] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{
+    filename: string;
+    blocks: TimeBlock[];
+    warnings: string[];
+  } | null>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
 
   const [newLabel, setNewLabel] = useState("Bloque 6");
   const [newStart, setNewStart] = useState("15:05");
@@ -304,13 +314,58 @@ export function BellScheduleView({
     );
   };
 
-  const handleApplyGuacoldaPreset = () => {
+  const handleExportSchedule = () => {
     setBlockError(null);
-    setConfirmPreset(false);
-    setConfirmApplyWeek(false);
-    onUpdateBlocks(buildGuacoldaWeeklyScheduleBlocks());
+    const json = serializeBellScheduleBackup(data);
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = getBellScheduleExportFilename(data.academicYear);
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
     showInlineFeedback(
-      "Jornada diferenciada Lun–Vie cargada. Puedes ajustar cada día de forma independiente."
+      `Jornada exportada (${sortedGlobal.length} bloques con horarios Lun–Vie).`
+    );
+  };
+
+  const handleImportFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBlockError(null);
+    setConfirmApplyWeek(false);
+    try {
+      const text = await file.text();
+      const result = parseBellScheduleImportJson(text);
+      if (!result.ok) {
+        setPendingImport(null);
+        setBlockError(result.error);
+        return;
+      }
+      setPendingImport({
+        filename: file.name,
+        blocks: result.blocks,
+        warnings: result.warnings,
+      });
+    } catch {
+      setPendingImport(null);
+      setBlockError("No se pudo leer el archivo seleccionado.");
+    }
+  };
+
+  const handleConfirmImport = () => {
+    if (!pendingImport) return;
+    const count = pendingImport.blocks.length;
+    onUpdateBlocks(pendingImport.blocks);
+    setPendingImport(null);
+    setBlockError(null);
+    showInlineFeedback(
+      `Jornada importada correctamente (${count} bloques aplicados).`
     );
   };
 
@@ -613,23 +668,38 @@ export function BellScheduleView({
             <span>Ordenar por hora</span>
           </button>
 
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportFileChange}
+            className="sr-only"
+            aria-label="Seleccionar archivo JSON de jornada escolar"
+          />
+
           <button
             type="button"
-            onClick={() => {
-              setConfirmPreset((v) => !v);
-              setConfirmApplyWeek(false);
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FDF2F2] border border-[#FECACA] hover:bg-[#FCE5E5] text-xs font-semibold text-[#A5000E] transition-colors whitespace-nowrap"
+            onClick={() => importInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
           >
-            <CalendarCog className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Cargar jornada Lun–Vie</span>
+            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Importar jornada</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportSchedule}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#111318] hover:bg-[#262932] text-xs font-semibold text-white transition-colors whitespace-nowrap"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Exportar jornada</span>
           </button>
 
           <button
             type="button"
             onClick={() => {
               setConfirmApplyWeek((v) => !v);
-              setConfirmPreset(false);
+              setPendingImport(null);
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-medium text-slate-600 hover:text-[#111318] transition-colors whitespace-nowrap"
           >
@@ -672,48 +742,60 @@ export function BellScheduleView({
         </div>
       )}
 
-      {/* Inline Confirmation: Official Liceo Guacolda Weekly Preset */}
-      {confirmPreset && (
+      {/* Inline Confirmation: Import Bell Schedule JSON */}
+      {pendingImport && (
         <div
           role="alertdialog"
-          aria-label="Confirmar carga de jornada semanal del establecimiento"
-          className="rounded-2xl border border-[#FECACA] bg-[#FDF2F2] px-4 py-3.5 text-xs text-[#7F1D1D] space-y-2.5"
+          aria-label="Confirmar importación de jornada escolar"
+          className="rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] px-4 py-3.5 text-xs text-slate-800 space-y-2.5"
         >
           <p className="font-bold text-[#111318]">
-            Cargar estructura semanal del establecimiento (cada día queda editable):
+            Confirmar importación desde{" "}
+            <span className="font-mono text-[11px]">{pendingImport.filename}</span>
           </p>
-          <ul className="space-y-1 text-[11px] font-mono tabular-nums text-[#4B5563]">
-            <li>
-              <strong className="font-sans text-[#111318]">Lunes (09:55–16:30):</strong>{" "}
-              B1 · Recreo · B2 · Almuerzo · B3 · Recreo · B4 (4 blq.)
-            </li>
-            <li>
-              <strong className="font-sans text-[#111318]">Mar y Mié (08:15–16:25):</strong>{" "}
-              B1 · Recreo · B2 · Recreo · B3 · Almuerzo · B4 · Recreo · B5 (5 blq.)
-            </li>
-            <li>
-              <strong className="font-sans text-[#111318]">Jueves (08:15–14:50):</strong>{" "}
-              B1 · Recreo · B2 · Recreo · B3 · Almuerzo · B4 (4 blq.)
-            </li>
-            <li>
-              <strong className="font-sans text-[#111318]">Viernes (08:15–12:45):</strong>{" "}
-              B1 · Recreo · B2 · Recreo · B3 (3 blq.)
-            </li>
+          <p className="text-[11px] text-slate-600">
+            Se reemplazarán los bloques actuales por{" "}
+            <strong>
+              {pendingImport.blocks.length} bloques (
+              {pendingImport.blocks.filter((b) => b.kind === "class").length} de clase,{" "}
+              {pendingImport.blocks.filter((b) => b.kind !== "class").length} pausas)
+            </strong>{" "}
+            conservando el horario y orden individual de cada día:
+          </p>
+          <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1 text-[11px] font-mono tabular-nums text-slate-600">
+            {DAYS_OF_WEEK.map((d) => {
+              const span = getDayTimeSpan(pendingImport.blocks, d.id);
+              return (
+                <li key={d.id}>
+                  <strong className="font-sans text-[#111318]">{d.label}:</strong>{" "}
+                  {span
+                    ? `${span.startTime}–${span.endTime} (${span.classBlockCount} blq.)`
+                    : "Sin jornada"}
+                </li>
+              );
+            })}
           </ul>
+          {pendingImport.warnings.length > 0 && (
+            <ul className="list-disc pl-5 text-[11px] text-amber-800 space-y-0.5">
+              {pendingImport.warnings.map((w, idx) => (
+                <li key={idx}>{w}</li>
+              ))}
+            </ul>
+          )}
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             <button
               type="button"
-              onClick={() => setConfirmPreset(false)}
+              onClick={() => setPendingImport(null)}
               className="px-3 py-1.5 rounded-lg bg-white border border-black/10 text-[#374151] font-semibold hover:bg-slate-50"
             >
               Cancelar
             </button>
             <button
               type="button"
-              onClick={handleApplyGuacoldaPreset}
-              className="px-3 py-1.5 rounded-lg bg-[#A5000E] text-white font-semibold hover:bg-[#8C000C]"
+              onClick={handleConfirmImport}
+              className="px-3 py-1.5 rounded-lg bg-[#111318] text-white font-semibold hover:bg-[#262932]"
             >
-              Aplicar estructura Lun–Vie
+              Aplicar jornada importada
             </button>
           </div>
         </div>
