@@ -3,7 +3,10 @@ import { BrowserRouter } from "react-router-dom";
 import { MotionConfig } from "motion/react";
 import { registerSW } from "virtual:pwa-register";
 import App from "./App.tsx";
+import { initPreventMobileZoom } from "./utils/preventMobileZoom.ts";
 import "./index.css";
+
+initPreventMobileZoom();
 
 if (typeof window !== "undefined" && "serviceWorker" in navigator) {
   registerSW({
