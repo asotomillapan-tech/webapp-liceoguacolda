@@ -72,6 +72,21 @@ function formatDateTimeEs(iso: string): string {
   }
 }
 
+function getChileIsoDay(iso: string): string {
+  try {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return iso.slice(0, 10);
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Santiago",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(dt);
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
 interface NotificationBellDrawerProps {
   notifications: InstitutionalNotification[];
   calendarEvents: AcademicCalendarEvent[];
@@ -162,6 +177,20 @@ export function NotificationBellDrawer({
     () => notifications.filter((n) => !n.isRead).length,
     [notifications]
   );
+
+  const { todayNotifications, earlierNotifications } = useMemo(() => {
+    const todayList: InstitutionalNotification[] = [];
+    const earlierList: InstitutionalNotification[] = [];
+    for (const item of notifications) {
+      const refIso = item.dispatchedAt || item.scheduledFor;
+      if (getChileIsoDay(refIso) >= effectiveToday) {
+        todayList.push(item);
+      } else {
+        earlierList.push(item);
+      }
+    }
+    return { todayNotifications: todayList, earlierNotifications: earlierList };
+  }, [notifications, effectiveToday]);
 
   const todayAlertsCount = useMemo(() => {
     const todayNotes = duePersonalNotes.filter(
@@ -403,123 +432,229 @@ export function NotificationBellDrawer({
             </div>
 
             {/* Feed */}
-            <div className="max-h-[380px] overflow-y-auto divide-y divide-black/6 px-2 py-1">
-              {/* Institutional notifications */}
+            <div className="max-h-[400px] overflow-y-auto px-2 py-2 space-y-2.5">
+              {/* Institutional notifications grouped into Hoy / Anteriores */}
               {(filter === "todas" || filter === "avisos") &&
-                notifications.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => void handleMarkRead(item.id)}
-                    className={`w-full text-left px-3 py-2.5 rounded-2xl transition-colors hover:bg-[#F6F7F9] ${
-                      !item.isRead ? "bg-[#FDF2F2]/60" : ""
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-[10px] font-semibold text-[#A5000E]">
-                        {NOTIFICATION_CATEGORY_LABELS[item.category]} ·{" "}
-                        {item.createdByName}
+                todayNotifications.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="px-2.5 pt-0.5 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[#6B7280]">
+                        Hoy
                       </span>
-                      <span className="font-mono tabular-nums text-[10px] text-[#6B7280] shrink-0">
-                        {formatDateTimeEs(item.dispatchedAt || item.scheduledFor)}
+                      <span className="font-mono tabular-nums text-[10px] text-[#9CA3AF]">
+                        {todayNotifications.length}
                       </span>
                     </div>
-                    <p
-                      className={`text-xs mt-0.5 ${
-                        !item.isRead
-                          ? "font-bold text-[#111318]"
-                          : "font-semibold text-[#374151]"
-                      }`}
-                    >
-                      {item.title}
-                    </p>
-                    <p className="text-[11px] text-[#4B5563] mt-0.5 leading-relaxed">
-                      {item.body}
-                    </p>
-                  </button>
-                ))}
+                    <div className="space-y-1">
+                      {todayNotifications.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => void handleMarkRead(item.id)}
+                          className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors ${
+                            !item.isRead
+                              ? "bg-[#FDF2F2]/75 ring-1 ring-inset ring-[#FECACA]/70 hover:bg-[#FDF2F2]"
+                              : "hover:bg-[#F6F7F9]"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-[10px] font-semibold text-[#A5000E] truncate">
+                              {!item.isRead ? "Nueva · " : ""}
+                              {NOTIFICATION_CATEGORY_LABELS[item.category]} ·{" "}
+                              {item.createdByName}
+                            </span>
+                            <span className="font-mono tabular-nums text-[10px] text-[#6B7280] shrink-0">
+                              {formatDateTimeEs(item.dispatchedAt || item.scheduledFor)}
+                            </span>
+                          </div>
+                          <p
+                            className={`text-xs mt-0.5 ${
+                              !item.isRead
+                                ? "font-bold text-[#111318]"
+                                : "font-semibold text-[#374151]"
+                            }`}
+                          >
+                            {item.title}
+                          </p>
+                          <p className="text-[11px] text-[#4B5563] mt-0.5 leading-relaxed">
+                            {item.body}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {(filter === "todas" || filter === "avisos") &&
+                earlierNotifications.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="px-2.5 pt-1 flex items-center justify-between border-t border-black/6">
+                      <span className="text-[11px] font-semibold text-[#6B7280]">
+                        Anteriores
+                      </span>
+                      <span className="font-mono tabular-nums text-[10px] text-[#9CA3AF]">
+                        {earlierNotifications.length}
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      {earlierNotifications.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => void handleMarkRead(item.id)}
+                          className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors ${
+                            !item.isRead
+                              ? "bg-[#FDF2F2]/70 ring-1 ring-inset ring-[#FECACA]/60 hover:bg-[#FDF2F2]"
+                              : "hover:bg-[#F6F7F9]"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-[10px] font-semibold text-[#6B7280] truncate">
+                              {!item.isRead ? (
+                                <span className="text-[#A5000E]">Nueva · </span>
+                              ) : null}
+                              {NOTIFICATION_CATEGORY_LABELS[item.category]} ·{" "}
+                              {item.createdByName}
+                            </span>
+                            <span className="font-mono tabular-nums text-[10px] text-[#6B7280] shrink-0">
+                              {formatDateTimeEs(item.dispatchedAt || item.scheduledFor)}
+                            </span>
+                          </div>
+                          <p
+                            className={`text-xs mt-0.5 ${
+                              !item.isRead
+                                ? "font-bold text-[#111318]"
+                                : "font-medium text-[#374151]"
+                            }`}
+                          >
+                            {item.title}
+                          </p>
+                          <p className="text-[11px] text-[#4B5563] mt-0.5 leading-relaxed">
+                            {item.body}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
               {/* Upcoming Academic Calendar events */}
               {(filter === "todas" || filter === "calendario") &&
-                upcomingCalendarAlerts.map((ev) => (
-                  <button
-                    key={`cal-${ev.id}`}
-                    type="button"
-                    onClick={() => {
-                      setOpen(false);
-                      navigate("/calendario");
-                    }}
-                    className="w-full text-left px-3 py-2.5 rounded-2xl hover:bg-[#F6F7F9] transition-colors"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-[#6B7280]">
-                      <span className="inline-flex items-center gap-1 font-semibold text-[#92400E]">
-                        <CalendarDays className="h-3 w-3" aria-hidden="true" />
-                        <span>{ACADEMIC_EVENT_KIND_LABELS[ev.kind]}</span>
-                      </span>
-                      <span className="font-mono tabular-nums font-semibold text-[#111318]">
-                        {ev.startDate <= effectiveToday
-                          ? "Hoy"
-                          : formatShortDateEs(ev.startDate)}
-                      </span>
-                    </div>
-                    <p className="text-xs font-bold text-[#111318] mt-0.5">
-                      {ev.title}
-                    </p>
-                    {ev.description && (
-                      <p className="text-[11px] text-[#4B5563] mt-0.5 line-clamp-2">
-                        {ev.description}
-                      </p>
+                upcomingCalendarAlerts.length > 0 && (
+                  <div className="space-y-1">
+                    {filter === "todas" && (
+                      <div className="px-2.5 pt-1 flex items-center justify-between border-t border-black/6">
+                        <span className="text-[11px] font-semibold text-[#6B7280]">
+                          Calendario próximo
+                        </span>
+                        <span className="font-mono tabular-nums text-[10px] text-[#9CA3AF]">
+                          {upcomingCalendarAlerts.length}
+                        </span>
+                      </div>
                     )}
-                  </button>
-                ))}
+                    <div className="space-y-1">
+                      {upcomingCalendarAlerts.map((ev) => (
+                        <button
+                          key={`cal-${ev.id}`}
+                          type="button"
+                          onClick={() => {
+                            setOpen(false);
+                            navigate(
+                              `/calendario?date=${encodeURIComponent(ev.startDate)}`
+                            );
+                          }}
+                          className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[#F6F7F9] transition-colors"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[10px] text-[#6B7280]">
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#92400E]">
+                              <CalendarDays className="h-3 w-3" aria-hidden="true" />
+                              <span>{ACADEMIC_EVENT_KIND_LABELS[ev.kind]}</span>
+                            </span>
+                            <span className="font-mono tabular-nums font-semibold text-[#111318]">
+                              {ev.startDate <= effectiveToday
+                                ? "Hoy"
+                                : formatShortDateEs(ev.startDate)}
+                            </span>
+                          </div>
+                          <p className="text-xs font-bold text-[#111318] mt-0.5">
+                            {ev.title}
+                          </p>
+                          {ev.description && (
+                            <p className="text-[11px] text-[#4B5563] mt-0.5 line-clamp-2">
+                              {ev.description}
+                            </p>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
               {/* Personal note reminders */}
               {(filter === "todas" || filter === "notas") &&
-                duePersonalNotes.map((note) => {
-                  const isOverdue = Boolean(note.dueDate && note.dueDate < effectiveToday);
-                  const isToday = note.dueDate === effectiveToday;
-                  return (
-                    <button
-                      key={`note-${note.id}`}
-                      type="button"
-                      onClick={() => {
-                        setOpen(false);
-                        navigate("/");
-                      }}
-                      className="w-full text-left px-3 py-2.5 rounded-2xl hover:bg-[#F6F7F9] transition-colors"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[10px]">
-                        <span className="inline-flex items-center gap-1 font-semibold text-[#4B5563]">
-                          <StickyNote className="h-3 w-3" aria-hidden="true" />
-                          <span>Mi recordatorio personal</span>
+                duePersonalNotes.length > 0 && (
+                  <div className="space-y-1">
+                    {filter === "todas" && (
+                      <div className="px-2.5 pt-1 flex items-center justify-between border-t border-black/6">
+                        <span className="text-[11px] font-semibold text-[#6B7280]">
+                          Tus recordatorios
                         </span>
-                        <span
-                          className={`font-mono tabular-nums font-semibold ${
-                            isOverdue
-                              ? "text-[#A5000E]"
-                              : isToday
-                                ? "text-[#B45309]"
-                                : "text-[#4B5563]"
-                          }`}
-                        >
-                          {isOverdue
-                            ? `Vencido · ${formatShortDateEs(note.dueDate!)}`
-                            : isToday
-                              ? "Hoy"
-                              : formatShortDateEs(note.dueDate!)}
+                        <span className="font-mono tabular-nums text-[10px] text-[#9CA3AF]">
+                          {duePersonalNotes.length}
                         </span>
                       </div>
-                      <p className="text-xs font-bold text-[#111318] mt-0.5">
-                        {note.title}
-                      </p>
-                      {note.content && (
-                        <p className="text-[11px] text-[#4B5563] mt-0.5 line-clamp-2">
-                          {note.content}
-                        </p>
-                      )}
-                    </button>
-                  );
-                })}
+                    )}
+                    <div className="space-y-1">
+                      {duePersonalNotes.map((note) => {
+                        const isOverdue = Boolean(
+                          note.dueDate && note.dueDate < effectiveToday
+                        );
+                        const isToday = note.dueDate === effectiveToday;
+                        return (
+                          <button
+                            key={`note-${note.id}`}
+                            type="button"
+                            onClick={() => {
+                              setOpen(false);
+                              navigate("/?panel=notas");
+                            }}
+                            className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[#F6F7F9] transition-colors"
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[10px]">
+                              <span className="inline-flex items-center gap-1 font-semibold text-[#4B5563]">
+                                <StickyNote className="h-3 w-3" aria-hidden="true" />
+                                <span>Mi nota personal</span>
+                              </span>
+                              <span
+                                className={`font-mono tabular-nums font-semibold ${
+                                  isOverdue
+                                    ? "text-[#A5000E]"
+                                    : isToday
+                                      ? "text-[#B45309]"
+                                      : "text-[#4B5563]"
+                                }`}
+                              >
+                                {isOverdue
+                                  ? `Vencido · ${formatShortDateEs(note.dueDate!)}`
+                                  : isToday
+                                    ? "Hoy"
+                                    : formatShortDateEs(note.dueDate!)}
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-[#111318] mt-0.5">
+                              {note.title}
+                            </p>
+                            {note.content && (
+                              <p className="text-[11px] text-[#4B5563] mt-0.5 line-clamp-2">
+                                {note.content}
+                              </p>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
               {/* Empty state */}
               {((filter === "todas" &&

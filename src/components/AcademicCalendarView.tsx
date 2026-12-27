@@ -1,4 +1,5 @@
-import { FormEvent, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   CalendarDays,
@@ -156,12 +157,26 @@ export function AcademicCalendarView({
   onCalendarChanged,
   onNotify,
 }: AcademicCalendarViewProps) {
+  const [searchParams] = useSearchParams();
+  const requestedDate = searchParams.get("date");
+  const validRequestedDate =
+    requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
+      ? requestedDate
+      : null;
+
   const effectiveToday = todayIso || getLocalChileTodayIso();
+  const initialDate = validRequestedDate || effectiveToday;
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
-    effectiveToday.slice(0, 7)
+    initialDate.slice(0, 7)
   );
-  const [selectedDate, setSelectedDate] = useState<string>(effectiveToday);
+  const [selectedDate, setSelectedDate] = useState<string>(initialDate);
   const [filterKind, setFilterKind] = useState<EventFilter>("todos");
+
+  useEffect(() => {
+    if (!validRequestedDate) return;
+    setSelectedDate(validRequestedDate);
+    setSelectedMonth(validRequestedDate.slice(0, 7));
+  }, [validRequestedDate]);
 
   // Settings editor modal
   const [settingsOpen, setSettingsOpen] = useState(false);

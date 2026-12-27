@@ -6,7 +6,6 @@ import {
   EyeOff,
   Lock,
   Mail,
-  ShieldCheck,
   UserCheck,
 } from "lucide-react";
 import {
@@ -98,32 +97,31 @@ export function LoginView({
           className="w-full max-w-[960px] grid grid-cols-1 lg:grid-cols-12 rounded-[28px] bg-white border border-black/8 overflow-hidden shadow-[0_24px_60px_rgba(17,19,24,0.08)]"
         >
           {/* Left Institutional Panel */}
-          <div className="lg:col-span-5 bg-[#111318] text-white p-7 sm:p-9 flex flex-col justify-between gap-8 relative overflow-hidden">
+          <div className="lg:col-span-5 bg-[#111318] text-white p-5 sm:p-8 lg:p-9 flex flex-col justify-between gap-4 sm:gap-7 relative overflow-hidden">
             <div
               aria-hidden="true"
               className="absolute -right-14 -bottom-14 h-56 w-56 rounded-full bg-[#A5000E]/25 blur-2xl pointer-events-none"
             />
-            <div className="relative z-10 space-y-5">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-[11px] font-medium text-white/90">
-                <ShieldCheck className="h-3.5 w-3.5 text-[#FCA5A5]" aria-hidden="true" />
-                <span>Cuentas gestionadas por Administración</span>
-              </div>
-              <div className="space-y-2">
-                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight leading-tight">
+            <div className="relative z-10 space-y-2.5 sm:space-y-4">
+              <p className="text-[11px] font-medium tracking-wide text-[#FCA5A5]">
+                Acceso gestionado por Administración · Chol-Chol
+              </p>
+              <div className="space-y-1.5 sm:space-y-2.5">
+                <h1 className="font-display text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight leading-tight text-balance">
                   Intranet Liceo Guacolda
                 </h1>
-                <p className="text-sm text-white/72 leading-relaxed">
-                  Plataforma integrada de horarios escolares (42 hrs), registro de
-                  calificaciones, seguimiento del Decreto de Evaluación y estadísticas por curso.
+                <p className="text-xs sm:text-sm text-white/75 leading-relaxed">
+                  Horarios escolares (42 hrs), asistencia mensual, calificaciones,
+                  seguimiento Decreto 67 y calendario académico en tiempo real.
                 </p>
               </div>
             </div>
 
-            <div className="relative z-10 space-y-3 pt-4 border-t border-white/10 text-xs text-white/75">
+            <div className="hidden sm:block relative z-10 pt-4 border-t border-white/10 text-xs text-white/72">
               <div className="flex items-start gap-2.5">
                 <UserCheck className="h-4 w-4 text-[#FCA5A5] shrink-0 mt-0.5" aria-hidden="true" />
-                <p className="text-white/72 leading-relaxed">
-                  El acceso es exclusivo para docentes, inspectores, convivencia educativa y
+                <p className="leading-relaxed">
+                  Uso exclusivo para docentes, inspectores, convivencia educativa y
                   directivos registrados por Coordinación Técnico Pedagógica.
                 </p>
               </div>
@@ -131,7 +129,7 @@ export function LoginView({
           </div>
 
           {/* Right Form Panel */}
-          <div className="lg:col-span-7 p-7 sm:p-10 flex flex-col justify-center">
+          <div className="lg:col-span-7 p-5 sm:p-8 lg:p-10 flex flex-col justify-center">
             {statusError ? (
               <div className="space-y-4">
                 <div className="rounded-2xl bg-[#FDF2F2] border border-[#FECACA] p-4 flex items-start gap-3 text-xs text-[#991B1B]">

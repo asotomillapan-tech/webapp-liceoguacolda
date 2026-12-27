@@ -675,11 +675,11 @@ export function GradesView({
               </div>
 
               <div className="rounded-2xl border border-black/8 bg-white overflow-hidden">
-                <div className="overflow-x-auto touch-scroll-x">
+                <div className="max-h-[68vh] overflow-auto touch-scroll-x">
                   <table className="w-full border-collapse text-left min-w-[640px]">
                     <thead>
                       <tr className="bg-[#F6F7F9] border-b border-black/8 text-xs font-semibold text-[#4B5563]">
-                        <th className="sticky left-0 z-10 bg-[#F6F7F9] px-3 sm:px-4 py-3 min-w-[155px] sm:min-w-[240px]">
+                        <th className="sticky top-0 left-0 z-30 bg-[#F6F7F9] px-3 sm:px-4 py-3 min-w-[155px] sm:min-w-[240px] shadow-[1px_0_0_rgba(17,19,24,0.08)]">
                           Estudiante
                         </th>
                         {Array.from({ length: colConfig.count }, (_, idx) => {
@@ -704,7 +704,7 @@ export function GradesView({
                           return (
                             <th
                               key={idx}
-                              className="px-2.5 py-2.5 text-center min-w-[96px] border-l border-black/6"
+                              className="sticky top-0 z-20 bg-[#F6F7F9] px-2.5 py-2.5 text-center min-w-[96px] border-l border-black/6"
                             >
                               <div className="flex items-center justify-center gap-1.5">
                                 <span className="whitespace-nowrap">
@@ -758,13 +758,13 @@ export function GradesView({
                             </th>
                           );
                         })}
-                        <th className="px-3 py-3 text-center min-w-[82px] border-l border-black/8">
+                        <th className="sticky top-0 z-20 bg-[#F6F7F9] px-3 py-3 text-center min-w-[82px] border-l border-black/8">
                           Prom. S1
                         </th>
-                        <th className="px-3 py-3 text-center min-w-[82px] border-l border-black/6">
+                        <th className="sticky top-0 z-20 bg-[#F6F7F9] px-3 py-3 text-center min-w-[82px] border-l border-black/6">
                           Prom. S2
                         </th>
-                        <th className="px-3 py-3 text-center min-w-[92px] border-l border-black/8 bg-[#EFEFF2] text-[#111318]">
+                        <th className="sticky top-0 z-20 px-3 py-3 text-center min-w-[92px] border-l border-black/8 bg-[#EFEFF2] text-[#111318]">
                           Prom. Final
                         </th>
                       </tr>
@@ -808,8 +808,8 @@ export function GradesView({
                           );
 
                           return (
-                            <tr key={student.id} className="hover:bg-[#F9FAFB]">
-                              <td className="sticky left-0 z-10 bg-white px-3 sm:px-4 py-2.5 text-[11.5px] sm:text-xs font-medium text-[#111318] max-w-[165px] sm:max-w-none truncate sm:whitespace-nowrap">
+                            <tr key={student.id} className="group hover:bg-[#F9FAFB] transition-colors">
+                              <td className="sticky left-0 z-10 bg-white group-hover:bg-[#F9FAFB] transition-colors px-3 sm:px-4 py-2.5 text-[11.5px] sm:text-xs font-medium text-[#111318] max-w-[165px] sm:max-w-none truncate sm:whitespace-nowrap shadow-[1px_0_0_rgba(17,19,24,0.08)]">
                                 {formatStudentFullName(student)}
                               </td>
                               {Array.from({ length: colConfig.count }, (_, idx) => {
@@ -942,18 +942,18 @@ export function GradesView({
           </div>
 
           <div className="rounded-2xl border border-black/8 bg-white overflow-hidden">
-            <div className="overflow-x-auto touch-scroll-x">
+            <div className="max-h-[68vh] overflow-auto touch-scroll-x">
               <table className="w-full border-collapse text-left min-w-[780px]">
                 <thead>
                   <tr className="bg-[#F6F7F9] border-b border-black/8 text-[11px] font-semibold text-[#4B5563]">
-                    <th className="sticky left-0 z-10 bg-[#F6F7F9] px-2.5 sm:px-3 py-2.5 min-w-[138px] sm:min-w-[195px]">
+                    <th className="sticky top-0 left-0 z-30 bg-[#F6F7F9] px-2.5 sm:px-3 py-2.5 min-w-[138px] sm:min-w-[195px] shadow-[1px_0_0_rgba(17,19,24,0.08)]">
                       Estudiante
                     </th>
                     {courseSummaryData.subjects.map((subj) => (
                       <th
                         key={subj.id}
                         title={subj.name}
-                        className="px-1.5 py-2 text-center min-w-[46px] border-l border-black/6"
+                        className="sticky top-0 z-20 bg-[#F6F7F9] px-1.5 py-2 text-center min-w-[46px] border-l border-black/6"
                       >
                         <span className="block font-mono text-[11px] text-[#111318]">
                           {subj.code}
@@ -963,10 +963,10 @@ export function GradesView({
                         </span>
                       </th>
                     ))}
-                    <th className="px-2 py-2.5 text-center min-w-[64px] border-l border-black/8 bg-[#EFEFF2] text-[#111318]">
+                    <th className="sticky top-0 z-20 px-2 py-2.5 text-center min-w-[64px] border-l border-black/8 bg-[#EFEFF2] text-[#111318]">
                       Prom.
                     </th>
-                    <th className="px-2.5 py-2.5 text-left min-w-[138px] border-l border-black/8">
+                    <th className="sticky top-0 z-20 bg-[#F6F7F9] px-2.5 py-2.5 text-left min-w-[138px] border-l border-black/8">
                       Estado
                     </th>
                   </tr>
@@ -986,9 +986,9 @@ export function GradesView({
                       <tr
                         key={summary.student.id}
                         onClick={() => setInspectStudent(summary)}
-                        className="hover:bg-[#F9FAFB] cursor-pointer transition-colors"
+                        className="group hover:bg-[#F9FAFB] cursor-pointer transition-colors"
                       >
-                        <td className="sticky left-0 z-10 bg-white px-2.5 sm:px-3 py-2.5 text-[11px] sm:text-[11.5px] font-medium text-[#111318] max-w-[148px] sm:max-w-none truncate sm:whitespace-nowrap">
+                        <td className="sticky left-0 z-10 bg-white group-hover:bg-[#F9FAFB] transition-colors px-2.5 sm:px-3 py-2.5 text-[11px] sm:text-[11.5px] font-medium text-[#111318] max-w-[148px] sm:max-w-none truncate sm:whitespace-nowrap shadow-[1px_0_0_rgba(17,19,24,0.08)]">
                           {formatStudentFullName(summary.student)}
                         </td>
                         {summary.subjects.map((entry) => (
@@ -1051,15 +1051,15 @@ export function GradesView({
           </div>
 
           <div className="rounded-2xl border border-black/8 bg-white overflow-hidden">
-            <div className="overflow-x-auto">
+            <div className="max-h-[68vh] overflow-auto touch-scroll-x">
               <table className="w-full border-collapse text-left min-w-[600px]">
                 <thead>
                   <tr className="bg-[#F6F7F9] border-b border-black/8 text-xs font-semibold text-[#4B5563]">
-                    <th className="px-4 py-3 w-12 text-center">#</th>
-                    <th className="px-4 py-3">Apellido Paterno</th>
-                    <th className="px-4 py-3">Apellido Materno</th>
-                    <th className="px-4 py-3">Nombres</th>
-                    <th className="px-4 py-3 text-right">Acciones</th>
+                    <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 w-12 text-center">#</th>
+                    <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3">Apellido Paterno</th>
+                    <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3">Apellido Materno</th>
+                    <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3">Nombres</th>
+                    <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-right">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-black/6 text-xs">

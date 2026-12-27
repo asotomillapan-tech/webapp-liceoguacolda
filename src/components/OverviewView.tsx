@@ -1,5 +1,5 @@
 import { Dispatch, SetStateAction, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion } from "motion/react";
 import {
   AlertTriangle,
@@ -17,6 +17,7 @@ import {
   FileSpreadsheet,
   HardDrive,
   HeartHandshake,
+  StickyNote,
   UserCheck,
   Users,
 } from "lucide-react";
@@ -77,17 +78,53 @@ interface OverviewViewProps {
   onNotify?: (msg: string) => void;
 }
 
-const BENTO_PALETTE: Array<{
-  bg: string;
-  text: string;
-  motif: "pie" | "bars" | "cross" | "arc" | "orbit";
-}> = [
-  { bg: "bg-[#F66363]", text: "text-white", motif: "pie" },
-  { bg: "bg-[#EAEF5E]", text: "text-[#111318]", motif: "bars" },
-  { bg: "bg-[#74D1FA]", text: "text-[#111318]", motif: "cross" },
-  { bg: "bg-[#9D7CF6]", text: "text-white", motif: "arc" },
-  { bg: "bg-[#87E8A5]", text: "text-[#111318]", motif: "orbit" },
-];
+const SPECIALTY_THEME: Record<
+  SpecialtyType,
+  {
+    kickerColor: string;
+    cardClass: string;
+    titleClass: string;
+    metaClass: string;
+  }
+> = {
+  plan_general: {
+    kickerColor: "text-[#FCA5A5]",
+    cardClass:
+      "bg-[#111318] border border-[#111318] hover:bg-[#1A1D25]",
+    titleClass: "text-white",
+    metaClass: "text-white/75",
+  },
+  gastronomia_cocina: {
+    kickerColor: "text-[#9A3412]",
+    cardClass:
+      "bg-white border border-black/8 hover:border-black/20 hover:bg-[#FAFAFB]",
+    titleClass: "text-[#111318]",
+    metaClass: "text-[#6B7280]",
+  },
+  atencion_enfermeria: {
+    kickerColor: "text-[#1D4ED8]",
+    cardClass:
+      "bg-white border border-black/8 hover:border-black/20 hover:bg-[#FAFAFB]",
+    titleClass: "text-[#111318]",
+    metaClass: "text-[#6B7280]",
+  },
+  administracion_rrhh: {
+    kickerColor: "text-[#4B5563]",
+    cardClass:
+      "bg-white border border-black/8 hover:border-black/20 hover:bg-[#FAFAFB]",
+    titleClass: "text-[#111318]",
+    metaClass: "text-[#6B7280]",
+  },
+  atencion_parvulos: {
+    kickerColor: "text-[#15803D]",
+    cardClass:
+      "bg-white border border-black/8 hover:border-black/20 hover:bg-[#FAFAFB]",
+    titleClass: "text-[#111318]",
+    metaClass: "text-[#6B7280]",
+  },
+};
+
+type WorkspacePanelId = "notas" | "seguimiento" | "calendario";
 
 function getTodayWeekdayOrNull(date: Date): DayOfWeek | null {
   const jsDay = date.getDay();
@@ -120,109 +157,6 @@ function formatSavedLocal(iso: string | null): string {
   }
 }
 
-function BentoMotif({
-  motif,
-}: {
-  motif: "pie" | "bars" | "cross" | "arc" | "orbit";
-}) {
-  if (motif === "pie") {
-    return (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 80 80"
-        className="absolute -right-2 -bottom-2 h-20 w-20 opacity-20 pointer-events-none"
-      >
-        <circle cx="44" cy="44" r="32" fill="currentColor" />
-        <path
-          d="M44 44 L44 12 A32 32 0 0 1 76 44 Z"
-          fill="#111318"
-          opacity="0.35"
-        />
-      </svg>
-    );
-  }
-  if (motif === "bars") {
-    return (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 80 80"
-        className="absolute -right-1 -bottom-1 h-20 w-20 opacity-15 pointer-events-none"
-      >
-        <rect x="16" y="42" width="12" height="32" rx="4" fill="currentColor" />
-        <rect x="34" y="28" width="12" height="46" rx="4" fill="currentColor" />
-        <rect x="52" y="16" width="12" height="58" rx="4" fill="currentColor" />
-      </svg>
-    );
-  }
-  if (motif === "cross") {
-    return (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 80 80"
-        className="absolute -right-2 -bottom-2 h-20 w-20 opacity-15 pointer-events-none"
-      >
-        <rect x="34" y="14" width="16" height="54" rx="6" fill="currentColor" />
-        <rect x="15" y="33" width="54" height="16" rx="6" fill="currentColor" />
-      </svg>
-    );
-  }
-  if (motif === "arc") {
-    return (
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 80 80"
-        className="absolute -right-3 -bottom-3 h-20 w-20 opacity-20 pointer-events-none"
-      >
-        <circle
-          cx="44"
-          cy="44"
-          r="28"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="8"
-        />
-        <circle
-          cx="44"
-          cy="44"
-          r="14"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="6"
-        />
-      </svg>
-    );
-  }
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 80 80"
-      className="absolute -right-2 -bottom-2 h-20 w-20 opacity-18 pointer-events-none"
-    >
-      <ellipse
-        cx="42"
-        cy="42"
-        rx="30"
-        ry="12"
-        transform="rotate(-32 42 42)"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="3.5"
-      />
-      <ellipse
-        cx="42"
-        cy="42"
-        rx="30"
-        ry="12"
-        transform="rotate(32 42 42)"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="3.5"
-      />
-      <circle cx="42" cy="42" r="5" fill="currentColor" />
-    </svg>
-  );
-}
-
 export function OverviewView({
   data,
   currentUser,
@@ -240,6 +174,7 @@ export function OverviewView({
   onNotify,
 }: OverviewViewProps) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const role = activeView.mode;
   const isRealAdmin = currentUser.role === "administrador";
   const isAdminView = role === "administrador";
@@ -263,6 +198,34 @@ export function OverviewView({
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>(() =>
     getDefaultWeekday()
   );
+
+  const requestedPanel = searchParams.get("panel");
+  const defaultWorkspacePanel: WorkspacePanelId =
+    requestedPanel === "notas" ||
+    requestedPanel === "calendario" ||
+    (requestedPanel === "seguimiento" && canViewSupportReminders)
+      ? requestedPanel
+      : isAdminView || isConvivencia
+        ? "seguimiento"
+        : "notas";
+
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspacePanelId>(
+    defaultWorkspacePanel
+  );
+
+  useEffect(() => {
+    if (requestedPanel === "notas" || requestedPanel === "calendario") {
+      setWorkspaceTab(requestedPanel);
+      return;
+    }
+    if (requestedPanel === "seguimiento" && canViewSupportReminders) {
+      setWorkspaceTab("seguimiento");
+      return;
+    }
+    if (workspaceTab === "seguimiento" && !canViewSupportReminders) {
+      setWorkspaceTab("notas");
+    }
+  }, [requestedPanel, canViewSupportReminders, workspaceTab]);
 
   // Role-restricted course pool for course-based roles
   const allowedCourses = useMemo(() => {
@@ -482,46 +445,38 @@ export function OverviewView({
     return buildAtRiskStudentAlerts(data, attendanceRecords, null);
   }, [isConvivencia, data, attendanceRecords]);
 
-  // Specialty Bento cards — ONLY computed/shown for Administrador
+  // Institutional Specialty cards — ONLY computed/shown for Administrador
   const specialtyCards = useMemo(() => {
     if (!isAdminView) return [];
     const specs: Array<{
       specialty: SpecialtyType;
       title: string;
       subtitle: string;
-      bg: string;
-      text: string;
-      motif: "pie" | "bars" | "cross" | "arc" | "orbit";
     }> = [
       {
         specialty: "plan_general",
         title: "Plan General",
         subtitle: "1º y 2º Medio",
-        ...BENTO_PALETTE[0],
       },
       {
         specialty: "gastronomia_cocina",
         title: "Gastronomía",
-        subtitle: "Cocina · 3º y 4º",
-        ...BENTO_PALETTE[1],
+        subtitle: "TP Cocina · 3º y 4º",
       },
       {
         specialty: "atencion_enfermeria",
         title: "Enfermería",
-        subtitle: "At. Enfermería · 3º y 4º",
-        ...BENTO_PALETTE[2],
+        subtitle: "TP Salud · 3º y 4º",
       },
       {
         specialty: "administracion_rrhh",
         title: "Adm. RR.HH.",
-        subtitle: "4º Medio TP",
-        ...BENTO_PALETTE[3],
+        subtitle: "TP Administración · 4º",
       },
       {
         specialty: "atencion_parvulos",
         title: "At. Párvulos",
-        subtitle: "Párvulos · 3º y 4º",
-        ...BENTO_PALETTE[4],
+        subtitle: "TP Párvulos · 3º y 4º",
       },
     ];
 
@@ -535,6 +490,7 @@ export function OverviewView({
       }, 0);
       return {
         ...spec,
+        ...SPECIALTY_THEME[spec.specialty],
         courses: matchingCourses,
         firstCourseId: matchingCourses[0]?.id ?? data.courses[0]?.id ?? "",
         totalAssignedHours,
@@ -545,14 +501,102 @@ export function OverviewView({
   const handleSafeNotesChanged = onPersonalNotesChanged ?? (() => {});
   const handleSafeNotify = onNotify ?? (() => {});
 
+  const pendingNotesCount = useMemo(
+    () => personalNotes.filter((n) => !n.completed).length,
+    [personalNotes]
+  );
+
   const upcomingCalendarEvents = useMemo(
     () =>
       calendarEvents
         .filter((ev) => ev.endDate >= effectiveTodayIso)
         .sort((a, b) => a.startDate.localeCompare(b.startDate))
-        .slice(0, 4),
+        .slice(0, 5),
     [calendarEvents, effectiveTodayIso]
   );
+
+  const renderLiveClockLine = () => (
+    <div className="flex items-center gap-3 py-0.5">
+      <span className="w-12 text-right font-mono text-[11px] font-bold text-[#A5000E] tabular-nums shrink-0">
+        {nowTimeLabel}
+      </span>
+      <div className="flex-1 flex items-center">
+        <span className="h-2 w-2 rounded-full bg-[#A5000E] -mr-0.5 shrink-0" />
+        <div className="h-[2px] w-full bg-[#A5000E]" />
+      </div>
+    </div>
+  );
+
+  const renderTabbedSecondaryWorkspace = (
+    tabs: ReadonlyArray<{
+      id: WorkspacePanelId;
+      label: string;
+      count: number;
+      urgent?: boolean;
+      icon: typeof StickyNote;
+    }>
+  ) => {
+    const activeTabId = tabs.some((t) => t.id === workspaceTab)
+      ? workspaceTab
+      : tabs[0].id;
+    return (
+      <div className="space-y-3">
+        <div
+          role="tablist"
+          aria-label="Paneles de trabajo"
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#F3F4F6] max-w-full"
+        >
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTabId === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setWorkspaceTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? "bg-white text-[#111318] shadow-xs"
+                    : "text-[#6B7280] hover:text-[#111318]"
+                }`}
+              >
+                <Icon
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    active ? "text-[#A5000E]" : "text-[#6B7280]"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{tab.label}</span>
+                {tab.count > 0 && (
+                  <span
+                    className={`font-mono tabular-nums text-[11px] ${
+                      tab.urgent ? "text-[#A5000E] font-bold" : "text-[#6B7280]"
+                    }`}
+                  >
+                    ({tab.count})
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTabId === "seguimiento" && renderSupportRemindersCard()}
+        {activeTabId === "notas" && (
+          <PersonalNotesBoard
+            notes={personalNotes}
+            todayIso={effectiveTodayIso}
+            isSimulatingOtherRole={isSimulating}
+            onNotesChanged={handleSafeNotesChanged}
+            onNotify={handleSafeNotify}
+          />
+        )}
+        {activeTabId === "calendario" && renderAcademicCalendarCard()}
+      </div>
+    );
+  };
 
   const renderAcademicCalendarCard = () => (
     <div className="rounded-[24px] sm:rounded-[26px] bg-white border border-black/8 p-4 sm:p-5 space-y-3">
@@ -910,17 +954,7 @@ export function OverviewView({
 
                 return (
                   <div key={block.id} className="space-y-2">
-                    {liveClockInsertionIndex === index && (
-                      <div className="flex items-center gap-3 py-0.5">
-                        <span className="w-12 text-right font-mono text-[11px] font-bold text-[#111318] tabular-nums shrink-0">
-                          {nowTimeLabel}
-                        </span>
-                        <div className="flex-1 flex items-center">
-                          <span className="h-2 w-2 rounded-full bg-[#111318] -mr-0.5 shrink-0" />
-                          <div className="h-[2px] w-full bg-[#111318]" />
-                        </div>
-                      </div>
-                    )}
+                    {liveClockInsertionIndex === index && renderLiveClockLine()}
 
                     <div className="flex items-stretch gap-3">
                       <div className="w-12 pt-2 text-right font-mono text-[11px] text-[#9CA3AF] tabular-nums shrink-0">
@@ -1002,70 +1036,49 @@ export function OverviewView({
                 );
               })}
               {liveClockInsertionIndex === sortedBlocks.length &&
-                sortedBlocks.length > 0 && (
-                  <div className="flex items-center gap-3 py-0.5">
-                    <span className="w-12 text-right font-mono text-[11px] font-bold text-[#111318] tabular-nums shrink-0">
-                      {nowTimeLabel}
-                    </span>
-                    <div className="flex-1 flex items-center">
-                      <span className="h-2 w-2 rounded-full bg-[#111318] -mr-0.5 shrink-0" />
-                      <div className="h-[2px] w-full bg-[#111318]" />
-                    </div>
-                  </div>
-                )}
+                sortedBlocks.length > 0 &&
+                renderLiveClockLine()}
             </div>
           )}
         </section>
 
-        {/* Right Column: Personal Customizable Notes & Reminders (+ Homeroom Seguimiento for Profesor Jefe) */}
+        {/* Right Column: Quick Role Actions + Tabbed Secondary Workspace */}
         <section className="lg:col-span-7 space-y-5">
-          <PersonalNotesBoard
-            notes={personalNotes}
-            todayIso={effectiveTodayIso}
-            isSimulatingOtherRole={isSimulating}
-            onNotesChanged={handleSafeNotesChanged}
-            onNotify={handleSafeNotify}
-          />
-
-          {isProfesorJefe && renderSupportRemindersCard()}
-
-          {renderAcademicCalendarCard()}
-
-          {/* Compact Role-Scoped Quick Actions (Zero Turso Status) */}
-          <div className="rounded-[24px] bg-[#F6F7F9] p-4 flex flex-wrap items-center justify-between gap-3">
+          {/* Primary Role-Scoped Quick Actions */}
+          <div className="rounded-2xl bg-[#F6F7F9] border border-black/[0.05] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
             <span className="text-xs font-semibold text-[#4B5563]">
-              Accesos directos
+              Acciones rápidas
             </span>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => navigate("/horarios")}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-semibold text-[#111318] whitespace-nowrap"
-              >
-                <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Horario semanal</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => navigate("/notas")}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-xs font-semibold text-white whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-xs font-semibold text-white transition-colors whitespace-nowrap"
               >
                 <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Notas</span>
+                <span>Registrar notas</span>
               </button>
               <button
                 type="button"
                 onClick={() => navigate("/asistencia")}
-                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-semibold text-[#111318] whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
               >
                 <CalendarCheck className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Asistencia</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate("/horarios")}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
+              >
+                <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Horario semanal</span>
               </button>
               {isProfesorJefe && (
                 <button
                   type="button"
                   onClick={() => navigate("/seguimiento")}
-                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-semibold text-[#111318] whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 rounded-xl bg-white border border-black/8 hover:bg-black/5 text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
                 >
                   <HeartHandshake className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Seguimiento</span>
@@ -1073,6 +1086,45 @@ export function OverviewView({
               )}
             </div>
           </div>
+
+          {renderTabbedSecondaryWorkspace(
+            isProfesorJefe
+              ? [
+                  {
+                    id: "notas",
+                    label: "Mis notas",
+                    count: pendingNotesCount,
+                    icon: StickyNote,
+                  },
+                  {
+                    id: "seguimiento",
+                    label: "Seguimiento",
+                    count: pendingReminders.length,
+                    urgent: overdueRemindersCount > 0,
+                    icon: CalendarClock,
+                  },
+                  {
+                    id: "calendario",
+                    label: "Calendario",
+                    count: upcomingCalendarEvents.length,
+                    icon: CalendarDays,
+                  },
+                ]
+              : [
+                  {
+                    id: "notas",
+                    label: "Mis notas",
+                    count: pendingNotesCount,
+                    icon: StickyNote,
+                  },
+                  {
+                    id: "calendario",
+                    label: "Calendario escolar",
+                    count: upcomingCalendarEvents.length,
+                    icon: CalendarDays,
+                  },
+                ]
+          )}
         </section>
       </div>
     );
@@ -1186,17 +1238,7 @@ export function OverviewView({
 
                 return (
                   <div key={block.id} className="space-y-2">
-                    {liveClockInsertionIndex === index && (
-                      <div className="flex items-center gap-3 py-0.5">
-                        <span className="w-12 text-right font-mono text-[11px] font-bold text-[#111318] tabular-nums shrink-0">
-                          {nowTimeLabel}
-                        </span>
-                        <div className="flex-1 flex items-center">
-                          <span className="h-2 w-2 rounded-full bg-[#111318] -mr-0.5 shrink-0" />
-                          <div className="h-[2px] w-full bg-[#111318]" />
-                        </div>
-                      </div>
-                    )}
+                    {liveClockInsertionIndex === index && renderLiveClockLine()}
 
                     <div className="flex items-stretch gap-3">
                       <div className="w-12 pt-2 text-right font-mono text-[11px] text-[#9CA3AF] tabular-nums shrink-0">
@@ -1373,17 +1415,44 @@ export function OverviewView({
             </div>
           )}
 
-          {isConvivencia && renderSupportRemindersCard()}
-
-          <PersonalNotesBoard
-            notes={personalNotes}
-            todayIso={effectiveTodayIso}
-            isSimulatingOtherRole={isSimulating}
-            onNotesChanged={handleSafeNotesChanged}
-            onNotify={handleSafeNotify}
-          />
-
-          {renderAcademicCalendarCard()}
+          {renderTabbedSecondaryWorkspace(
+            isConvivencia
+              ? [
+                  {
+                    id: "seguimiento",
+                    label: "Seguimiento",
+                    count: pendingReminders.length,
+                    urgent: overdueRemindersCount > 0,
+                    icon: CalendarClock,
+                  },
+                  {
+                    id: "notas",
+                    label: "Mis notas",
+                    count: pendingNotesCount,
+                    icon: StickyNote,
+                  },
+                  {
+                    id: "calendario",
+                    label: "Calendario",
+                    count: upcomingCalendarEvents.length,
+                    icon: CalendarDays,
+                  },
+                ]
+              : [
+                  {
+                    id: "notas",
+                    label: "Mis notas",
+                    count: pendingNotesCount,
+                    icon: StickyNote,
+                  },
+                  {
+                    id: "calendario",
+                    label: "Calendario escolar",
+                    count: upcomingCalendarEvents.length,
+                    icon: CalendarDays,
+                  },
+                ]
+          )}
         </section>
       </div>
     );
@@ -1445,17 +1514,7 @@ export function OverviewView({
 
             return (
               <div key={block.id} className="space-y-2">
-                {liveClockInsertionIndex === index && (
-                  <div className="flex items-center gap-3 py-0.5">
-                    <span className="w-12 text-right font-mono text-[11px] font-bold text-[#111318] tabular-nums shrink-0">
-                      {nowTimeLabel}
-                    </span>
-                    <div className="flex-1 flex items-center">
-                      <span className="h-2 w-2 rounded-full bg-[#111318] -mr-0.5 shrink-0" />
-                      <div className="h-[2px] w-full bg-[#111318]" />
-                    </div>
-                  </div>
-                )}
+                {liveClockInsertionIndex === index && renderLiveClockLine()}
 
                 <div className="flex items-stretch gap-3">
                   <div className="w-12 pt-2 text-right font-mono text-[11px] text-[#9CA3AF] tabular-nums shrink-0">
@@ -1556,78 +1615,75 @@ export function OverviewView({
             );
           })}
           {liveClockInsertionIndex === sortedBlocks.length &&
-            sortedBlocks.length > 0 && (
-              <div className="flex items-center gap-3 py-0.5">
-                <span className="w-12 text-right font-mono text-[11px] font-bold text-[#111318] tabular-nums shrink-0">
-                  {nowTimeLabel}
-                </span>
-                <div className="flex-1 flex items-center">
-                  <span className="h-2 w-2 rounded-full bg-[#111318] -mr-0.5 shrink-0" />
-                  <div className="h-[2px] w-full bg-[#111318]" />
-                </div>
-              </div>
-            )}
+            sortedBlocks.length > 0 &&
+            renderLiveClockLine()}
         </div>
       </section>
 
-      {/* Right Column: Bento Specialties + Plan 42h + Teacher Downloads + Seguimiento + Notes + Turso */}
+      {/* Right Column: Institutional Specialties + Plan 42h + Quick Downloads + Tabbed Workspace */}
       <section className="lg:col-span-7 space-y-5">
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {specialtyCards.map((card) => (
             <motion.button
               key={card.specialty}
               type="button"
-              whileHover={{ y: -2 }}
-              whileTap={{ scale: 0.985 }}
-              transition={{ duration: 0.15 }}
+              whileHover={{ y: -1 }}
+              whileTap={{ scale: 0.99 }}
+              transition={{ duration: 0.14 }}
               onClick={() =>
                 navigate(
                   `/horarios?course=${encodeURIComponent(card.firstCourseId)}`
                 )
               }
-              className={`relative overflow-hidden text-left rounded-[26px] p-4 sm:p-5 min-h-[144px] flex flex-col justify-between ${card.bg} ${card.text}`}
+              className={`text-left rounded-2xl p-4 min-h-[118px] flex flex-col justify-between transition-colors ${card.cardClass}`}
             >
               <div>
-                <p className="text-[11px] font-medium opacity-75">
+                <p className={`text-[11px] font-semibold ${card.kickerColor}`}>
                   {card.subtitle}
                 </p>
-                <h2 className="font-display text-lg sm:text-[19px] font-bold leading-tight mt-1">
+                <h2
+                  className={`font-display text-base sm:text-[17px] font-bold leading-snug mt-1 ${card.titleClass}`}
+                >
                   {card.title}
                 </h2>
               </div>
 
-              <div className="relative z-10 flex items-center gap-1.5 text-xs font-medium opacity-90">
+              <div
+                className={`flex items-center justify-between gap-1.5 text-xs font-medium pt-3 ${card.metaClass}`}
+              >
                 <span className="tabular-nums">
                   {card.courses.length}{" "}
                   {card.courses.length === 1 ? "curso" : "cursos"}
                 </span>
-                <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">
                   {card.totalAssignedHours} hrs
                 </span>
               </div>
-
-              <BentoMotif motif={card.motif} />
             </motion.button>
           ))}
 
           <motion.button
             type="button"
-            whileHover={{ y: -2 }}
-            whileTap={{ scale: 0.985 }}
-            transition={{ duration: 0.15 }}
+            whileHover={{ y: -1 }}
+            whileTap={{ scale: 0.99 }}
+            transition={{ duration: 0.14 }}
             onClick={() => navigate("/asignaturas")}
-            className="rounded-[26px] bg-[#F3F4F6] hover:bg-[#EAECEF] transition-colors p-4 sm:p-5 min-h-[144px] flex flex-col items-center justify-center text-center"
+            className="text-left rounded-2xl bg-[#F6F7F9] hover:bg-[#ECEEF2] border border-black/[0.06] transition-colors p-4 min-h-[118px] flex flex-col justify-between"
           >
-            <span className="font-display text-2xl font-bold text-[#111318]">
-              ✳
-            </span>
-            <p className="font-display text-sm font-bold text-[#111318] mt-1.5 tabular-nums">
-              +{data.subjects.length} asignaturas
-            </p>
-            <p className="text-[11px] text-[#6B7280] mt-0.5 tabular-nums">
-              {data.teachers.length} docentes · {data.courses.length} cursos
-            </p>
+            <div>
+              <p className="text-[11px] font-semibold text-[#A5000E]">
+                Plan curricular
+              </p>
+              <p className="font-display text-base sm:text-[17px] font-bold text-[#111318] mt-1 tabular-nums">
+                {data.subjects.length} asignaturas
+              </p>
+            </div>
+            <div className="flex items-center justify-between gap-1 text-xs text-[#6B7280] pt-3 tabular-nums">
+              <span>
+                {data.teachers.length} docentes · {data.courses.length} cursos
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[#4B5563]" aria-hidden="true" />
+            </div>
           </motion.button>
         </div>
 
@@ -1783,74 +1839,52 @@ export function OverviewView({
           </div>
         </div>
 
-        {renderSupportRemindersCard()}
+        {renderTabbedSecondaryWorkspace([
+          {
+            id: "seguimiento",
+            label: "Seguimiento",
+            count: pendingReminders.length,
+            urgent: overdueRemindersCount > 0,
+            icon: CalendarClock,
+          },
+          {
+            id: "notas",
+            label: "Mis notas",
+            count: pendingNotesCount,
+            icon: StickyNote,
+          },
+          {
+            id: "calendario",
+            label: "Calendario",
+            count: upcomingCalendarEvents.length,
+            icon: CalendarDays,
+          },
+        ])}
 
-        <PersonalNotesBoard
-          notes={personalNotes}
-          todayIso={effectiveTodayIso}
-          isSimulatingOtherRole={false}
-          onNotesChanged={handleSafeNotesChanged}
-          onNotify={handleSafeNotify}
-        />
-
-        {renderAcademicCalendarCard()}
-
-        {/* Turso Cloud Persistence Strip — Strictly Admin Only */}
-        <div className="rounded-[24px] sm:rounded-[26px] bg-white border border-black/8 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+        {/* Quiet Admin Persistence & Configuration Shortcuts Strip */}
+        <div className="rounded-2xl bg-white border border-black/8 px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <HardDrive
-              className="h-5 w-5 text-[#111318] shrink-0"
+              className="h-4.5 w-4.5 text-[#4B5563] shrink-0"
               aria-hidden="true"
             />
             <div className="min-w-0">
-              <p className="text-sm font-bold text-[#111318]">
+              <p className="text-xs font-bold text-[#111318]">
                 {tursoConfigured
                   ? "Sincronizado con Turso Cloud"
                   : "Guardado activo (listo para Turso)"}
               </p>
-              <p className="text-xs text-[#6B7280] font-mono tabular-nums truncate">
+              <p className="text-[11px] text-[#6B7280] font-mono tabular-nums truncate">
                 {formatSavedLocal(lastSavedAt)} · Sesión protegida
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => navigate("/asistencia")}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-xs font-semibold text-white transition-colors whitespace-nowrap flex-1 sm:flex-none"
-            >
-              <CalendarCheck className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Asistencia</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate("/seguimiento")}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap flex-1 sm:flex-none"
-            >
-              <HeartHandshake className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Seguimiento</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate("/notas")}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap flex-1 sm:flex-none"
-            >
-              <ClipboardList className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Notas</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate("/estadisticas")}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap flex-1 sm:flex-none"
-            >
-              <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Estadísticas</span>
-            </button>
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => navigate("/profesores")}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
             >
               <Users className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Profesores</span>
@@ -1858,7 +1892,7 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => navigate("/asignaturas")}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
             >
               <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Asignaturas</span>
@@ -1866,7 +1900,7 @@ export function OverviewView({
             <button
               type="button"
               onClick={() => navigate("/jornada")}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg bg-[#F3F4F6] hover:bg-[#E5E7EB] text-xs font-semibold text-[#111318] transition-colors whitespace-nowrap"
             >
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Jornada</span>

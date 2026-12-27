@@ -93,7 +93,7 @@ const DOCK_ITEMS: ReadonlyArray<{
   {
     id: "resumen",
     path: "/",
-    label: "Resumen",
+    label: "Inicio",
     shortLabel: "Inicio",
     icon: LayoutGrid,
     roles: [
@@ -405,14 +405,14 @@ export function AppShell({
   return (
     <div className="min-h-dvh bg-white text-[#111318] flex flex-col">
       {/* Top Editorial Header */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-black/[0.05] pt-[env(safe-area-inset-top,0px)]">
-        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-black/[0.06] pt-[env(safe-area-inset-top,0px)]">
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-3 sm:py-3.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             {meta.showBack ? (
               <button
                 type="button"
                 onClick={() => navigate("/")}
-                aria-label="Volver al resumen"
+                aria-label="Volver al inicio"
                 className="h-9 w-9 rounded-full flex items-center justify-center text-[#111318] hover:bg-[#F3F4F6] transition-colors shrink-0 -ml-1"
               >
                 <ChevronLeft className="h-5 w-5" aria-hidden="true" />
@@ -423,15 +423,15 @@ export function AppShell({
                 aria-label="Inicio Intranet Liceo Guacolda"
                 className="shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#A5000E] rounded-md"
               >
-                <GuacoldaCrest variant="shield" className="h-8 sm:h-10 w-auto" />
+                <GuacoldaCrest variant="shield" className="h-8 sm:h-9 w-auto" />
               </Link>
             )}
             <div className="min-w-0">
               <div className="flex items-baseline gap-2.5 min-w-0">
-                <h1 className="font-display text-lg sm:text-2xl lg:text-[26px] font-bold tracking-tight text-[#111318] leading-tight truncate">
+                <h1 className="font-display text-lg sm:text-2xl font-bold tracking-tight text-[#111318] leading-tight truncate">
                   {meta.title}
                 </h1>
-                <span className="hidden md:inline text-sm font-normal text-[#9CA3AF] truncate">
+                <span className="hidden md:inline text-sm font-normal text-[#6B7280] truncate">
                   {meta.subtitle}
                 </span>
               </div>
@@ -446,10 +446,10 @@ export function AppShell({
               <button
                 type="button"
                 onClick={() => navigate("/horarios")}
-                className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FDF2F2] text-[#B91C1C] text-xs font-semibold hover:bg-[#FCE5E5] transition-colors whitespace-nowrap"
+                className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FDF2F2] text-[#B91C1C] text-xs font-semibold hover:bg-[#FCE5E5] transition-colors whitespace-nowrap"
               >
                 <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>
+                <span className="tabular-nums">
                   {violationCount} conflicto{violationCount > 1 ? "s" : ""}
                 </span>
               </button>
@@ -658,49 +658,6 @@ export function AppShell({
           </div>
         </div>
 
-        {/* Sub-navigation strip when inside Management routes */}
-        {meta.isManagement && isRealAdmin && (
-          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pb-3">
-            <nav
-              aria-label="Secciones de gestión"
-              className="inline-flex items-center gap-1 p-1 rounded-2xl bg-[#F3F4F6] overflow-x-auto max-w-full touch-scroll-x"
-            >
-              {MANAGEMENT_ROUTES.map((item) => {
-                const Icon = item.icon;
-                const active = location.pathname.startsWith(item.path);
-                return (
-                  <Link
-                    key={item.path}
-                    to={item.path}
-                    className={`relative inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                      active
-                        ? "text-white"
-                        : "text-[#4B5563] hover:text-[#111318]"
-                    }`}
-                  >
-                    {active && (
-                      <motion.span
-                        layoutId="mgmt-subtab-pill"
-                        transition={{
-                          type: "spring",
-                          stiffness: 480,
-                          damping: 36,
-                        }}
-                        className="absolute inset-0 rounded-xl bg-[#111318]"
-                      />
-                    )}
-                    <Icon
-                      className="relative z-10 h-3.5 w-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span className="relative z-10">{item.label}</span>
-                  </Link>
-                );
-              })}
-            </nav>
-          </div>
-        )}
-
         {/* Active Role Preview Banner (only when Admin is simulating another role) */}
         {isRealAdmin && activeView.mode !== "administrador" && (
           <div className="bg-[#FDF2F2] border-t border-[#FECACA]">
@@ -807,10 +764,52 @@ export function AppShell({
 
       {/* Main Content Canvas */}
       <main className="flex-1 w-full max-w-[1360px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-5 pb-10 min-w-0">
+        {meta.isManagement && isRealAdmin && (
+          <div className="mb-4">
+            <nav
+              aria-label="Secciones de gestión"
+              className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6] overflow-x-auto max-w-full touch-scroll-x"
+            >
+              {MANAGEMENT_ROUTES.map((item) => {
+                const Icon = item.icon;
+                const active = location.pathname.startsWith(item.path);
+                return (
+                  <Link
+                    key={item.path}
+                    to={item.path}
+                    className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? "text-white"
+                        : "text-[#4B5563] hover:text-[#111318]"
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="mgmt-subtab-pill"
+                        transition={{
+                          type: "spring",
+                          stiffness: 480,
+                          damping: 36,
+                        }}
+                        className="absolute inset-0 rounded-lg bg-[#111318]"
+                      />
+                    )}
+                    <Icon
+                      className="relative z-10 h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="relative z-10">{item.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+          </div>
+        )}
+
         {children}
       </main>
 
-      {/* Quiet Editorial Footer with adequate bottom clearance for both mobile bar & tablet/desktop pill */}
+      {/* Quiet Editorial Footer with bottom clearance for both mobile bar & tablet/desktop dock */}
       <footer className="w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-24 md:pb-28 border-t border-black/6 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left text-xs text-[#6B7280]">
         <p>
           Intranet Liceo Guacolda · Chol-Chol
@@ -846,10 +845,10 @@ export function AppShell({
         </div>
       </footer>
 
-      {/* Mobile Edge-to-Edge Bottom Navigation Bar (< md / 768px) — Zero Clipping on Any Phone */}
+      {/* Mobile Edge-to-Edge Bottom Navigation Bar (< md / 768px) */}
       <nav
         aria-label="Navegación móvil"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-black/10 shadow-[0_-8px_24px_rgba(17,19,24,0.06)] pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-black/10 shadow-[0_-8px_24px_rgba(17,19,24,0.06)] pb-[max(0.45rem,env(safe-area-inset-bottom,0px))]"
       >
         <div className="flex items-stretch justify-around px-1 pt-1.5">
           {visibleDockItems.map((item) => {
@@ -872,7 +871,7 @@ export function AppShell({
         </div>
       </nav>
 
-      {/* Tablet & Desktop Centered Floating Pill Dock (>= md / 768px) — Fits All 6 Items Cleanly at 768px+ */}
+      {/* Tablet & Desktop Centered Floating Pill Dock (>= md / 768px) */}
       <nav
         aria-label="Navegación principal"
         className="hidden md:block fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)]"

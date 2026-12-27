@@ -680,7 +680,7 @@ export function AttendanceView({
               <div
                 className={`${
                   mobileMode === "mes" ? "block" : "hidden md:block"
-                } overflow-x-auto touch-scroll-x`}
+                } max-h-[68vh] overflow-auto touch-scroll-x`}
               >
                 {loading && attendanceRecords.length === 0 ? (
                   <div className="p-8 text-center text-xs text-[#6B7280]">
@@ -690,7 +690,7 @@ export function AttendanceView({
                   <table className="w-full border-collapse text-xs">
                     <thead>
                       <tr className="bg-[#F6F7F9] border-b border-black/8 text-[#4B5563]">
-                        <th className="sticky left-0 z-20 bg-[#F6F7F9] px-3 py-2.5 text-left font-semibold min-w-[190px] max-w-[230px] border-r border-black/8">
+                        <th className="sticky top-0 left-0 z-30 bg-[#F6F7F9] px-3 py-2.5 text-left font-semibold min-w-[190px] max-w-[230px] shadow-[1px_0_0_rgba(17,19,24,0.08)]">
                           Estudiante
                         </th>
                         {monthDays.map((day) => {
@@ -704,12 +704,12 @@ export function AttendanceView({
                           return (
                             <th
                               key={day.dateIso}
-                              className={`px-0.5 py-1.5 text-center font-medium min-w-[34px] border-r border-black/5 ${
+                              className={`sticky top-0 z-20 px-0.5 py-1.5 text-center font-medium min-w-[34px] border-r border-black/5 ${
                                 isToday
                                   ? "bg-[#FEF2F2] text-[#A5000E]"
                                   : isFuture
-                                    ? "text-[#9CA3AF]"
-                                    : "text-[#4B5563]"
+                                    ? "bg-[#F6F7F9] text-[#9CA3AF]"
+                                    : "bg-[#F6F7F9] text-[#4B5563]"
                               }`}
                             >
                               <div className="flex flex-col items-center gap-0.5 leading-tight">
@@ -733,13 +733,13 @@ export function AttendanceView({
                             </th>
                           );
                         })}
-                        <th className="px-2 py-2 text-center font-semibold min-w-[38px] text-[#15803D] border-l border-black/8">
+                        <th className="sticky top-0 z-20 bg-[#F6F7F9] px-2 py-2 text-center font-semibold min-w-[38px] text-[#15803D] border-l border-black/8">
                           P
                         </th>
-                        <th className="px-2 py-2 text-center font-semibold min-w-[38px] text-[#DC2626]">
+                        <th className="sticky top-0 z-20 bg-[#F6F7F9] px-2 py-2 text-center font-semibold min-w-[38px] text-[#DC2626]">
                           A
                         </th>
-                        <th className="px-2.5 py-2 text-right font-semibold min-w-[66px] text-[#111318]">
+                        <th className="sticky top-0 z-20 bg-[#EFEFF2] px-2.5 py-2 text-right font-semibold min-w-[66px] text-[#111318]">
                           % Asist.
                         </th>
                       </tr>
@@ -754,9 +754,9 @@ export function AttendanceView({
                         return (
                           <tr
                             key={student.id}
-                            className="hover:bg-[#F9FAFB] transition-colors"
+                            className="group hover:bg-[#F9FAFB] transition-colors"
                           >
-                            <td className="sticky left-0 z-10 bg-white px-3 py-2 font-medium text-[#111318] border-r border-black/8 max-w-[230px] truncate">
+                            <td className="sticky left-0 z-10 bg-white group-hover:bg-[#F9FAFB] transition-colors px-3 py-2 font-medium text-[#111318] max-w-[230px] truncate shadow-[1px_0_0_rgba(17,19,24,0.08)]">
                               {formatStudentFullName(student)}
                             </td>
                             {monthDays.map((day) => {
@@ -856,31 +856,31 @@ export function AttendanceView({
               Mes seleccionado: {formatMonthLabelEs(selectedMonth)} · Se destaca cualquier estudiante bajo 85%.
             </p>
           </div>
-          <div className="overflow-x-auto touch-scroll-x">
+          <div className="max-h-[68vh] overflow-auto touch-scroll-x">
             <table className="w-full border-collapse text-xs min-w-[640px]">
               <thead>
                 <tr className="bg-[#F6F7F9] border-b border-black/8 text-[#4B5563] font-semibold">
-                  <th className="px-5 py-3 text-left">Curso</th>
-                  <th className="px-4 py-3 text-center">Estudiantes</th>
-                  <th className="px-4 py-3 text-center">Registro hoy</th>
-                  <th className="px-4 py-3 text-right">Presentes (mes)</th>
-                  <th className="px-4 py-3 text-right">Ausentes (mes)</th>
-                  <th className="px-4 py-3 text-right">% Mes</th>
-                  <th className="px-4 py-3 text-right">% Anual</th>
-                  <th className="px-5 py-3 text-right">Bajo 85%</th>
+                  <th className="sticky top-0 left-0 z-30 bg-[#F6F7F9] px-5 py-3 text-left shadow-[1px_0_0_rgba(17,19,24,0.08)]">Curso</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-center">Estudiantes</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-center">Registro hoy</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-right">Presentes (mes)</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-right">Ausentes (mes)</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-right">% Mes</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-right">% Anual</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-5 py-3 text-right">Bajo 85%</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/6">
                 {courseStatsList.map(({ course, monthly, annual }) => (
                   <tr
                     key={course.id}
-                    className="hover:bg-[#F9FAFB] cursor-pointer"
+                    className="group hover:bg-[#F9FAFB] cursor-pointer transition-colors"
                     onClick={() => {
                       setSelectedCourseId(course.id);
                       setTab("matriz");
                     }}
                   >
-                    <td className="px-5 py-3 font-semibold text-[#111318]">
+                    <td className="sticky left-0 z-10 bg-white group-hover:bg-[#F9FAFB] transition-colors px-5 py-3 font-semibold text-[#111318] shadow-[1px_0_0_rgba(17,19,24,0.08)]">
                       {course.name}
                     </td>
                     <td className="px-4 py-3 text-center font-mono tabular-nums text-[#4B5563]">
@@ -971,18 +971,18 @@ export function AttendanceView({
             </button>
           </div>
 
-          <div className="overflow-x-auto touch-scroll-x">
+          <div className="max-h-[68vh] overflow-auto touch-scroll-x">
             <table className="w-full border-collapse text-xs min-w-[680px]">
               <thead>
                 <tr className="bg-[#F6F7F9] border-b border-black/8 text-[#4B5563] font-semibold">
-                  <th className="px-5 py-3 text-left">Estudiante</th>
-                  <th className="px-4 py-3 text-left">Curso</th>
-                  <th className="px-4 py-3 text-right">Presentes</th>
-                  <th className="px-4 py-3 text-right">Ausentes</th>
-                  <th className="px-4 py-3 text-right">% Mes</th>
-                  <th className="px-4 py-3 text-right">% Anual</th>
-                  <th className="px-4 py-3 text-left">Estado</th>
-                  <th className="px-5 py-3 text-right">Informe</th>
+                  <th className="sticky top-0 left-0 z-30 bg-[#F6F7F9] px-5 py-3 text-left shadow-[1px_0_0_rgba(17,19,24,0.08)]">Estudiante</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-left">Curso</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-right">Presentes</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-right">Ausentes</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-right">% Mes</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-right">% Anual</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-4 py-3 text-left">Estado</th>
+                  <th className="sticky top-0 z-20 bg-[#F6F7F9] px-5 py-3 text-right">Informe</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/6">
@@ -994,8 +994,8 @@ export function AttendanceView({
                   </tr>
                 ) : (
                   studentSummaryRows.map(({ course, student, monthly, annual }) => (
-                    <tr key={student.id} className="hover:bg-[#F9FAFB]">
-                      <td className="px-5 py-2.5 font-medium text-[#111318]">
+                    <tr key={student.id} className="group hover:bg-[#F9FAFB] transition-colors">
+                      <td className="sticky left-0 z-10 bg-white group-hover:bg-[#F9FAFB] transition-colors px-5 py-2.5 font-medium text-[#111318] shadow-[1px_0_0_rgba(17,19,24,0.08)]">
                         {formatStudentFullName(student)}
                       </td>
                       <td className="px-4 py-2.5 text-[#4B5563] whitespace-nowrap">
