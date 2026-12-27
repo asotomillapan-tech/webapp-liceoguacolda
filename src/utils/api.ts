@@ -63,6 +63,12 @@ export function getAuthHeaders(extra?: HeadersInit): HeadersInit {
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
+  const contentType = res.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) {
+    throw new Error(
+      `El servidor respondió en un formato inesperado (${res.status}). Verifica el despliegue de las rutas /api y las variables de entorno.`
+    );
+  }
   const body = (await res.json().catch(() => ({}))) as { error?: string } & T;
   if (!res.ok) {
     throw new Error(body.error || `Error ${res.status} al comunicarse con el servidor.`);

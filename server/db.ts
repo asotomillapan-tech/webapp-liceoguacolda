@@ -22,6 +22,10 @@ export function getTursoError(): string | null {
   return lastTursoError;
 }
 
+export function isServerlessReadOnly(): boolean {
+  return process.env.VERCEL === "1" || process.env.VERCEL === "true";
+}
+
 function createLocalClient(): Client {
   const dataDir = path.resolve(process.cwd(), "data");
   fs.mkdirSync(dataDir, { recursive: true });
@@ -30,8 +34,11 @@ function createLocalClient(): Client {
   return createClient({ url: `file:${dbPath}` });
 }
 
-function sanitizeDbError(err: unknown): string {
+export function sanitizeDbError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
+  if (/TURSO_MISSING_ON_VERCEL/i.test(msg)) {
+    return "Falta configurar TURSO_DATABASE_URL y TURSO_AUTH_TOKEN en las variables de entorno de Vercel.";
+  }
   if (/401|403|unauthorized|forbidden|jwt|token/i.test(msg)) {
     return "Credenciales de Turso rechazadas. Revisa TURSO_AUTH_TOKEN.";
   }
@@ -83,6 +90,9 @@ export function getDb(): Client {
 
   if (envUrl && !envUrl.includes("MY_")) {
     if (envUrl.startsWith("file:")) {
+      if (isServerlessReadOnly()) {
+        throw new Error("TURSO_MISSING_ON_VERCEL");
+      }
       const rawPath = envUrl.slice("file:".length);
       const dir = path.dirname(path.resolve(rawPath));
       fs.mkdirSync(dir, { recursive: true });
@@ -98,6 +108,9 @@ export function getDb(): Client {
       });
     }
   } else {
+    if (isServerlessReadOnly()) {
+      throw new Error("TURSO_MISSING_ON_VERCEL");
+    }
     clientInstance = createLocalClient();
   }
 
@@ -115,8 +128,13 @@ export async function ensureDbSchema(): Promise<Client> {
         if (currentMode === "turso") {
           const safeMsg = sanitizeDbError(err);
           lastTursoError = safeMsg;
+          if (isServerlessReadOnly()) {
+            // Never silently write ephemeral data to disk on Vercel
+            clientInstance = null;
+            throw new Error(safeMsg);
+          }
           console.error("[DB] Turso unavailable, falling back to local libSQL:", safeMsg);
-          // Fallback cleanly to local SQLite/libSQL so the app stays operational
+          // Fallback cleanly to local SQLite/libSQL so the app stays operational locally
           clientInstance = createLocalClient();
           await clientInstance.executeMultiple(SCHEMA_SQL);
         } else {
