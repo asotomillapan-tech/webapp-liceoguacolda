@@ -52,6 +52,13 @@ import {
   validateActionType,
   validateTriggerReason,
 } from "./attendance.ts";
+import {
+  createPersonalNoteForUser,
+  deletePersonalNoteForUser,
+  listPersonalNotesForUser,
+  updatePersonalNoteForUser,
+  validateNoteColor,
+} from "./personalNotes.ts";
 
 interface StoredGradeColumn {
   courseId: string;
@@ -1243,6 +1250,158 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: "No se pudo eliminar la cuenta." });
+    }
+  });
+
+  // Personal notes & programmable reminders (strictly owned by authenticated user)
+  app.get("/api/personal-notes", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const notes = await listPersonalNotesForUser(auth.user.id);
+      res.json({ notes });
+    } catch {
+      res.status(500).json({ error: "No se pudieron cargar tus notas." });
+    }
+  });
+
+  app.post("/api/personal-notes", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+      const content = typeof req.body?.content === "string" ? req.body.content.trim() : "";
+      const color =
+        req.body?.color !== undefined ? validateNoteColor(req.body.color) : "ivory";
+      const rawDueDate = req.body?.dueDate;
+      const pinned = req.body?.pinned === true;
+
+      if (title.length < 1 || title.length > 120) {
+        res.status(400).json({ error: "Ingresa un título para la nota (1–120 caracteres)." });
+        return;
+      }
+      if (content.length > 1500) {
+        res.status(400).json({ error: "El contenido no puede superar los 1500 caracteres." });
+        return;
+      }
+      if (!color) {
+        res.status(400).json({ error: "Color de nota inválido." });
+        return;
+      }
+      let dueDate: string | null = null;
+      if (rawDueDate !== undefined && rawDueDate !== null && rawDueDate !== "") {
+        if (!isValidDateIso(rawDueDate)) {
+          res.status(400).json({ error: "Fecha inválida (usa formato AAAA-MM-DD)." });
+          return;
+        }
+        dueDate = rawDueDate;
+      }
+
+      const note = await createPersonalNoteForUser({
+        userId: auth.user.id,
+        title,
+        content,
+        color,
+        dueDate,
+        pinned,
+      });
+      res.status(201).json({ note });
+    } catch {
+      res.status(500).json({ error: "No se pudo guardar la nota." });
+    }
+  });
+
+  app.patch("/api/personal-notes/:id", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const patch: {
+        title?: string;
+        content?: string;
+        color?: NonNullable<ReturnType<typeof validateNoteColor>>;
+        dueDate?: string | null;
+        completed?: boolean;
+        pinned?: boolean;
+      } = {};
+
+      if (req.body?.title !== undefined) {
+        if (typeof req.body.title !== "string" || req.body.title.trim().length < 1) {
+          res.status(400).json({ error: "Título inválido." });
+          return;
+        }
+        patch.title = req.body.title.trim().slice(0, 120);
+      }
+      if (req.body?.content !== undefined) {
+        if (typeof req.body.content !== "string" || req.body.content.length > 1500) {
+          res.status(400).json({ error: "Contenido inválido." });
+          return;
+        }
+        patch.content = req.body.content;
+      }
+      if (req.body?.color !== undefined) {
+        const validColor = validateNoteColor(req.body.color);
+        if (!validColor) {
+          res.status(400).json({ error: "Color de nota inválido." });
+          return;
+        }
+        patch.color = validColor;
+      }
+      if (req.body?.dueDate !== undefined) {
+        if (req.body.dueDate === null || req.body.dueDate === "") {
+          patch.dueDate = null;
+        } else if (isValidDateIso(req.body.dueDate)) {
+          patch.dueDate = req.body.dueDate;
+        } else {
+          res.status(400).json({ error: "Fecha inválida." });
+          return;
+        }
+      }
+      if (req.body?.completed !== undefined) {
+        patch.completed = Boolean(req.body.completed);
+      }
+      if (req.body?.pinned !== undefined) {
+        patch.pinned = Boolean(req.body.pinned);
+      }
+
+      const updated = await updatePersonalNoteForUser(auth.user.id, req.params.id, patch);
+      if (!updated) {
+        res.status(404).json({ error: "Nota no encontrada." });
+        return;
+      }
+      res.json({ note: updated });
+    } catch {
+      res.status(500).json({ error: "No se pudo actualizar la nota." });
+    }
+  });
+
+  app.delete("/api/personal-notes/:id", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión." });
+        return;
+      }
+      const deleted = await deletePersonalNoteForUser(auth.user.id, req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: "Nota no encontrada." });
+        return;
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: "No se pudo eliminar la nota." });
     }
   });
 

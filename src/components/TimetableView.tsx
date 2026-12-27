@@ -49,6 +49,7 @@ interface TimetableViewProps {
   data: SchoolData;
   violations?: RuleViolation[];
   activeView?: ViewSimulationState;
+  assignedCourseIds?: string[] | null;
   onSaveEntry: (entry: ScheduleEntry) => void;
   onDeleteEntry: (entryId: string) => void;
   onAutoGenerate: (mode: "fill" | "rebuild") => void;
@@ -59,27 +60,71 @@ export function TimetableView({
   data,
   violations,
   activeView,
+  assignedCourseIds = null,
   onSaveEntry,
   onDeleteEntry,
   onAutoGenerate,
   onClearCourse,
 }: TimetableViewProps) {
-  const isAdmin = !activeView || activeView.mode === "administrador";
-  const isTeacherOnly = activeView?.mode === "docente";
-  const isHomeroomTeacher = activeView?.mode === "profesor_jefe";
+  const mode = activeView?.mode ?? "administrador";
+  const isAdmin = mode === "administrador";
+  const isTeacherOnly = mode === "docente";
+  const isHomeroomTeacher = mode === "profesor_jefe";
+  const isInspectorPiso = mode === "inspector_piso";
+  const isCourseOnlyStaff =
+    mode === "inspector_piso" ||
+    mode === "inspector_general" ||
+    mode === "coordinador_convivencia";
+
   const simulatedTeacher = useMemo(
     () =>
-      !isAdmin && activeView?.activeTeacherId
+      (isTeacherOnly || isHomeroomTeacher) && activeView?.activeTeacherId
         ? data.teachers.find((t) => t.id === activeView.activeTeacherId) ?? null
         : null,
-    [isAdmin, activeView, data.teachers]
+    [isTeacherOnly, isHomeroomTeacher, activeView, data.teachers]
   );
   const simulatedHomeroomCourseId = simulatedTeacher?.homeroomCourseId ?? null;
+
+  const allowedCourses = useMemo(() => {
+    if (isTeacherOnly) return [];
+    if (isHomeroomTeacher) {
+      if (!simulatedHomeroomCourseId) return [];
+      const hr = data.courses.find((c) => c.id === simulatedHomeroomCourseId);
+      return hr ? [hr] : [];
+    }
+    if (isInspectorPiso && assignedCourseIds && assignedCourseIds.length > 0) {
+      const allowedSet = new Set(assignedCourseIds);
+      return data.courses.filter((c) => allowedSet.has(c.id));
+    }
+    return data.courses;
+  }, [
+    isTeacherOnly,
+    isHomeroomTeacher,
+    simulatedHomeroomCourseId,
+    isInspectorPiso,
+    assignedCourseIds,
+    data.courses,
+  ]);
+
+  const canSwitchCourses =
+    isAdmin || (isCourseOnlyStaff && allowedCourses.length > 1);
+  const canShowModeTabs =
+    isAdmin || (isHomeroomTeacher && Boolean(simulatedHomeroomCourseId));
+
   const [searchParams] = useSearchParams();
   const [granularity, setGranularity] = useState<"week" | "day">("week");
   const [selectedDay, setSelectedDay] = useState<DayOfWeek>("lunes");
 
   const [viewMode, setViewMode] = useState<"course" | "teacher">(() => {
+    if (isTeacherOnly) return "teacher";
+    if (isCourseOnlyStaff) return "course";
+    if (isHomeroomTeacher) {
+      const paramCourse = searchParams.get("course");
+      if (paramCourse && paramCourse === simulatedHomeroomCourseId) {
+        return "course";
+      }
+      return "teacher";
+    }
     const paramTeacher = searchParams.get("teacher");
     if (paramTeacher && data.teachers.some((t) => t.id === paramTeacher)) {
       return "teacher";
@@ -89,13 +134,16 @@ export function TimetableView({
 
   const [selectedCourseId, setSelectedCourseId] = useState<string>(() => {
     const paramCourse = searchParams.get("course");
-    if (paramCourse && data.courses.some((c) => c.id === paramCourse)) {
+    if (paramCourse && allowedCourses.some((c) => c.id === paramCourse)) {
       return paramCourse;
     }
-    return data.courses[0]?.id ?? "";
+    return allowedCourses[0]?.id ?? "";
   });
 
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>(() => {
+    if (isTeacherOnly || isHomeroomTeacher) {
+      return simulatedTeacher?.id ?? "";
+    }
     const paramTeacher = searchParams.get("teacher");
     if (paramTeacher && data.teachers.some((t) => t.id === paramTeacher)) {
       return paramTeacher;
@@ -111,24 +159,42 @@ export function TimetableView({
   } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
-  const coursesRef = useRef(data.courses);
-  coursesRef.current = data.courses;
+  const allowedCoursesRef = useRef(allowedCourses);
+  allowedCoursesRef.current = allowedCourses;
   const teachersRef = useRef(data.teachers);
   teachersRef.current = data.teachers;
 
   useEffect(() => {
-    if (isTeacherOnly && simulatedTeacher) {
+    if (isTeacherOnly) {
       setViewMode("teacher");
-      setSelectedTeacherId(simulatedTeacher.id);
+      setSelectedTeacherId(simulatedTeacher?.id ?? "");
       return;
     }
-    if (isHomeroomTeacher && simulatedTeacher) {
-      setSelectedTeacherId(simulatedTeacher.id);
+    if (isHomeroomTeacher) {
+      setSelectedTeacherId(simulatedTeacher?.id ?? "");
       if (simulatedHomeroomCourseId) {
         setSelectedCourseId(simulatedHomeroomCourseId);
-      }
-      if (viewMode === "course" && !simulatedHomeroomCourseId) {
+        const paramCourse = searchParams.get("course");
+        if (paramCourse === simulatedHomeroomCourseId) {
+          setViewMode("course");
+        }
+      } else {
         setViewMode("teacher");
+      }
+      return;
+    }
+    if (isCourseOnlyStaff) {
+      setViewMode("course");
+      const paramCourse = searchParams.get("course");
+      if (
+        paramCourse &&
+        allowedCoursesRef.current.some((c) => c.id === paramCourse)
+      ) {
+        setSelectedCourseId(paramCourse);
+      } else if (
+        !allowedCoursesRef.current.some((c) => c.id === selectedCourseId)
+      ) {
+        setSelectedCourseId(allowedCoursesRef.current[0]?.id ?? "");
       }
       return;
     }
@@ -142,7 +208,7 @@ export function TimetableView({
       setViewMode("teacher");
     } else if (
       paramCourse &&
-      coursesRef.current.some((c) => c.id === paramCourse)
+      allowedCoursesRef.current.some((c) => c.id === paramCourse)
     ) {
       setSelectedCourseId(paramCourse);
       setViewMode("course");
@@ -151,9 +217,11 @@ export function TimetableView({
     searchParams,
     isTeacherOnly,
     isHomeroomTeacher,
+    isCourseOnlyStaff,
     simulatedTeacher,
     simulatedHomeroomCourseId,
-    viewMode,
+    selectedCourseId,
+    allowedCourses,
   ]);
 
   const sortedBlocks = useMemo(
@@ -189,8 +257,16 @@ export function TimetableView({
     [data.courses]
   );
 
-  const selectedCourse = courseMap.get(selectedCourseId) ?? data.courses[0];
-  const selectedTeacher = teacherMap.get(selectedTeacherId) ?? data.teachers[0];
+  const selectedCourse =
+    allowedCourses.find((c) => c.id === selectedCourseId) ??
+    allowedCourses[0] ??
+    null;
+  const selectedTeacher =
+    isTeacherOnly || isHomeroomTeacher
+      ? simulatedTeacher
+      : isAdmin
+        ? teacherMap.get(selectedTeacherId) ?? data.teachers[0] ?? null
+        : null;
 
   const courseEntryMap = useMemo(() => {
     const map = new Map<string, ScheduleEntry>();
@@ -218,15 +294,16 @@ export function TimetableView({
   }, [data.entries, selectedTeacher]);
 
   const stepCourse = (delta: -1 | 1) => {
-    if (data.courses.length <= 1 || !selectedCourse) return;
-    const idx = data.courses.findIndex((c) => c.id === selectedCourse.id);
-    const nextIdx = (idx + delta + data.courses.length) % data.courses.length;
-    setSelectedCourseId(data.courses[nextIdx].id);
+    if (allowedCourses.length <= 1 || !selectedCourse) return;
+    const idx = allowedCourses.findIndex((c) => c.id === selectedCourse.id);
+    const nextIdx =
+      (idx + delta + allowedCourses.length) % allowedCourses.length;
+    setSelectedCourseId(allowedCourses[nextIdx].id);
     setConfirmClear(false);
   };
 
   const stepTeacher = (delta: -1 | 1) => {
-    if (data.teachers.length <= 1 || !selectedTeacher) return;
+    if (!isAdmin || data.teachers.length <= 1 || !selectedTeacher) return;
     const idx = data.teachers.findIndex((t) => t.id === selectedTeacher.id);
     const nextIdx = (idx + delta + data.teachers.length) % data.teachers.length;
     setSelectedTeacherId(data.teachers[nextIdx].id);
@@ -402,7 +479,7 @@ export function TimetableView({
               })}
             </div>
 
-            {!isTeacherOnly && (
+            {canShowModeTabs && (
               <div
                 role="tablist"
                 aria-label="Modo de visualización del horario"
@@ -446,7 +523,7 @@ export function TimetableView({
 
           {/* Center: Stepper Selector */}
           <div className="flex items-center gap-1.5 min-w-0 max-w-full">
-            {viewMode === "course" && selectedCourse && isAdmin && (
+            {viewMode === "course" && selectedCourse && canSwitchCourses && (
               <>
                 <button
                   type="button"
@@ -468,7 +545,7 @@ export function TimetableView({
                   }}
                   className="min-h-[40px] max-w-[260px] sm:max-w-xs truncate rounded-xl border border-transparent hover:border-black/10 bg-[#F6F7F9] px-3.5 py-1.5 text-sm font-semibold text-[#111318] focus:border-[#111318] focus:bg-white focus:outline-none"
                 >
-                  {data.courses.map((c) => (
+                  {allowedCourses.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name} — {SPECIALTY_LABELS[c.specialty]}
                     </option>
@@ -566,7 +643,9 @@ export function TimetableView({
                   className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-[#111318] text-white text-xs sm:text-sm font-semibold hover:bg-[#262932] transition-colors whitespace-nowrap"
                 >
                   <Download className="h-4 w-4" aria-hidden="true" />
-                  <span>Descargar PDF Docente</span>
+                  <span>
+                    {isAdmin ? "Descargar PDF Docente" : "Descargar Mi Horario PDF"}
+                  </span>
                 </button>
               )
             )}
@@ -609,27 +688,31 @@ export function TimetableView({
                   {homeroomTeacher?.name ?? "Sin asignar"}
                 </strong>
               </span>
-              <span aria-hidden="true" className="text-black/20">
-                ·
-              </span>
-              <span className="font-mono tabular-nums font-semibold text-[#111318]">
-                {courseCoverage.totalAssigned}/{courseCoverage.totalRequired}{" "}
-                hrs ped. ({courseCoverage.percent}%)
-              </span>
-              <span aria-hidden="true" className="text-black/20">
-                ·
-              </span>
-              {hardViolations.length === 0 ? (
-                <span className="inline-flex items-center gap-1 text-[#14532D] font-semibold">
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Sin conflictos
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-[#B91C1C] font-semibold tabular-nums">
-                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                  {hardViolations.length} conflicto
-                  {hardViolations.length > 1 ? "s" : ""}
-                </span>
+              {isAdmin && (
+                <>
+                  <span aria-hidden="true" className="text-black/20">
+                    ·
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-[#111318]">
+                    {courseCoverage.totalAssigned}/{courseCoverage.totalRequired}{" "}
+                    hrs ped. ({courseCoverage.percent}%)
+                  </span>
+                  <span aria-hidden="true" className="text-black/20">
+                    ·
+                  </span>
+                  {hardViolations.length === 0 ? (
+                    <span className="inline-flex items-center gap-1 text-[#14532D] font-semibold">
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Sin conflictos
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[#B91C1C] font-semibold tabular-nums">
+                      <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                      {hardViolations.length} conflicto
+                      {hardViolations.length > 1 ? "s" : ""}
+                    </span>
+                  )}
+                </>
               )}
             </div>
           ) : selectedTeacher ? (
@@ -704,36 +787,41 @@ export function TimetableView({
               </>
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                if (viewMode === "course" && selectedCourse) {
-                  exportCourseSchedulePDF(data, selectedCourse.id);
-                } else if (viewMode === "teacher" && selectedTeacher) {
-                  exportTeacherSchedulePDF(data, selectedTeacher.id);
-                }
-              }}
-              aria-label={`Descargar horario de ${activeDownloadTargetLabel} en PDF`}
-              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
-            >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Descargar PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (viewMode === "course" && selectedCourse) {
-                  exportCourseScheduleExcel(data, selectedCourse.id);
-                } else if (viewMode === "teacher" && selectedTeacher) {
-                  exportTeacherScheduleExcel(data, selectedTeacher.id);
-                }
-              }}
-              aria-label={`Descargar horario de ${activeDownloadTargetLabel} en Excel`}
-              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
-            >
-              <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Excel</span>
-            </button>
+            {((viewMode === "course" && selectedCourse) ||
+              (viewMode === "teacher" && selectedTeacher)) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (viewMode === "course" && selectedCourse) {
+                      exportCourseSchedulePDF(data, selectedCourse.id);
+                    } else if (viewMode === "teacher" && selectedTeacher) {
+                      exportTeacherSchedulePDF(data, selectedTeacher.id);
+                    }
+                  }}
+                  aria-label={`Descargar horario de ${activeDownloadTargetLabel} en PDF`}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Descargar PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (viewMode === "course" && selectedCourse) {
+                      exportCourseScheduleExcel(data, selectedCourse.id);
+                    } else if (viewMode === "teacher" && selectedTeacher) {
+                      exportTeacherScheduleExcel(data, selectedTeacher.id);
+                    }
+                  }}
+                  aria-label={`Descargar horario de ${activeDownloadTargetLabel} en Excel`}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Excel</span>
+                </button>
+              </>
+            )}
 
             {isAdmin &&
               viewMode === "course" &&
@@ -772,8 +860,8 @@ export function TimetableView({
         </div>
       </div>
 
-      {/* Conflict Alert Panel */}
-      {hardViolations.length > 0 && (
+      {/* Conflict Alert Panel (Admin only) */}
+      {isAdmin && hardViolations.length > 0 && (
         <div
           role="alert"
           className="rounded-2xl bg-[#FDF2F2] border border-[#FECACA] p-4 space-y-1.5"
@@ -789,7 +877,20 @@ export function TimetableView({
         </div>
       )}
 
-      {/* Dashed-Line Editorial Timetable Grid */}
+      {/* Unlinked Teacher Empty State */}
+      {(isTeacherOnly || isHomeroomTeacher) &&
+      viewMode === "teacher" &&
+      !selectedTeacher ? (
+        <div className="rounded-2xl border border-black/8 bg-[#F9FAFB] p-8 text-center space-y-1.5">
+          <p className="font-display text-sm font-bold text-[#111318]">
+            Tu cuenta aún no está vinculada a un perfil docente
+          </p>
+          <p className="text-xs text-[#6B7280] max-w-md mx-auto">
+            Solicita al Administrador que vincule tu cuenta con tu perfil en el horario para ver y descargar tus clases semanales.
+          </p>
+        </div>
+      ) : (
+      /* Dashed-Line Editorial Timetable Grid */
       <div className="bg-white overflow-hidden">
         <div className="overflow-x-auto touch-scroll-x">
           <table
@@ -1039,13 +1140,17 @@ export function TimetableView({
                                       {daySched.startTime}–{daySched.endTime}
                                     </span>
                                   )}
-                                  <span className="inline-flex items-center gap-1 text-[11px]">
-                                    <Plus
-                                      className="h-3.5 w-3.5"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Asignar</span>
-                                  </span>
+                                  {isAdmin ? (
+                                    <span className="inline-flex items-center gap-1 text-[11px]">
+                                      <Plus
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      <span>Asignar</span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-[11px]">—</span>
+                                  )}
                                 </div>
                               )}
                             </button>
@@ -1162,9 +1267,10 @@ export function TimetableView({
           </table>
         </div>
       </div>
+      )}
 
-      {/* Course Curriculum Coverage Breakdown */}
-      {viewMode === "course" && selectedCourse && courseCoverage && (
+      {/* Course Curriculum Coverage Breakdown (Admin only) */}
+      {isAdmin && viewMode === "course" && selectedCourse && courseCoverage && (
         <div className="rounded-3xl bg-white border border-black/8 overflow-hidden">
           <div className="px-5 py-4 border-b border-black/6 flex flex-wrap items-center justify-between gap-2">
             <div>

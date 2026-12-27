@@ -2,6 +2,8 @@ import {
   AttendanceStatus,
   DailyAttendanceRecord,
   IndividualSupportAction,
+  PersonalNote,
+  PersonalNoteColor,
   SchoolData,
   SemesterNumber,
   SupportActionStatus,
@@ -26,7 +28,6 @@ export interface AuthUser {
 
 export interface AuthStatusResponse {
   needsAdminSetup: boolean;
-  suggestedAdminEmail: string;
   envAdminConfigured: boolean;
   dbMode: DbMode;
   tursoConfigured: boolean;
@@ -341,6 +342,62 @@ export async function updateSupportActionApi(
 
 export async function deleteSupportActionApi(id: string): Promise<void> {
   const res = await fetch(`/api/support-actions/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: getAuthHeaders(),
+  });
+  await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+// ---------------------------------------------------------------------------
+// Personal Notes & Programmable Reminders API (per authenticated user)
+// ---------------------------------------------------------------------------
+export async function fetchPersonalNotes(): Promise<PersonalNote[]> {
+  const res = await fetch("/api/personal-notes", {
+    cache: "no-store",
+    headers: getAuthHeaders(),
+  });
+  const body = await parseJsonOrThrow<{ notes: PersonalNote[] }>(res);
+  return body.notes;
+}
+
+export async function createPersonalNoteApi(input: {
+  title: string;
+  content?: string;
+  color?: PersonalNoteColor;
+  dueDate?: string | null;
+  pinned?: boolean;
+}): Promise<PersonalNote> {
+  const res = await fetch("/api/personal-notes", {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(input),
+  });
+  const body = await parseJsonOrThrow<{ note: PersonalNote }>(res);
+  return body.note;
+}
+
+export async function updatePersonalNoteApi(
+  id: string,
+  patch: {
+    title?: string;
+    content?: string;
+    color?: PersonalNoteColor;
+    dueDate?: string | null;
+    completed?: boolean;
+    pinned?: boolean;
+  }
+): Promise<PersonalNote> {
+  const res = await fetch(`/api/personal-notes/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: getAuthHeaders(),
+    body: JSON.stringify(patch),
+  });
+  const body = await parseJsonOrThrow<{ note: PersonalNote }>(res);
+  return body.note;
+}
+
+export async function deletePersonalNoteApi(id: string): Promise<void> {
+  const res = await fetch(`/api/personal-notes/${encodeURIComponent(id)}`, {
     method: "DELETE",
     headers: getAuthHeaders(),
   });

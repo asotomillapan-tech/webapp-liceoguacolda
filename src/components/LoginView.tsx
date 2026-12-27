@@ -2,7 +2,6 @@ import { FormEvent, useState } from "react";
 import { motion } from "motion/react";
 import {
   AlertCircle,
-  Database,
   Eye,
   EyeOff,
   Lock,
@@ -34,9 +33,7 @@ export function LoginView({
   onRetryStatus,
 }: LoginViewProps) {
   const isSetup = Boolean(authStatus?.needsAdminSetup);
-  const [email, setEmail] = useState(
-    authStatus?.suggestedAdminEmail || "coordinaciontecpedagogica@gmail.com"
-  );
+  const [email, setEmail] = useState("");
   const [name, setName] = useState("Coordinación Técnico Pedagógica");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -123,25 +120,10 @@ export function LoginView({
 
             <div className="relative z-10 space-y-3 pt-4 border-t border-white/10 text-xs text-white/75">
               <div className="flex items-start gap-2.5">
-                <Database className="h-4 w-4 text-[#FCA5A5] shrink-0 mt-0.5" aria-hidden="true" />
-                <div>
-                  <p className="font-semibold text-white">
-                    {authStatus?.tursoConfigured
-                      ? "Base de datos Turso conectada"
-                      : "Base de datos lista para Turso"}
-                  </p>
-                  <p className="text-white/65 mt-0.5">
-                    {authStatus?.tursoConfigured
-                      ? "Sincronización cifrada en la nube activa."
-                      : "Respaldo local activo hasta configurar las credenciales de Turso."}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-start gap-2.5">
                 <UserCheck className="h-4 w-4 text-[#FCA5A5] shrink-0 mt-0.5" aria-hidden="true" />
-                <p className="text-white/68">
-                  El acceso es exclusivo para docentes y directivos registrados por
-                  Coordinación Técnico Pedagógica.
+                <p className="text-white/72 leading-relaxed">
+                  El acceso es exclusivo para docentes, inspectores, convivencia educativa y
+                  directivos registrados por Coordinación Técnico Pedagógica.
                 </p>
               </div>
             </div>

@@ -10,19 +10,26 @@ import {
   GraduationCap,
   HeartHandshake,
   KeyRound,
+  Link2,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
   User,
+  UserCheck,
   UserPlus,
   Users,
   X,
 } from "lucide-react";
 import {
+  Course,
   SYSTEM_ROLE_LABELS,
   SchoolData,
   SystemRole,
+  Teacher,
+  TeacherRole,
+  TimeBlock,
   ViewSimulationState,
 } from "../types/schedule";
 import {
@@ -35,6 +42,10 @@ import {
 } from "../utils/api";
 import { getTeacherTaughtPairs } from "../utils/gradesRules";
 import { sortCoursesByLevel } from "../utils/schedulerRules";
+import {
+  buildQuickTeacherProfile,
+  findMatchingTeachers,
+} from "../utils/teacherMatch";
 
 interface SettingsViewProps {
   data: SchoolData;
@@ -48,6 +59,323 @@ interface SettingsViewProps {
   onReloadRemote: () => void;
   activeView: ViewSimulationState;
   onChangeView: (next: ViewSimulationState) => void;
+  onSaveTeacher: (teacher: Teacher) => void;
+}
+
+interface TeacherLinkFieldProps {
+  idPrefix: string;
+  accountName: string;
+  accountRole: SystemRole;
+  teachers: Teacher[];
+  courses: Course[];
+  blocks: TimeBlock[];
+  linkedTeacherId: string;
+  onSelectTeacherId: (teacherId: string) => void;
+  onCreateTeacher: (teacher: Teacher) => void;
+  onSuggestHomeroomRole?: () => void;
+}
+
+function TeacherLinkField({
+  idPrefix,
+  accountName,
+  accountRole,
+  teachers,
+  courses,
+  blocks,
+  linkedTeacherId,
+  onSelectTeacherId,
+  onCreateTeacher,
+  onSuggestHomeroomRole,
+}: TeacherLinkFieldProps) {
+  const [showQuickCreate, setShowQuickCreate] = useState(false);
+  const [quickName, setQuickName] = useState("");
+  const [quickType, setQuickType] = useState<TeacherRole>("asignatura");
+  const [quickHomeroomId, setQuickHomeroomId] = useState("");
+  const [justCreatedName, setJustCreatedName] = useState<string | null>(null);
+
+  const matches = useMemo(
+    () => findMatchingTeachers(teachers, accountName, 3),
+    [teachers, accountName]
+  );
+
+  const selectedTeacher = useMemo(
+    () => teachers.find((t) => t.id === linkedTeacherId) ?? null,
+    [teachers, linkedTeacherId]
+  );
+
+  const courseNameMap = useMemo(
+    () => new Map(courses.map((c) => [c.id, c.name])),
+    [courses]
+  );
+
+  const hasExactMatch = matches.some((m) => m.exact);
+
+  const openQuickCreate = () => {
+    setQuickName(accountName.trim());
+    setQuickType("asignatura");
+    setQuickHomeroomId("");
+    setShowQuickCreate(true);
+  };
+
+  const handleQuickCreateSubmit = () => {
+    const trimmed = quickName.trim();
+    if (!trimmed) return;
+    const newTeacher = buildQuickTeacherProfile({
+      name: trimmed,
+      role: quickType,
+      homeroomCourseId:
+        quickType === "asignatura" && quickHomeroomId ? quickHomeroomId : null,
+      blocks,
+    });
+    onCreateTeacher(newTeacher);
+    onSelectTeacherId(newTeacher.id);
+    if (
+      newTeacher.homeroomCourseId &&
+      accountRole === "docente" &&
+      onSuggestHomeroomRole
+    ) {
+      onSuggestHomeroomRole();
+    }
+    setJustCreatedName(newTeacher.name);
+    setShowQuickCreate(false);
+  };
+
+  return (
+    <div className="space-y-2 rounded-xl border border-black/10 bg-[#FAFAFB] p-3">
+      <div className="flex items-center justify-between gap-2">
+        <label
+          htmlFor={`${idPrefix}-teacher`}
+          className="font-semibold text-[#111318]"
+        >
+          Profesor asignado en el horario
+        </label>
+        {!showQuickCreate && (
+          <button
+            type="button"
+            onClick={openQuickCreate}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#A5000E] hover:underline whitespace-nowrap"
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+            <span>Crear profesor nuevo</span>
+          </button>
+        )}
+      </div>
+
+      <select
+        id={`${idPrefix}-teacher`}
+        value={linkedTeacherId}
+        onChange={(e) => {
+          onSelectTeacherId(e.target.value);
+          setJustCreatedName(null);
+        }}
+        className="w-full min-h-[38px] rounded-xl bg-white border border-black/12 px-3 text-xs font-medium text-[#111318] focus:border-[#111318] focus:outline-none"
+      >
+        <option value="">Sin vincular</option>
+        <optgroup label="Profesores de Asignatura">
+          {teachers
+            .filter((t) => t.role === "asignatura")
+            .map((t) => {
+              const hrName = t.homeroomCourseId
+                ? courseNameMap.get(t.homeroomCourseId) ?? t.homeroomCourseId
+                : null;
+              return (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                  {hrName ? ` (Jefatura ${hrName})` : ""}
+                </option>
+              );
+            })}
+        </optgroup>
+        <optgroup label="Educación Diferencial (PIE)">
+          {teachers
+            .filter((t) => t.role === "diferencial")
+            .map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name} (PIE)
+              </option>
+            ))}
+        </optgroup>
+      </select>
+
+      {justCreatedName && selectedTeacher && (
+        <p className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#15803D]">
+          <UserCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Profesor creado y vinculado: {justCreatedName}</span>
+        </p>
+      )}
+
+      {/* Smart name-matching suggestions when typing account name */}
+      {!showQuickCreate && !linkedTeacherId && accountName.trim().length >= 2 && (
+        <div className="space-y-1.5 pt-1">
+          {matches.length > 0 ? (
+            <>
+              <p className="text-[11px] font-medium text-[#4B5563]">
+                {hasExactMatch
+                  ? "Se encontró este profesor en el catálogo:"
+                  : "Posibles coincidencias en el catálogo:"}
+              </p>
+              <div className="space-y-1">
+                {matches.map(({ teacher, exact }) => {
+                  const hrName = teacher.homeroomCourseId
+                    ? courseNameMap.get(teacher.homeroomCourseId) ??
+                      teacher.homeroomCourseId
+                    : null;
+                  return (
+                    <div
+                      key={teacher.id}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-white border border-black/10 px-2.5 py-1.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-[#111318] truncate">
+                          {teacher.name}
+                          {exact && (
+                            <span className="ml-1.5 text-[10px] font-semibold text-[#15803D]">
+                              · Coincidencia exacta
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[10px] text-[#6B7280] truncate">
+                          {teacher.role === "diferencial"
+                            ? "Educación Diferencial (PIE)"
+                            : "Profesor de Asignatura"}
+                          {hrName ? ` · Jefatura ${hrName}` : ""}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectTeacherId(teacher.id);
+                          setJustCreatedName(null);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#111318] hover:bg-[#262932] text-white text-[11px] font-semibold shrink-0"
+                      >
+                        <Link2 className="h-3 w-3" aria-hidden="true" />
+                        <span>Vincular</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] px-2.5 py-2">
+              <span className="text-[11px] text-[#92400E]">
+                No existe ningún profesor registrado como{" "}
+                <strong className="font-semibold">
+                  “{accountName.trim()}”
+                </strong>
+                .
+              </span>
+              <button
+                type="button"
+                onClick={openQuickCreate}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#111318] hover:bg-[#262932] text-white text-[11px] font-semibold shrink-0"
+              >
+                <Plus className="h-3 w-3" aria-hidden="true" />
+                <span>Crear profesor</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Inline Quick Create Teacher Sub-form */}
+      {showQuickCreate && (
+        <div className="rounded-xl bg-white border border-[#111318]/15 p-3 space-y-2.5 mt-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-[#111318]">
+              Nuevo perfil docente rápido
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowQuickCreate(false)}
+              className="text-[11px] font-medium text-[#6B7280] hover:text-[#111318]"
+            >
+              Cancelar
+            </button>
+          </div>
+          <div className="space-y-1">
+            <label
+              htmlFor={`${idPrefix}-quick-name`}
+              className="block text-[11px] font-semibold text-[#374151]"
+            >
+              Nombre del profesor
+            </label>
+            <input
+              id={`${idPrefix}-quick-name`}
+              type="text"
+              value={quickName}
+              onChange={(e) => setQuickName(e.target.value)}
+              placeholder="Ej. Prof. Ángel Soto"
+              className="w-full min-h-[36px] rounded-lg bg-[#F6F7F9] border border-black/10 px-2.5 text-xs text-[#111318] focus:bg-white focus:border-[#111318] focus:outline-none"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <label
+                htmlFor={`${idPrefix}-quick-type`}
+                className="block text-[11px] font-semibold text-[#374151]"
+              >
+                Tipo
+              </label>
+              <select
+                id={`${idPrefix}-quick-type`}
+                value={quickType}
+                onChange={(e) => {
+                  const nextType = e.target.value as TeacherRole;
+                  setQuickType(nextType);
+                  if (nextType === "diferencial") setQuickHomeroomId("");
+                }}
+                className="w-full min-h-[36px] rounded-lg bg-[#F6F7F9] border border-black/10 px-2.5 text-xs text-[#111318] focus:bg-white focus:border-[#111318] focus:outline-none"
+              >
+                <option value="asignatura">Asignatura</option>
+                <option value="diferencial">PIE / Diferencial</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label
+                htmlFor={`${idPrefix}-quick-hr`}
+                className="block text-[11px] font-semibold text-[#374151]"
+              >
+                Jefatura opcional
+              </label>
+              <select
+                id={`${idPrefix}-quick-hr`}
+                disabled={quickType === "diferencial"}
+                value={quickHomeroomId}
+                onChange={(e) => setQuickHomeroomId(e.target.value)}
+                className="w-full min-h-[36px] rounded-lg bg-[#F6F7F9] border border-black/10 px-2.5 text-xs text-[#111318] disabled:opacity-50 focus:bg-white focus:border-[#111318] focus:outline-none"
+              >
+                <option value="">Sin jefatura</option>
+                {courses.map((c) => {
+                  const existingHr = teachers.find(
+                    (t) => t.homeroomCourseId === c.id
+                  );
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {existingHr ? ` (actual: ${existingHr.name})` : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          </div>
+          <div className="flex justify-end pt-0.5">
+            <button
+              type="button"
+              disabled={!quickName.trim()}
+              onClick={handleQuickCreateSubmit}
+              className="inline-flex items-center gap-1.5 min-h-[34px] px-3.5 rounded-lg bg-[#A5000E] hover:bg-[#8C000C] disabled:opacity-50 text-white text-[11px] font-semibold"
+            >
+              <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Crear y vincular profesor</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function SettingsView({
@@ -62,6 +390,7 @@ export function SettingsView({
   onReloadRemote,
   activeView,
   onChangeView,
+  onSaveTeacher,
 }: SettingsViewProps) {
   const navigate = useNavigate();
   const isRealAdmin = currentUser.role === "administrador";
@@ -115,9 +444,21 @@ export function SettingsView({
   const [newPassword, setNewPassword] = useState("");
   const [submittingUser, setSubmittingUser] = useState(false);
 
-  const [courseEditTarget, setCourseEditTarget] = useState<AuthUser | null>(null);
+  const [editTarget, setEditTarget] = useState<AuthUser | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editRole, setEditRole] = useState<SystemRole>("docente");
+  const [editLinkedTeacherId, setEditLinkedTeacherId] = useState("");
   const [editAssignedCourseIds, setEditAssignedCourseIds] = useState<string[]>([]);
-  const [savingCourses, setSavingCourses] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const openEditModal = (user: AuthUser) => {
+    setEditTarget(user);
+    setEditName(user.name);
+    setEditRole(user.role);
+    setEditLinkedTeacherId(user.linkedTeacherId ?? "");
+    setEditAssignedCourseIds(user.assignedCourseIds ?? []);
+    setUserError(null);
+  };
 
   const loadUsers = useCallback(async () => {
     if (!isRealAdmin) return;
@@ -177,27 +518,36 @@ export function SettingsView({
     }
   };
 
-  const handleSaveCourses = async (e: FormEvent) => {
+  const handleSaveEditAccount = async (e: FormEvent) => {
     e.preventDefault();
-    if (!courseEditTarget) return;
+    if (!editTarget) return;
     setUserError(null);
     setUserNotice(null);
-    setSavingCourses(true);
+    setSavingEdit(true);
     try {
-      const updated = await updateAdminUser(courseEditTarget.id, {
+      const needsTeacherLink =
+        editRole === "docente" || editRole === "profesor_jefe";
+      const updated = await updateAdminUser(editTarget.id, {
+        name: editName.trim(),
+        role: editRole,
+        linkedTeacherId: needsTeacherLink ? editLinkedTeacherId || null : null,
         assignedCourseIds:
-          editAssignedCourseIds.length > 0 ? editAssignedCourseIds : null,
+          editRole === "inspector_piso"
+            ? editAssignedCourseIds.length > 0
+              ? editAssignedCourseIds
+              : null
+            : null,
       });
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
-      setUserNotice(`Cursos actualizados para ${updated.email}.`);
-      setCourseEditTarget(null);
+      setUserNotice(`Cuenta actualizada para ${updated.email}.`);
+      setEditTarget(null);
       setEditAssignedCourseIds([]);
     } catch (err) {
       setUserError(
-        err instanceof Error ? err.message : "No se pudieron actualizar los cursos."
+        err instanceof Error ? err.message : "No se pudo actualizar la cuenta."
       );
     } finally {
-      setSavingCourses(false);
+      setSavingEdit(false);
     }
   };
 
@@ -566,27 +916,17 @@ export function SettingsView({
                       </td>
                       <td className="px-4 py-3 text-[#6B7280] max-w-[220px]">
                         {u.role === "inspector_piso" ? (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate">
-                              {u.assignedCourseIds && u.assignedCourseIds.length > 0
-                                ? u.assignedCourseIds
-                                    .map((cid) => courseNameMap.get(cid) ?? cid)
-                                    .join(", ")
-                                : "Todos los cursos"}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setCourseEditTarget(u);
-                                setEditAssignedCourseIds(u.assignedCourseIds ?? []);
-                              }}
-                              className="text-[11px] font-semibold text-[#A5000E] hover:underline whitespace-nowrap"
-                            >
-                              Editar
-                            </button>
-                          </div>
+                          <span className="truncate block">
+                            {u.assignedCourseIds && u.assignedCourseIds.length > 0
+                              ? u.assignedCourseIds
+                                  .map((cid) => courseNameMap.get(cid) ?? cid)
+                                  .join(", ")
+                              : "Todos los cursos"}
+                          </span>
                         ) : u.linkedTeacherId ? (
                           teacherNameMap.get(u.linkedTeacherId) ?? "Docente eliminado"
+                        ) : u.role === "docente" || u.role === "profesor_jefe" ? (
+                          <span className="text-amber-700 font-medium">Sin vincular</span>
                         ) : (
                           "—"
                         )}
@@ -602,6 +942,15 @@ export function SettingsView({
                       </td>
                       <td className="px-5 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(u)}
+                            title="Editar cuenta y docente asignado"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 hover:bg-[#F3F4F6] text-[11px] font-semibold text-[#111318]"
+                          >
+                            <Pencil className="h-3 w-3" aria-hidden="true" />
+                            <span>Editar</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -904,9 +1253,9 @@ export function SettingsView({
         >
           <form
             onSubmit={handleCreateUser}
-            className="w-full max-w-md rounded-2xl bg-white border border-black/8 shadow-2xl overflow-hidden"
+            className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-2xl bg-white border border-black/8 shadow-2xl overflow-hidden"
           >
-            <div className="px-5 py-4 border-b border-black/8 flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-black/8 flex items-center justify-between shrink-0">
               <h3 id="create-user-title" className="font-display text-base font-bold text-[#111318]">
                 Crear nueva cuenta
               </h3>
@@ -919,7 +1268,7 @@ export function SettingsView({
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <div className="p-5 space-y-3.5 text-xs">
+            <div className="p-5 space-y-3.5 text-xs overflow-y-auto">
               <div className="space-y-1">
                 <label htmlFor="new-user-name" className="font-semibold text-[#111318]">
                   Nombre completo
@@ -976,25 +1325,18 @@ export function SettingsView({
                 </select>
               </div>
               {(newRole === "docente" || newRole === "profesor_jefe") && (
-                <div className="space-y-1">
-                  <label htmlFor="new-user-teacher" className="font-semibold text-[#111318]">
-                    Vincular con docente del horario
-                  </label>
-                  <select
-                    id="new-user-teacher"
-                    value={newLinkedTeacherId}
-                    onChange={(e) => setNewLinkedTeacherId(e.target.value)}
-                    className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs focus:bg-white focus:border-[#111318] focus:outline-none"
-                  >
-                    <option value="">Sin vincular</option>
-                    {data.teachers.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.name}
-                        {t.homeroomCourseId ? " (Jefatura)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <TeacherLinkField
+                  idPrefix="new-user"
+                  accountName={newName}
+                  accountRole={newRole}
+                  teachers={data.teachers}
+                  courses={sortedCourses}
+                  blocks={data.blocks}
+                  linkedTeacherId={newLinkedTeacherId}
+                  onSelectTeacherId={setNewLinkedTeacherId}
+                  onCreateTeacher={onSaveTeacher}
+                  onSuggestHomeroomRole={() => setNewRole("profesor_jefe")}
+                />
               )}
               {newRole === "inspector_piso" && (
                 <div className="space-y-1.5">
@@ -1043,7 +1385,7 @@ export function SettingsView({
                 />
               </div>
             </div>
-            <div className="px-5 py-3.5 bg-[#F6F7F9] border-t border-black/8 flex items-center justify-end gap-2">
+            <div className="px-5 py-3.5 bg-[#F6F7F9] border-t border-black/8 flex items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowCreateUser(false)}
@@ -1161,88 +1503,168 @@ export function SettingsView({
         </div>
       )}
 
-      {/* Edit Inspector de Piso Assigned Courses Modal */}
-      {courseEditTarget && (
+      {/* Edit Account Modal (name, role, linked teacher with quick-create, or assigned courses) */}
+      {editTarget && (
         <div
           role="dialog"
           aria-modal="true"
+          aria-labelledby="edit-user-title"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setCourseEditTarget(null);
+            if (e.target === e.currentTarget) setEditTarget(null);
           }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
         >
           <form
-            onSubmit={handleSaveCourses}
-            className="w-full max-w-sm rounded-2xl bg-white border border-black/8 shadow-2xl overflow-hidden"
+            onSubmit={handleSaveEditAccount}
+            className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-2xl bg-white border border-black/8 shadow-2xl overflow-hidden"
           >
-            <div className="px-5 py-4 border-b border-black/8 flex items-center justify-between">
-              <h3 className="font-display text-sm font-bold text-[#111318]">
-                Cursos asignados
-              </h3>
+            <div className="px-5 py-4 border-b border-black/8 flex items-center justify-between shrink-0">
+              <div className="min-w-0">
+                <h3
+                  id="edit-user-title"
+                  className="font-display text-base font-bold text-[#111318]"
+                >
+                  Editar cuenta
+                </h3>
+                <p className="text-[11px] font-mono text-[#6B7280] truncate">
+                  {editTarget.email}
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setCourseEditTarget(null)}
+                onClick={() => setEditTarget(null)}
                 aria-label="Cerrar"
                 className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#F3F4F6]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <div className="p-5 space-y-3 text-xs">
-              <p className="text-[#4B5563]">
-                Cursos habilitados para{" "}
-                <strong className="text-[#111318]">{courseEditTarget.name}</strong>.
-                Si no marcas ninguno, podrá pasar asistencia en todos los cursos.
-              </p>
-              <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto rounded-xl bg-[#F6F7F9] border border-black/10 p-3">
-                {sortedCourses.map((c) => {
-                  const checked = editAssignedCourseIds.includes(c.id);
-                  return (
-                    <label
-                      key={c.id}
-                      className="flex items-center gap-2 text-[11px] font-medium text-[#111318] cursor-pointer select-none"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          toggleCourseInList(
-                            editAssignedCourseIds,
-                            c.id,
-                            setEditAssignedCourseIds
-                          )
-                        }
-                        className="h-3.5 w-3.5 accent-[#A5000E]"
-                      />
-                      <span className="truncate">{c.name}</span>
-                    </label>
-                  );
-                })}
-              </div>
-              {editAssignedCourseIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setEditAssignedCourseIds([])}
-                  className="text-[11px] font-semibold text-[#A5000E] hover:underline"
+            <div className="p-5 space-y-3.5 text-xs overflow-y-auto">
+              <div className="space-y-1">
+                <label
+                  htmlFor="edit-user-name"
+                  className="font-semibold text-[#111318]"
                 >
-                  Habilitar todos los cursos
-                </button>
+                  Nombre completo
+                </label>
+                <input
+                  id="edit-user-name"
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs focus:bg-white focus:border-[#111318] focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="edit-user-role"
+                  className="font-semibold text-[#111318]"
+                >
+                  Rol
+                </label>
+                <select
+                  id="edit-user-role"
+                  disabled={editTarget.id === currentUser.id}
+                  value={editRole}
+                  onChange={(e) => {
+                    const next = e.target.value as SystemRole;
+                    setEditRole(next);
+                    if (next !== "inspector_piso") {
+                      setEditAssignedCourseIds([]);
+                    }
+                    if (next !== "docente" && next !== "profesor_jefe") {
+                      setEditLinkedTeacherId("");
+                    }
+                  }}
+                  className="w-full min-h-[40px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs disabled:opacity-60 focus:bg-white focus:border-[#111318] focus:outline-none"
+                >
+                  <option value="docente">Docente (sin jefatura)</option>
+                  <option value="profesor_jefe">Profesor Jefe (con jefatura)</option>
+                  <option value="inspector_piso">Inspector de Piso (asistencia diaria)</option>
+                  <option value="inspector_general">Inspector General (supervisión)</option>
+                  <option value="coordinador_convivencia">Coordinador de Convivencia Educativa</option>
+                  <option value="administrador">Administrador (UTP / Dirección)</option>
+                </select>
+                {editTarget.id === currentUser.id && (
+                  <p className="text-[11px] text-[#6B7280]">
+                    No puedes cambiar tu propio rol de Administrador.
+                  </p>
+                )}
+              </div>
+
+              {(editRole === "docente" || editRole === "profesor_jefe") && (
+                <TeacherLinkField
+                  idPrefix="edit-user"
+                  accountName={editName}
+                  accountRole={editRole}
+                  teachers={data.teachers}
+                  courses={sortedCourses}
+                  blocks={data.blocks}
+                  linkedTeacherId={editLinkedTeacherId}
+                  onSelectTeacherId={setEditLinkedTeacherId}
+                  onCreateTeacher={onSaveTeacher}
+                  onSuggestHomeroomRole={() => setEditRole("profesor_jefe")}
+                />
+              )}
+
+              {editRole === "inspector_piso" && (
+                <div className="space-y-2">
+                  <span className="font-semibold text-[#111318] block">
+                    Cursos asignados (vacío = todos los cursos)
+                  </span>
+                  <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto rounded-xl bg-[#F6F7F9] border border-black/10 p-3">
+                    {sortedCourses.map((c) => {
+                      const checked = editAssignedCourseIds.includes(c.id);
+                      return (
+                        <label
+                          key={c.id}
+                          className="flex items-center gap-2 text-[11px] font-medium text-[#111318] cursor-pointer select-none"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              toggleCourseInList(
+                                editAssignedCourseIds,
+                                c.id,
+                                setEditAssignedCourseIds
+                              )
+                            }
+                            className="h-3.5 w-3.5 accent-[#A5000E]"
+                          />
+                          <span className="truncate">{c.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {editAssignedCourseIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setEditAssignedCourseIds([])}
+                      className="text-[11px] font-semibold text-[#A5000E] hover:underline"
+                    >
+                      Habilitar todos los cursos
+                    </button>
+                  )}
+                </div>
               )}
             </div>
-            <div className="px-5 py-3.5 bg-[#F6F7F9] border-t border-black/8 flex justify-end gap-2">
+            <div className="px-5 py-3.5 bg-[#F6F7F9] border-t border-black/8 flex justify-end gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setCourseEditTarget(null)}
-                className="min-h-[36px] px-3.5 rounded-xl border border-black/10 bg-white text-xs font-semibold text-[#4B5563]"
+                onClick={() => setEditTarget(null)}
+                className="min-h-[38px] px-4 rounded-xl border border-black/10 bg-white text-xs font-semibold text-[#4B5563]"
               >
                 Cancelar
               </button>
               <button
                 type="submit"
-                disabled={savingCourses}
-                className="min-h-[36px] px-4 rounded-xl bg-[#111318] text-white text-xs font-semibold hover:bg-[#262932] disabled:opacity-60"
+                disabled={savingEdit}
+                className="min-h-[38px] px-4 rounded-xl bg-[#111318] text-white text-xs font-semibold hover:bg-[#262932] disabled:opacity-60"
               >
-                {savingCourses ? "Guardando..." : "Guardar cursos"}
+                {savingEdit ? "Guardando..." : "Guardar cambios"}
               </button>
             </div>
           </form>

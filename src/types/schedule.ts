@@ -307,6 +307,27 @@ export interface IndividualSupportAction {
   updatedAt: string;
 }
 
+export type PersonalNoteColor =
+  | "ivory"
+  | "amber"
+  | "sky"
+  | "sage"
+  | "lavender"
+  | "crimson";
+
+export interface PersonalNote {
+  id: string;
+  userId: string;
+  title: string;
+  content: string;
+  color: PersonalNoteColor;
+  dueDate: string | null;
+  completed: boolean;
+  pinned: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ViewSimulationState {
   mode: SystemRole;
   activeTeacherId: string | null;

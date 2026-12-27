@@ -117,7 +117,7 @@ const DOCK_ITEMS: ReadonlyArray<{
     label: "Notas",
     shortLabel: "Notas",
     icon: ClipboardList,
-    roles: ["administrador", "inspector_general", "profesor_jefe", "docente"],
+    roles: ["administrador", "profesor_jefe", "docente"],
   },
   {
     id: "seguimiento",
@@ -145,7 +145,7 @@ const DOCK_ITEMS: ReadonlyArray<{
   },
 ];
 
-function getRouteMeta(pathname: string): {
+function getRouteMeta(pathname: string, roleMode: SystemRole): {
   title: string;
   subtitle: string;
   showBack: boolean;
@@ -170,9 +170,17 @@ function getRouteMeta(pathname: string): {
     };
   }
   if (pathname.startsWith("/horarios")) {
+    const subtitle =
+      roleMode === "docente"
+        ? "Mi horario semanal y salas"
+        : roleMode === "profesor_jefe"
+          ? "Mi horario y curso en jefatura"
+          : roleMode === "inspector_piso"
+            ? "Horarios de mis cursos asignados"
+            : "Plan Oficial 42 hrs · Por Curso y Profesor";
     return {
       title: "Horarios",
-      subtitle: "Plan Oficial 42 hrs · Por Curso y Profesor",
+      subtitle,
       showBack: false,
       isManagement: false,
       dockId: "horarios",
@@ -303,14 +311,18 @@ export function AppShell({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const meta = getRouteMeta(location.pathname);
+  const meta = getRouteMeta(location.pathname, activeView.mode);
   const isRealAdmin = currentUser.role === "administrador";
   const isAdminView = activeView.mode === "administrador";
+  const showAdminTechStatus = isRealAdmin && isAdminView;
   const canSeeSupport =
     activeView.mode === "administrador" ||
     activeView.mode === "coordinador_convivencia" ||
     activeView.mode === "profesor_jefe";
-  const canSeeGrades = activeView.mode !== "inspector_piso";
+  const canSeeGrades =
+    activeView.mode === "administrador" ||
+    activeView.mode === "profesor_jefe" ||
+    activeView.mode === "docente";
   const canSeeStats =
     activeView.mode !== "docente" && activeView.mode !== "inspector_piso";
   const visibleDockItems = DOCK_ITEMS.filter((item) =>
@@ -433,14 +445,16 @@ export function AppShell({
                       </div>
                       <div className="flex items-center justify-between text-[11px]">
                         <span className="font-semibold text-[#A5000E]">
-                          {SYSTEM_ROLE_LABELS[currentUser.role]}
+                          {SYSTEM_ROLE_LABELS[activeView.mode]}
                         </span>
-                        <span className="inline-flex items-center gap-1 text-[#6B7280] font-mono tabular-nums">
-                          <Database className="h-3 w-3" aria-hidden="true" />
-                          {syncStatus === "saving"
-                            ? "Guardando..."
-                            : formatSavedTime(lastSavedAt, dbMode, tursoConfigured)}
-                        </span>
+                        {showAdminTechStatus && (
+                          <span className="inline-flex items-center gap-1 text-[#6B7280] font-mono tabular-nums">
+                            <Database className="h-3 w-3" aria-hidden="true" />
+                            {syncStatus === "saving"
+                              ? "Guardando..."
+                              : formatSavedTime(lastSavedAt, dbMode, tursoConfigured)}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -491,7 +505,7 @@ export function AppShell({
                         <Calendar className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
                         <span>Horarios</span>
                       </Link>
-                      {isRealAdmin && (
+                      {showAdminTechStatus && (
                         <>
                           <Link
                             to="/configuracion"
@@ -661,13 +675,18 @@ export function AppShell({
       {/* Quiet Editorial Footer with adequate bottom clearance for both mobile bar & tablet/desktop pill */}
       <footer className="w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-24 md:pb-28 border-t border-black/6 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left text-xs text-[#6B7280]">
         <p>
-          Intranet Liceo Guacolda · Chol-Chol ·{" "}
-          <span className="font-mono tabular-nums">
-            {formatSavedTime(lastSavedAt, dbMode, tursoConfigured)}
-          </span>
+          Intranet Liceo Guacolda · Chol-Chol
+          {showAdminTechStatus && (
+            <>
+              {" · "}
+              <span className="font-mono tabular-nums">
+                {formatSavedTime(lastSavedAt, dbMode, tursoConfigured)}
+              </span>
+            </>
+          )}
         </p>
         <div className="flex items-center gap-3.5">
-          {isRealAdmin && (
+          {showAdminTechStatus && (
             <>
               <Link
                 to="/reportes"

@@ -105,6 +105,20 @@ const SCHEMA_SQL = `
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS personal_notes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    color TEXT NOT NULL CHECK (color IN ('ivory', 'amber', 'sky', 'sage', 'lavender', 'crimson')),
+    due_date TEXT,
+    completed INTEGER NOT NULL DEFAULT 0,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
   CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
   CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
@@ -113,6 +127,7 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_support_course ON individual_support_actions(course_id);
   CREATE INDEX IF NOT EXISTS idx_support_student ON individual_support_actions(student_id);
   CREATE INDEX IF NOT EXISTS idx_support_status_date ON individual_support_actions(status, scheduled_date);
+  CREATE INDEX IF NOT EXISTS idx_personal_notes_user ON personal_notes(user_id, pinned, due_date);
 `;
 
 async function migrateUsersTableIfNeeded(db: Client): Promise<void> {

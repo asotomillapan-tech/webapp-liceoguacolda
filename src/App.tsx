@@ -15,6 +15,7 @@ import {
   DAYS_OF_WEEK,
   DailyAttendanceRecord,
   IndividualSupportAction,
+  PersonalNote,
   ScheduleEntry,
   SchoolData,
   SemesterNumber,
@@ -48,6 +49,7 @@ import {
   fetchAttendanceMeta,
   fetchAttendanceRecords,
   fetchAuthStatus,
+  fetchPersonalNotes,
   fetchRemoteSchoolData,
   fetchSupportActions,
   logoutSession,
@@ -177,6 +179,7 @@ export default function App() {
     getLocalChileTodayIso()
   );
   const [supportActions, setSupportActions] = useState<IndividualSupportAction[]>([]);
+  const [personalNotes, setPersonalNotes] = useState<PersonalNote[]>([]);
 
   const isFirstMountRef = useRef(true);
   const remoteLoadedRef = useRef(false);
@@ -304,6 +307,13 @@ export default function App() {
       // Keep prior attendance list if temporary network error
     }
 
+    try {
+      const notes = await fetchPersonalNotes();
+      setPersonalNotes(notes);
+    } catch {
+      // Keep prior personal notes if temporary network error
+    }
+
     const canFetchSupport =
       user.role === "administrador" ||
       user.role === "coordinador_convivencia" ||
@@ -336,6 +346,7 @@ export default function App() {
     remoteLoadedRef.current = false;
     setAttendanceRecords([]);
     setSupportActions([]);
+    setPersonalNotes([]);
     setSyncMessage(null);
     setSyncStatus("idle");
     void loadAuthStatus();
@@ -1020,11 +1031,10 @@ export default function App() {
     effectiveView.mode === "administrador" ||
     effectiveView.mode === "coordinador_convivencia" ||
     effectiveView.mode === "profesor_jefe";
-  const canToggleRealSupport =
-    currentUser.role === "administrador" ||
-    currentUser.role === "coordinador_convivencia" ||
-    currentUser.role === "profesor_jefe";
-  const canViewGrades = effectiveView.mode !== "inspector_piso";
+  const canViewGrades =
+    effectiveView.mode === "administrador" ||
+    effectiveView.mode === "profesor_jefe" ||
+    effectiveView.mode === "docente";
   const canViewStats =
     effectiveView.mode !== "docente" && effectiveView.mode !== "inspector_piso";
 
@@ -1059,16 +1069,17 @@ export default function App() {
                 element={
                   <OverviewView
                     data={data}
+                    currentUser={currentUser}
+                    activeView={effectiveView}
                     lastSavedAt={lastSyncedAt || lastSavedAt}
                     tursoConfigured={tursoConfigured}
-                    isAdmin={effectiveView.mode === "administrador"}
-                    isDocente={effectiveView.mode === "docente"}
-                    isInspectorPiso={effectiveView.mode === "inspector_piso"}
+                    attendanceRecords={attendanceRecords}
                     supportActions={supportActions}
+                    personalNotes={personalNotes}
                     todayIso={attendanceTodayIso}
-                    canViewReminders={canViewSupport}
-                    canToggleReminders={canToggleRealSupport}
+                    onPersonalNotesChanged={setPersonalNotes}
                     onToggleReminderStatus={handleToggleReminderStatus}
+                    onNotify={showNotice}
                   />
                 }
               />
@@ -1079,6 +1090,11 @@ export default function App() {
                     data={data}
                     violations={allViolations}
                     activeView={effectiveView}
+                    assignedCourseIds={
+                      currentUser.role === "administrador"
+                        ? null
+                        : currentUser.assignedCourseIds
+                    }
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
                     onAutoGenerate={handleAutoGenerate}
@@ -1167,6 +1183,7 @@ export default function App() {
                       onReloadRemote={handleReloadRemote}
                       activeView={effectiveView}
                       onChangeView={handleChangeView}
+                      onSaveTeacher={handleSaveTeacher}
                     />
                   ) : (
                     <Navigate to="/" replace />

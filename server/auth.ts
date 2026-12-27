@@ -40,7 +40,6 @@ const VALID_ROLES = new Set<AccountRole>([
 ]);
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
-const DEFAULT_SUGGESTED_ADMIN_EMAIL = "coordinaciontecpedagogica@gmail.com";
 
 // In-memory login attempt limiter (per IP) to deter brute-force guesses
 const failedLoginBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -200,7 +199,6 @@ export async function countAdminUsers(): Promise<number> {
 
 export async function getAuthStatus(): Promise<{
   needsAdminSetup: boolean;
-  suggestedAdminEmail: string;
   envAdminConfigured: boolean;
 }> {
   await syncEnvAdminAccount();
@@ -208,7 +206,6 @@ export async function getAuthStatus(): Promise<{
   const adminCount = await countAdminUsers();
   return {
     needsAdminSetup: !envCfg.password && adminCount === 0,
-    suggestedAdminEmail: envCfg.email ?? DEFAULT_SUGGESTED_ADMIN_EMAIL,
     envAdminConfigured: Boolean(envCfg.email && envCfg.password),
   };
 }
