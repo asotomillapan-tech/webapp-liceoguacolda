@@ -1,10 +1,5 @@
 import crypto from "node:crypto";
-import { createRequire } from "node:module";
 import net from "node:net";
-import type webpushTypes from "web-push";
-
-const require = createRequire(import.meta.url);
-const webpush = require("web-push") as typeof webpushTypes;
 import { ensureDbSchema } from "./db.ts";
 import { listUsers } from "./auth.ts";
 import { getChileTodayInfo } from "./attendance.ts";
@@ -45,6 +40,20 @@ interface VapidConfig {
 
 let cachedVapidConfig: VapidConfig | null = null;
 let lastReminderCheckAt = 0;
+
+type WebPushModule = typeof import("web-push");
+let cachedWebPushModule: WebPushModule | null = null;
+
+async function getWebPush(): Promise<WebPushModule> {
+  if (cachedWebPushModule) return cachedWebPushModule;
+  const mod = await import("web-push");
+  const maybeDefault = (mod as unknown as { default?: WebPushModule }).default;
+  cachedWebPushModule =
+    maybeDefault && typeof maybeDefault.sendNotification === "function"
+      ? maybeDefault
+      : mod;
+  return cachedWebPushModule;
+}
 
 function isPrivateOrBlockedHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
@@ -139,6 +148,8 @@ export async function getVapidConfig(): Promise<VapidConfig> {
   const envPriv = process.env.VAPID_PRIVATE_KEY?.trim();
   const envSubject =
     process.env.VAPID_SUBJECT?.trim() || "mailto:intranet@liceoguacolda.cl";
+
+  const webpush = await getWebPush();
 
   if (envPub && envPriv) {
     cachedVapidConfig = {
@@ -317,7 +328,7 @@ export async function sendWebPushToUsers(
     return { targetedDevices: 0, delivered: 0, removedExpired: 0, failed: 0 };
   }
 
-  const cfg = await getVapidConfig();
+  const [cfg, webpush] = await Promise.all([getVapidConfig(), getWebPush()]);
   const serialized = JSON.stringify({
     title: payload.title,
     body: payload.body,

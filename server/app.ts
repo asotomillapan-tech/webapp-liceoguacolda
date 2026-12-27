@@ -2113,5 +2113,19 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
     });
   }
 
+  // Fallback JSON error handler for /api/* so clients never receive raw HTML 500 pages
+  app.use(
+    "/api",
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.status(500).json({ error: sanitizeDbError(err) });
+    }
+  );
+
   return app;
 }
