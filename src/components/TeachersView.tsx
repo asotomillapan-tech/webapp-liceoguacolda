@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CalendarCheck2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Download,
   Pencil,
@@ -32,7 +34,9 @@ import {
   getClassBlocks,
   getClassBlocksForDay,
   getTeacherMineducHoursBreakdown,
+  isAfternoonBlock,
   isBlockEnabledOnDay,
+  partitionClassBlocksForDay,
 } from "../utils/schedulerRules";
 import { exportTeacherSchedulePDF } from "../utils/exporters";
 
@@ -493,6 +497,7 @@ function TeacherEditorModal({
   const [form, setForm] = useState<Teacher>(teacher);
   const [error, setError] = useState<string>("");
   const [showMineducTable, setShowMineducTable] = useState(false);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -503,9 +508,11 @@ function TeacherEditorModal({
   }, [onClose]);
 
   const classBlocks = useMemo(() => getClassBlocks(data.blocks), [data.blocks]);
-  const morningIds = useMemo(
-    () => classBlocks.slice(0, Math.min(3, classBlocks.length)).map((b) => b.id),
-    [classBlocks]
+  const firstAfternoonBlockId = useMemo(
+    () =>
+      classBlocks.find((b) => isAfternoonBlock(data.blocks, b.id, "lunes"))
+        ?.id ?? null,
+    [classBlocks, data.blocks]
   );
 
   const toggleSubject = (subjectId: string) => {
@@ -562,18 +569,17 @@ function TeacherEditorModal({
 
   const setDayAvailability = (
     day: DayOfWeek,
-    mode: "all" | "morning" | "none"
+    mode: "all" | "morning" | "afternoon" | "none"
   ) => {
-    const enabledOnDay = classBlocks
-      .filter((b) => isBlockEnabledOnDay(b, day))
-      .map((b) => b.id);
-    const enabledSet = new Set(enabledOnDay);
+    const partition = partitionClassBlocksForDay(data.blocks, day);
     const next =
       mode === "all"
-        ? enabledOnDay
+        ? partition.all.map((b) => b.id)
         : mode === "morning"
-          ? morningIds.filter((id) => enabledSet.has(id))
-          : [];
+          ? partition.morning.map((b) => b.id)
+          : mode === "afternoon"
+            ? partition.afternoon.map((b) => b.id)
+            : [];
     setForm((prev) => ({
       ...prev,
       availability: {
@@ -581,6 +587,10 @@ function TeacherEditorModal({
         [day]: next,
       },
     }));
+  };
+
+  const scrollMatrixBy = (delta: number) => {
+    tableScrollRef.current?.scrollBy({ left: delta, behavior: "smooth" });
   };
 
   const hoursBreakdown = useMemo(
@@ -667,7 +677,7 @@ function TeacherEditorModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-lg bg-white border border-slate-200 shadow-xl overflow-hidden">
+      <div className="w-full max-w-5xl max-h-[92dvh] flex flex-col rounded-xl bg-white border border-slate-200 shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
           <div>
             <h2
@@ -1259,44 +1269,242 @@ function TeacherEditorModal({
 
           {/* Interactive Availability Matrix */}
           <div>
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2 min-w-0">
                 <CalendarCheck2
-                  className="h-4 w-4 text-[#0E4D64]"
+                  className="h-4 w-4 text-[#0E4D64] shrink-0"
                   aria-hidden="true"
                 />
                 <p className="text-xs font-semibold text-slate-800">
                   Disponibilidad horaria semanal (cuándo asiste al establecimiento)
                 </p>
               </div>
-              <span className="text-[11px] text-slate-500">
-                Haz clic en cada bloque para activar o bloquear
-              </span>
+              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                <span className="font-mono tabular-nums">
+                  {classBlocks.length} bloque{classBlocks.length === 1 ? "" : "s"} lectivo{classBlocks.length === 1 ? "" : "s"}
+                </span>
+                <span aria-hidden="true" className="hidden md:inline text-slate-300">
+                  ·
+                </span>
+                <div className="hidden md:inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => scrollMatrixBy(-240)}
+                    aria-label="Desplazar bloques hacia la izquierda"
+                    className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollMatrixBy(240)}
+                    aria-label="Desplazar bloques hacia la derecha"
+                    className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
             </div>
 
-            <div className="border border-slate-200 rounded-md overflow-x-auto">
+            {/* Mobile (< md): Day cards with full wrapping block grid (zero horizontal clipping) */}
+            <div className="md:hidden divide-y divide-slate-200 border border-slate-200 rounded-xl bg-white overflow-hidden">
+              {DAYS_OF_WEEK.map((day) => {
+                const dayList = form.availability[day.id] ?? [];
+                const partition = partitionClassBlocksForDay(data.blocks, day.id);
+                const enabledSet = new Set(partition.all.map((b) => b.id));
+                const activeCount = dayList.filter((id) => enabledSet.has(id)).length;
+                const disabledOnDay = classBlocks.filter(
+                  (b) => !enabledSet.has(b.id)
+                );
+
+                return (
+                  <div key={day.id} className="p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-xs font-bold text-slate-900">
+                          {day.label}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                          {activeCount} / {partition.all.length} bloques
+                        </span>
+                      </div>
+                      <div className="inline-flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setDayAvailability(day.id, "all")}
+                          className="px-1.5 py-1 rounded text-[#0E4D64] font-semibold hover:bg-[#EDF5F7]"
+                        >
+                          Todo
+                        </button>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setDayAvailability(day.id, "morning")}
+                          className="px-1.5 py-1 rounded text-slate-700 font-medium hover:bg-slate-100"
+                        >
+                          Mañana
+                        </button>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setDayAvailability(day.id, "afternoon")}
+                          className="px-1.5 py-1 rounded text-slate-700 font-medium hover:bg-slate-100"
+                        >
+                          Tarde
+                        </button>
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setDayAvailability(day.id, "none")}
+                          className="px-1.5 py-1 rounded text-slate-500 font-medium hover:text-red-700 hover:bg-red-50"
+                        >
+                          Ninguno
+                        </button>
+                      </div>
+                    </div>
+
+                    {partition.all.length === 0 ? (
+                      <p className="text-[11px] text-slate-400 py-1">
+                        Sin jornada lectiva configurada para este día.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {partition.morning.length > 0 && (
+                          <div className="space-y-1.5">
+                            {partition.afternoon.length > 0 && (
+                              <span className="block text-[10px] font-semibold text-slate-500">
+                                Jornada mañana
+                              </span>
+                            )}
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              {partition.morning.map((block) => {
+                                const sched = getBlockScheduleForDay(block, day.id);
+                                const active = dayList.includes(block.id);
+                                return (
+                                  <button
+                                    key={block.id}
+                                    type="button"
+                                    onClick={() => toggleBlock(day.id, block.id)}
+                                    aria-pressed={active}
+                                    aria-label={`${day.label} ${block.label}: ${
+                                      active ? "disponible" : "no disponible"
+                                    }`}
+                                    className={`min-h-[44px] px-2.5 py-2 rounded-lg border text-left transition-colors flex items-center justify-between gap-1.5 ${
+                                      active
+                                        ? "bg-[#EDF5F7] border-[#0E4D64]/45 text-[#0E4D64]"
+                                        : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    <span className="min-w-0">
+                                      <span className="block text-xs font-semibold truncate">
+                                        {block.label}
+                                      </span>
+                                      <span className="block font-mono tabular-nums text-[10px] opacity-75">
+                                        {sched.startTime}
+                                      </span>
+                                    </span>
+                                    <span className="text-[11px] font-bold shrink-0">
+                                      {active ? "Asiste" : "No"}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {partition.afternoon.length > 0 && (
+                          <div className="space-y-1.5 pt-2 border-t border-dashed border-slate-200">
+                            {partition.morning.length > 0 && (
+                              <span className="block text-[10px] font-semibold text-slate-500">
+                                Jornada tarde (post-almuerzo)
+                              </span>
+                            )}
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              {partition.afternoon.map((block) => {
+                                const sched = getBlockScheduleForDay(block, day.id);
+                                const active = dayList.includes(block.id);
+                                return (
+                                  <button
+                                    key={block.id}
+                                    type="button"
+                                    onClick={() => toggleBlock(day.id, block.id)}
+                                    aria-pressed={active}
+                                    aria-label={`${day.label} ${block.label}: ${
+                                      active ? "disponible" : "no disponible"
+                                    }`}
+                                    className={`min-h-[44px] px-2.5 py-2 rounded-lg border text-left transition-colors flex items-center justify-between gap-1.5 ${
+                                      active
+                                        ? "bg-[#EDF5F7] border-[#0E4D64]/45 text-[#0E4D64]"
+                                        : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    <span className="min-w-0">
+                                      <span className="block text-xs font-semibold truncate">
+                                        {block.label}
+                                      </span>
+                                      <span className="block font-mono tabular-nums text-[10px] opacity-75">
+                                        {sched.startTime}
+                                      </span>
+                                    </span>
+                                    <span className="text-[11px] font-bold shrink-0">
+                                      {active ? "Asiste" : "No"}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {disabledOnDay.length > 0 && (
+                          <p className="text-[10px] text-slate-400">
+                            Sin jornada este día:{" "}
+                            {disabledOnDay.map((b) => b.label).join(", ")}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* PC / Tablet (>= md): Wide horizontal table with sticky Día & Atajo columns */}
+            <div
+              ref={tableScrollRef}
+              className="hidden md:block border border-slate-200 rounded-xl overflow-x-auto touch-scroll-x bg-white"
+            >
               <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200">
-                    <th className="px-3 py-2 text-left font-semibold text-slate-600">
+                    <th className="sticky left-0 z-20 bg-slate-50 px-3 py-2.5 text-left font-semibold text-slate-700 border-r border-slate-200 whitespace-nowrap">
                       Día
                     </th>
                     {classBlocks.map((b) => {
                       const custom = blockHasCustomDaySchedule(b);
                       const mon = getBlockScheduleForDay(b, "lunes");
+                      const isAfternoonSplit = firstAfternoonBlockId === b.id;
                       return (
                         <th
                           key={b.id}
-                          className="px-2 py-2 text-center font-semibold text-slate-600"
+                          className={`min-w-[84px] px-2 py-2.5 text-center font-semibold text-slate-700 whitespace-nowrap ${
+                            isAfternoonSplit
+                              ? "border-l-2 border-slate-300"
+                              : ""
+                          }`}
                         >
-                          <div>{b.label}</div>
+                          <div className="truncate max-w-[110px] mx-auto" title={b.label}>
+                            {b.label}
+                          </div>
                           <div className="font-mono text-[10px] font-normal text-slate-400 tabular-nums">
                             {custom ? "Según día" : mon.startTime}
                           </div>
                         </th>
                       );
                     })}
-                    <th className="px-3 py-2 text-right font-semibold text-slate-600">
+                    <th className="sticky right-0 z-20 bg-slate-50 px-3 py-2.5 text-right font-semibold text-slate-700 border-l border-slate-200 whitespace-nowrap">
                       Atajo
                     </th>
                   </tr>
@@ -1305,11 +1513,13 @@ function TeacherEditorModal({
                   {DAYS_OF_WEEK.map((day) => {
                     const dayList = form.availability[day.id] ?? [];
                     return (
-                      <tr key={day.id}>
-                        <td className="px-3 py-2 font-medium text-slate-800">
+                      <tr key={day.id} className="group hover:bg-slate-50/40">
+                        <td className="sticky left-0 z-10 bg-white group-hover:bg-slate-50 px-3 py-2 font-semibold text-slate-800 border-r border-slate-200 whitespace-nowrap">
                           {day.label}
                         </td>
                         {classBlocks.map((block) => {
+                          const isAfternoonSplit =
+                            firstAfternoonBlockId === block.id;
                           const enabledOnDay = isBlockEnabledOnDay(
                             block,
                             day.id
@@ -1318,9 +1528,13 @@ function TeacherEditorModal({
                             return (
                               <td
                                 key={block.id}
-                                className="px-1.5 py-1.5 text-center"
+                                className={`px-1.5 py-1.5 text-center ${
+                                  isAfternoonSplit
+                                    ? "border-l-2 border-slate-300"
+                                    : ""
+                                }`}
                               >
-                                <div className="w-full min-h-[40px] py-2 px-1.5 rounded text-[10px] font-medium bg-slate-50 border border-dashed border-slate-200 text-slate-400 flex items-center justify-center">
+                                <div className="w-full min-h-[40px] py-2 px-1.5 rounded text-[10px] font-medium bg-slate-50 border border-dashed border-slate-200 text-slate-400 flex items-center justify-center whitespace-nowrap">
                                   Sin jornada
                                 </div>
                               </td>
@@ -1330,7 +1544,11 @@ function TeacherEditorModal({
                           return (
                             <td
                               key={block.id}
-                              className="px-1.5 py-1.5 text-center"
+                              className={`px-1.5 py-1.5 text-center ${
+                                isAfternoonSplit
+                                  ? "border-l-2 border-slate-300"
+                                  : ""
+                              }`}
                             >
                               <button
                                 type="button"
@@ -1339,7 +1557,7 @@ function TeacherEditorModal({
                                 aria-label={`${day.label} ${block.label}: ${
                                   active ? "disponible" : "no disponible"
                                 }`}
-                                className={`w-full min-h-[40px] py-2 px-2.5 rounded text-xs font-medium border transition-colors ${
+                                className={`w-full min-h-[40px] py-2 px-2 rounded text-xs font-medium border transition-colors whitespace-nowrap ${
                                   active
                                     ? "bg-[#EDF5F7] border-[#0E4D64]/40 text-[#0E4D64]"
                                     : "bg-slate-100 border-slate-200 text-slate-400 hover:bg-slate-200/70"
@@ -1350,12 +1568,12 @@ function TeacherEditorModal({
                             </td>
                           );
                         })}
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <td className="sticky right-0 z-10 bg-white group-hover:bg-slate-50 px-3 py-2 text-right border-l border-slate-200 whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5 text-[11px]">
                             <button
                               type="button"
                               onClick={() => setDayAvailability(day.id, "all")}
-                              className="text-[#0E4D64] hover:underline"
+                              className="text-[#0E4D64] font-semibold hover:underline"
                             >
                               Todo
                             </button>
@@ -1368,6 +1586,16 @@ function TeacherEditorModal({
                               className="text-slate-600 hover:underline"
                             >
                               Mañana
+                            </button>
+                            <span className="text-slate-300">/</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDayAvailability(day.id, "afternoon")
+                              }
+                              className="text-slate-600 hover:underline"
+                            >
+                              Tarde
                             </button>
                             <span className="text-slate-300">/</span>
                             <button

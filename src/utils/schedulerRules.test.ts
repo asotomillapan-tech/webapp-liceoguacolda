@@ -26,8 +26,10 @@ import {
   isAfternoonBlock,
   normalizeCourseSection,
   parseTimeToMinutes,
+  partitionClassBlocksForDay,
   shiftTimeString,
   sortCoursesByLevel,
+  syncTeachersAvailabilityWithBlocks,
   updateBlockDaySchedule,
   updateCourseInSchoolData,
   validateAssignment,
@@ -1438,4 +1440,117 @@ test("sortCoursesByLevel orders courses by grade level and section letter in bot
   );
 });
 
+test("partitionClassBlocksForDay splits morning and afternoon dynamically beyond 3 blocks based on lunch and day enablement", () => {
+  const seed = createInitialGuacoldaData();
+  const extendedBlocks = [
+    ...seed.blocks.slice(0, 6),
+    {
+      id: "b-prelunch",
+      label: "Bloque 4B",
+      startTime: "13:00",
+      endTime: "13:40",
+      kind: "class" as const,
+      pedagogicalHours: 1,
+      order: 6.5,
+    },
+    ...seed.blocks.slice(6),
+    {
+      id: "b7",
+      label: "Bloque 7",
+      startTime: "17:30",
+      endTime: "18:10",
+      kind: "class" as const,
+      pedagogicalHours: 1,
+      order: 10,
+    },
+    {
+      id: "b8",
+      label: "Bloque 8",
+      startTime: "18:15",
+      endTime: "18:55",
+      kind: "class" as const,
+      pedagogicalHours: 1,
+      order: 11,
+      daySchedules: {
+        lunes: { startTime: "18:15", endTime: "18:55", enabled: true },
+        martes: { startTime: "18:15", endTime: "18:55", enabled: false },
+      },
+    },
+  ];
+
+  const monday = partitionClassBlocksForDay(extendedBlocks, "lunes");
+  assert.deepEqual(
+    monday.morning.map((b) => b.id),
+    ["b1", "b2", "b3", "b4", "b-prelunch"]
+  );
+  assert.deepEqual(
+    monday.afternoon.map((b) => b.id),
+    ["b5", "b6", "b7", "b8"]
+  );
+  assert.equal(monday.all.length, 9);
+
+  const tuesday = partitionClassBlocksForDay(extendedBlocks, "martes");
+  assert.equal(
+    tuesday.all.some((b) => b.id === "b8"),
+    false,
+    "Disabled Tuesday block must be excluded from Tuesday partition"
+  );
+  assert.deepEqual(
+    tuesday.afternoon.map((b) => b.id),
+    ["b5", "b6", "b7"]
+  );
+});
+
+test("syncTeachersAvailabilityWithBlocks activates new blocks only on days where teacher already has attendance", () => {
+  const seed = createInitialGuacoldaData();
+  const baseTeacher = seed.teachers[0];
+  const partialTeacher = {
+    ...baseTeacher,
+    id: "t-partial",
+    availability: {
+      lunes: ["b1", "b2", "b3"],
+      martes: ["b1"],
+      miercoles: [],
+      jueves: ["b5", "b6"],
+      viernes: [],
+    },
+  };
+
+  const nextBlocks = [
+    ...seed.blocks,
+    {
+      id: "b7",
+      label: "Bloque 7",
+      startTime: "17:30",
+      endTime: "18:10",
+      kind: "class" as const,
+      pedagogicalHours: 1,
+      order: 10,
+      daySchedules: {
+        lunes: { startTime: "17:30", endTime: "18:10", enabled: true },
+        martes: { startTime: "17:30", endTime: "18:10", enabled: false },
+        miercoles: { startTime: "17:30", endTime: "18:10", enabled: true },
+        jueves: { startTime: "17:30", endTime: "18:10", enabled: true },
+        viernes: { startTime: "17:30", endTime: "18:10", enabled: true },
+      },
+    },
+  ];
+
+  const [synced] = syncTeachersAvailabilityWithBlocks(seed.blocks, nextBlocks, [
+    partialTeacher,
+  ]);
+  assert.deepEqual(synced.availability.lunes, ["b1", "b2", "b3", "b7"]);
+  assert.deepEqual(
+    synced.availability.martes,
+    ["b1"],
+    "New block disabled on martes must not be added on martes"
+  );
+  assert.deepEqual(
+    synced.availability.miercoles,
+    [],
+    "Teacher with no Wednesday attendance must remain empty on Wednesday"
+  );
+  assert.deepEqual(synced.availability.jueves, ["b5", "b6", "b7"]);
+  assert.deepEqual(synced.availability.viernes, []);
+});
 

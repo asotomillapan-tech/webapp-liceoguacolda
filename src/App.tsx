@@ -86,6 +86,7 @@ import {
   deleteCourseFromSchoolData,
   getClassBlocksForDay,
   getDefaultRoomForSubject,
+  syncTeachersAvailabilityWithBlocks,
   updateCourseInSchoolData,
   validateFullSchedule,
 } from "./utils/schedulerRules";
@@ -1355,43 +1356,17 @@ export default function App() {
 
   const handleUpdateBlocks = (nextBlocks: TimeBlock[]) => {
     setData((prev) => {
-      const prevClassIdsByDay = new Map(
-        DAYS_OF_WEEK.map((d) => [
-          d.id,
-          new Set(getClassBlocksForDay(prev.blocks, d.id).map((b) => b.id)),
-        ])
-      );
-      const nextClassIdsByDay = new Map(
-        DAYS_OF_WEEK.map((d) => [
-          d.id,
-          getClassBlocksForDay(nextBlocks, d.id).map((b) => b.id),
-        ])
-      );
       const nextClassSetByDay = new Map(
-        DAYS_OF_WEEK.map((d) => [d.id, new Set(nextClassIdsByDay.get(d.id) ?? [])])
+        DAYS_OF_WEEK.map((d) => [
+          d.id,
+          new Set(getClassBlocksForDay(nextBlocks, d.id).map((b) => b.id)),
+        ])
       );
-
-      const nextTeachers = prev.teachers.map((t) => {
-        const nextAvail = { ...t.availability };
-        for (const day of DAYS_OF_WEEK) {
-          const prevDaySet = prevClassIdsByDay.get(day.id) ?? new Set<string>();
-          const nextDayIds = nextClassIdsByDay.get(day.id) ?? [];
-          const nextDaySet = nextClassSetByDay.get(day.id) ?? new Set<string>();
-          const addedOnDay = nextDayIds.filter((id) => !prevDaySet.has(id));
-
-          const filtered = (nextAvail[day.id] ?? []).filter((id) =>
-            nextDaySet.has(id)
-          );
-          const hadAvailabilityOnDay = (t.availability[day.id] ?? []).length > 0;
-          const extended =
-            hadAvailabilityOnDay && addedOnDay.length > 0
-              ? [...filtered, ...addedOnDay]
-              : filtered;
-          nextAvail[day.id] = Array.from(new Set(extended));
-        }
-        return { ...t, availability: nextAvail };
-      });
-
+      const nextTeachers = syncTeachersAvailabilityWithBlocks(
+        prev.blocks,
+        nextBlocks,
+        prev.teachers
+      );
       const nextEntries = prev.entries.filter((e) =>
         (nextClassSetByDay.get(e.day) ?? new Set<string>()).has(e.blockId)
       );

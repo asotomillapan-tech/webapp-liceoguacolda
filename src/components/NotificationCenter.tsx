@@ -4,7 +4,6 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   AlertCircle,
   Bell,
-  BellRing,
   CalendarDays,
   Check,
   CheckCheck,
@@ -16,6 +15,7 @@ import {
   Users,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import {
   ACADEMIC_EVENT_KIND_LABELS,
@@ -36,7 +36,6 @@ import {
   fetchAdminUsers,
   markAllNotificationsReadApi,
   markNotificationReadApi,
-  sendTestWebPushApi,
 } from "../utils/api";
 import {
   ADMIN_NOTIFICATION_TEMPLATES,
@@ -48,7 +47,6 @@ import {
   isWebPushSupported,
   playNotificationChime,
   setNotificationSoundEnabled,
-  showWebOrAppNotification,
 } from "../utils/browserNotifications";
 import { formatShortDateEs, getLocalChileTodayIso } from "../utils/attendanceRules";
 
@@ -97,7 +95,7 @@ interface NotificationBellDrawerProps {
   onNotify: (msg: string) => void;
 }
 
-type BellFilter = "todas" | "avisos" | "calendario" | "notas";
+type BellFilter = "todas" | "avisos" | "agenda";
 
 export function NotificationBellDrawer({
   notifications,
@@ -115,6 +113,7 @@ export function NotificationBellDrawer({
 
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<BellFilter>("todas");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [permission, setPermission] = useState<BrowserNotificationPermissionState>(
     () => getBrowserNotificationPermission()
   );
@@ -239,25 +238,11 @@ export function NotificationBellDrawer({
     }
   };
 
-  const handleTestNotification = async () => {
-    playNotificationChime({ force: true });
-    if (pushSubscribed) {
-      try {
-        await sendTestWebPushApi();
-        onNotify("Notificación de prueba enviada a tu dispositivo.");
-        return;
-      } catch {
-        // Fallback to local OS notification below
-      }
+  const handleSelectNotification = async (item: InstitutionalNotification) => {
+    setExpandedId((cur) => (cur === item.id ? null : item.id));
+    if (!item.isRead) {
+      await handleMarkRead(item.id);
     }
-    if (permission === "granted") {
-      await showWebOrAppNotification({
-        title: "Prueba de notificación · Liceo Guacolda",
-        body: "Las alertas en tiempo real con sonido están funcionando correctamente.",
-        tag: `guacolda-local-test-${Date.now()}`,
-      });
-    }
-    onNotify("Sonido y aviso de prueba reproducidos.");
   };
 
   const handleMarkRead = async (id: string) => {
@@ -301,402 +286,381 @@ export function NotificationBellDrawer({
 
       <AnimatePresence>
         {open && (
-          <motion.div
-            role="dialog"
-            aria-label="Centro de notificaciones"
-            initial={{ opacity: 0, scale: 0.96, y: -6 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: -6 }}
-            transition={{ duration: 0.16, ease: "easeOut" }}
-            className="absolute right-0 mt-2.5 w-[360px] max-w-[calc(100vw-24px)] rounded-3xl bg-white border border-black/8 shadow-[0_20px_50px_rgba(17,19,24,0.16)] overflow-hidden z-50 origin-top-right"
-          >
-            {/* Header */}
-            <div className="px-4 py-3.5 border-b border-black/6 flex items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display text-sm font-bold text-[#111318]">
-                  Notificaciones
-                </h2>
-                <p className="text-[11px] text-[#6B7280]">
-                  Avisos institucionales, calendario y tus recordatorios
-                </p>
-              </div>
-              {unreadInstitutionalCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleMarkAllRead()}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#A5000E] hover:underline whitespace-nowrap"
-                >
-                  <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Leídas</span>
-                </button>
-              )}
-            </div>
+          <>
+            {/* Mobile backdrop so tapping outside closes cleanly */}
+            <motion.div
+              aria-hidden="true"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.14 }}
+              onClick={() => setOpen(false)}
+              className="sm:hidden fixed inset-0 bg-black/25 z-40"
+            />
 
-            {/* Browser / App Permission & Sound Strip */}
-            {permission === "default" && (
-              <div className="px-4 py-2.5 bg-[#F6F7F9] border-b border-black/6 flex items-center justify-between gap-2">
-                <span className="text-[11px] text-[#374151] leading-snug">
-                  Activa alertas en tu dispositivo (incluso con la app cerrada)
-                </span>
-                <button
-                  type="button"
-                  disabled={activatingPush}
-                  onClick={() => void handleEnableBrowserAlerts()}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#111318] text-white text-[11px] font-semibold hover:bg-[#262932] whitespace-nowrap shrink-0 disabled:opacity-60"
-                >
-                  {activatingPush ? "Activando..." : "Activar"}
-                </button>
+            <motion.div
+              role="dialog"
+              aria-label="Centro de notificaciones"
+              initial={{ opacity: 0, scale: 0.97, y: -6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.97, y: -6 }}
+              transition={{ duration: 0.16, ease: "easeOut" }}
+              className="fixed inset-x-3 top-[calc(4rem+env(safe-area-inset-top,0px))] max-h-[calc(100dvh-5rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] flex flex-col sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2.5 sm:w-[360px] sm:max-h-[540px] rounded-2xl sm:rounded-3xl bg-white border border-black/8 shadow-[0_20px_50px_rgba(17,19,24,0.18)] overflow-hidden z-50 origin-top sm:origin-top-right"
+            >
+              {/* Compact Header with integrated Sound toggle & Mobile Close */}
+              <div className="px-4 py-3 border-b border-black/6 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2 className="font-display text-sm font-bold text-[#111318] truncate">
+                    Notificaciones
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={handleToggleSound}
+                    aria-label={
+                      soundEnabled
+                        ? "Silenciar sonido de notificaciones"
+                        : "Activar sonido de notificaciones"
+                    }
+                    title={soundEnabled ? "Sonido activado" : "Sonido silenciado"}
+                    className="h-7 w-7 rounded-full bg-[#F3F4F6] hover:bg-[#E5E7EB] flex items-center justify-center transition-colors shrink-0"
+                  >
+                    {soundEnabled ? (
+                      <Volume2 className="h-3.5 w-3.5 text-[#A5000E]" aria-hidden="true" />
+                    ) : (
+                      <VolumeX className="h-3.5 w-3.5 text-[#9CA3AF]" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {unreadInstitutionalCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleMarkAllRead()}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#A5000E] hover:underline whitespace-nowrap px-1.5 py-1"
+                    >
+                      <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Leídas</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setOpen(false)}
+                    aria-label="Cerrar notificaciones"
+                    className="sm:hidden h-8 w-8 rounded-full bg-[#F3F4F6] text-[#4B5563] hover:text-[#111318] flex items-center justify-center"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
-            )}
-            {permission === "granted" && (
-              <div className="px-4 py-2 bg-[#ECFDF5]/60 border-b border-black/6 flex items-center justify-between gap-2 text-[11px]">
-                <span className="inline-flex items-center gap-1.5 font-medium text-[#15803D] min-w-0">
-                  <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">
-                    {pushSubscribed
-                      ? "Push activo incluso con la app cerrada"
-                      : "Alertas activas en este dispositivo"}
+
+              {/* Action-only Push Activation Strip (hidden once active) */}
+              {(permission === "default" ||
+                (permission === "granted" &&
+                  !pushSubscribed &&
+                  isWebPushSupported())) && (
+                <div className="px-4 py-2 bg-[#F6F7F9] border-b border-black/6 flex items-center justify-between gap-2 shrink-0">
+                  <span className="text-[11px] text-[#374151] leading-snug">
+                    Activar alertas en tu dispositivo
                   </span>
-                </span>
-                {!pushSubscribed && isWebPushSupported() ? (
                   <button
                     type="button"
                     disabled={activatingPush}
                     onClick={() => void handleEnableBrowserAlerts()}
-                    className="px-2 py-1 rounded-md bg-[#15803D] text-white text-[10px] font-semibold hover:bg-[#166534] whitespace-nowrap shrink-0"
+                    className="px-2.5 py-1 rounded-lg bg-[#111318] text-white text-[11px] font-semibold hover:bg-[#262932] whitespace-nowrap shrink-0 disabled:opacity-60"
                   >
-                    {activatingPush ? "..." : "Activar en 2º plano"}
+                    {activatingPush ? "Activando..." : "Activar"}
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleTestNotification()}
-                    className="text-[11px] font-semibold text-[#15803D] hover:underline whitespace-nowrap shrink-0"
-                  >
-                    Probar
-                  </button>
-                )}
-              </div>
-            )}
-            <div className="px-4 py-2 bg-white border-b border-black/6 flex items-center justify-between gap-2 text-[11px]">
-              <button
-                type="button"
-                onClick={handleToggleSound}
-                className="inline-flex items-center gap-1.5 font-medium text-[#374151] hover:text-[#111318]"
-              >
-                {soundEnabled ? (
-                  <Volume2 className="h-3.5 w-3.5 text-[#A5000E]" aria-hidden="true" />
-                ) : (
-                  <VolumeX className="h-3.5 w-3.5 text-[#9CA3AF]" aria-hidden="true" />
-                )}
-                <span>
-                  {soundEnabled ? "Sonido de aviso activado" : "Sonido silenciado"}
-                </span>
-              </button>
-              {permission !== "granted" && (
-                <button
-                  type="button"
-                  onClick={() => void handleTestNotification()}
-                  className="text-[11px] font-semibold text-[#4B5563] hover:text-[#111318] whitespace-nowrap"
-                >
-                  Probar sonido
-                </button>
+                </div>
               )}
-            </div>
 
-            {/* Filter Tabs */}
-            <div className="px-3 pt-2.5 pb-1">
-              <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#F3F4F6] text-[11px]">
-                {(
-                  [
-                    { id: "todas", label: "Todas" },
-                    { id: "avisos", label: "Avisos" },
-                    { id: "calendario", label: "Calend." },
-                    { id: "notas", label: "Notas" },
-                  ] as const
-                ).map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setFilter(t.id)}
-                    className={`py-1.5 rounded-lg font-semibold transition-colors ${
-                      filter === t.id
-                        ? "bg-white text-[#111318] shadow-xs"
-                        : "text-[#6B7280] hover:text-[#111318]"
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
+              {/* Simplified 3-Tab Filter */}
+              <div className="px-3 pt-2.5 pb-1 shrink-0">
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F3F4F6] text-[11px]">
+                  {(
+                    [
+                      { id: "todas", label: "Todas" },
+                      { id: "avisos", label: "Avisos" },
+                      { id: "agenda", label: "Agenda" },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setFilter(t.id)}
+                      className={`py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+                        filter === t.id
+                          ? "bg-white text-[#111318] shadow-xs"
+                          : "text-[#6B7280] hover:text-[#111318]"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
 
-            {/* Feed */}
-            <div className="max-h-[400px] overflow-y-auto px-2 py-2 space-y-2.5">
-              {/* Institutional notifications grouped into Hoy / Anteriores */}
-              {(filter === "todas" || filter === "avisos") &&
-                todayNotifications.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="px-2.5 pt-0.5 flex items-center justify-between">
-                      <span className="text-[11px] font-semibold text-[#6B7280]">
-                        Hoy
-                      </span>
-                      <span className="font-mono tabular-nums text-[10px] text-[#9CA3AF]">
-                        {todayNotifications.length}
-                      </span>
-                    </div>
+              {/* Scrollable Feed */}
+              <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-2.5">
+                {(filter === "todas" || filter === "avisos") &&
+                  todayNotifications.length > 0 && (
                     <div className="space-y-1">
-                      {todayNotifications.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => void handleMarkRead(item.id)}
-                          className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors ${
-                            !item.isRead
-                              ? "bg-[#FDF2F2]/75 ring-1 ring-inset ring-[#FECACA]/70 hover:bg-[#FDF2F2]"
-                              : "hover:bg-[#F6F7F9]"
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="text-[10px] font-semibold text-[#A5000E] truncate">
-                              {!item.isRead ? "Nueva · " : ""}
-                              {NOTIFICATION_CATEGORY_LABELS[item.category]} ·{" "}
-                              {item.createdByName}
-                            </span>
-                            <span className="font-mono tabular-nums text-[10px] text-[#6B7280] shrink-0">
-                              {formatDateTimeEs(item.dispatchedAt || item.scheduledFor)}
-                            </span>
-                          </div>
-                          <p
-                            className={`text-xs mt-0.5 ${
-                              !item.isRead
-                                ? "font-bold text-[#111318]"
-                                : "font-semibold text-[#374151]"
-                            }`}
-                          >
-                            {item.title}
-                          </p>
-                          <p className="text-[11px] text-[#4B5563] mt-0.5 leading-relaxed">
-                            {item.body}
-                          </p>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-              {(filter === "todas" || filter === "avisos") &&
-                earlierNotifications.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="px-2.5 pt-1 flex items-center justify-between border-t border-black/6">
-                      <span className="text-[11px] font-semibold text-[#6B7280]">
-                        Anteriores
-                      </span>
-                      <span className="font-mono tabular-nums text-[10px] text-[#9CA3AF]">
-                        {earlierNotifications.length}
-                      </span>
-                    </div>
-                    <div className="space-y-1">
-                      {earlierNotifications.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => void handleMarkRead(item.id)}
-                          className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors ${
-                            !item.isRead
-                              ? "bg-[#FDF2F2]/70 ring-1 ring-inset ring-[#FECACA]/60 hover:bg-[#FDF2F2]"
-                              : "hover:bg-[#F6F7F9]"
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <span className="text-[10px] font-semibold text-[#6B7280] truncate">
-                              {!item.isRead ? (
-                                <span className="text-[#A5000E]">Nueva · </span>
-                              ) : null}
-                              {NOTIFICATION_CATEGORY_LABELS[item.category]} ·{" "}
-                              {item.createdByName}
-                            </span>
-                            <span className="font-mono tabular-nums text-[10px] text-[#6B7280] shrink-0">
-                              {formatDateTimeEs(item.dispatchedAt || item.scheduledFor)}
-                            </span>
-                          </div>
-                          <p
-                            className={`text-xs mt-0.5 ${
-                              !item.isRead
-                                ? "font-bold text-[#111318]"
-                                : "font-medium text-[#374151]"
-                            }`}
-                          >
-                            {item.title}
-                          </p>
-                          <p className="text-[11px] text-[#4B5563] mt-0.5 leading-relaxed">
-                            {item.body}
-                          </p>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-              {/* Upcoming Academic Calendar events */}
-              {(filter === "todas" || filter === "calendario") &&
-                upcomingCalendarAlerts.length > 0 && (
-                  <div className="space-y-1">
-                    {filter === "todas" && (
-                      <div className="px-2.5 pt-1 flex items-center justify-between border-t border-black/6">
+                      <div className="px-2.5 pt-0.5 flex items-center justify-between">
                         <span className="text-[11px] font-semibold text-[#6B7280]">
-                          Calendario próximo
+                          Hoy
                         </span>
                         <span className="font-mono tabular-nums text-[10px] text-[#9CA3AF]">
-                          {upcomingCalendarAlerts.length}
+                          {todayNotifications.length}
                         </span>
                       </div>
-                    )}
-                    <div className="space-y-1">
-                      {upcomingCalendarAlerts.map((ev) => (
-                        <button
-                          key={`cal-${ev.id}`}
-                          type="button"
-                          onClick={() => {
-                            setOpen(false);
-                            navigate(
-                              `/calendario?date=${encodeURIComponent(ev.startDate)}`
-                            );
-                          }}
-                          className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[#F6F7F9] transition-colors"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[10px] text-[#6B7280]">
-                            <span className="inline-flex items-center gap-1 font-semibold text-[#92400E]">
-                              <CalendarDays className="h-3 w-3" aria-hidden="true" />
-                              <span>{ACADEMIC_EVENT_KIND_LABELS[ev.kind]}</span>
-                            </span>
-                            <span className="font-mono tabular-nums font-semibold text-[#111318]">
-                              {ev.startDate <= effectiveToday
-                                ? "Hoy"
-                                : formatShortDateEs(ev.startDate)}
-                            </span>
-                          </div>
-                          <p className="text-xs font-bold text-[#111318] mt-0.5">
-                            {ev.title}
-                          </p>
-                          {ev.description && (
-                            <p className="text-[11px] text-[#4B5563] mt-0.5 line-clamp-2">
-                              {ev.description}
-                            </p>
-                          )}
-                        </button>
-                      ))}
+                      <div className="space-y-1">
+                        {todayNotifications.map((item) => {
+                          const expanded = expandedId === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => void handleSelectNotification(item)}
+                              className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors ${
+                                !item.isRead
+                                  ? "bg-[#FDF2F2]/75 ring-1 ring-inset ring-[#FECACA]/70 hover:bg-[#FDF2F2]"
+                                  : "hover:bg-[#F6F7F9]"
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <p
+                                  className={`text-xs leading-snug ${
+                                    !item.isRead
+                                      ? "font-bold text-[#111318]"
+                                      : "font-semibold text-[#374151]"
+                                  }`}
+                                >
+                                  {!item.isRead && (
+                                    <span className="text-[#A5000E]">Nueva · </span>
+                                  )}
+                                  {item.title}
+                                </p>
+                                <span className="font-mono tabular-nums text-[10px] text-[#6B7280] shrink-0 pt-0.5">
+                                  {formatDateTimeEs(
+                                    item.dispatchedAt || item.scheduledFor
+                                  )}
+                                </span>
+                              </div>
+                              <p
+                                className={`text-[11px] text-[#4B5563] mt-0.5 leading-relaxed ${
+                                  expanded ? "" : "line-clamp-2"
+                                }`}
+                              >
+                                {item.body}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
 
-              {/* Personal note reminders */}
-              {(filter === "todas" || filter === "notas") &&
-                duePersonalNotes.length > 0 && (
-                  <div className="space-y-1">
-                    {filter === "todas" && (
+                {(filter === "todas" || filter === "avisos") &&
+                  earlierNotifications.length > 0 && (
+                    <div className="space-y-1">
                       <div className="px-2.5 pt-1 flex items-center justify-between border-t border-black/6">
                         <span className="text-[11px] font-semibold text-[#6B7280]">
-                          Tus recordatorios
+                          Anteriores
                         </span>
                         <span className="font-mono tabular-nums text-[10px] text-[#9CA3AF]">
-                          {duePersonalNotes.length}
+                          {earlierNotifications.length}
                         </span>
                       </div>
-                    )}
+                      <div className="space-y-1">
+                        {earlierNotifications.map((item) => {
+                          const expanded = expandedId === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => void handleSelectNotification(item)}
+                              className={`w-full text-left px-3 py-2.5 rounded-xl transition-colors ${
+                                !item.isRead
+                                  ? "bg-[#FDF2F2]/70 ring-1 ring-inset ring-[#FECACA]/60 hover:bg-[#FDF2F2]"
+                                  : "hover:bg-[#F6F7F9]"
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <p
+                                  className={`text-xs leading-snug ${
+                                    !item.isRead
+                                      ? "font-bold text-[#111318]"
+                                      : "font-medium text-[#374151]"
+                                  }`}
+                                >
+                                  {!item.isRead && (
+                                    <span className="text-[#A5000E]">Nueva · </span>
+                                  )}
+                                  {item.title}
+                                </p>
+                                <span className="font-mono tabular-nums text-[10px] text-[#6B7280] shrink-0 pt-0.5">
+                                  {formatDateTimeEs(
+                                    item.dispatchedAt || item.scheduledFor
+                                  )}
+                                </span>
+                              </div>
+                              <p
+                                className={`text-[11px] text-[#4B5563] mt-0.5 leading-relaxed ${
+                                  expanded ? "" : "line-clamp-2"
+                                }`}
+                              >
+                                {item.body}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                {/* Unified Agenda Section (Calendar + Personal Notes) */}
+                {(filter === "todas" || filter === "agenda") &&
+                  (upcomingCalendarAlerts.length > 0 ||
+                    duePersonalNotes.length > 0) && (
                     <div className="space-y-1">
-                      {duePersonalNotes.map((note) => {
-                        const isOverdue = Boolean(
-                          note.dueDate && note.dueDate < effectiveToday
-                        );
-                        const isToday = note.dueDate === effectiveToday;
-                        return (
+                      {filter === "todas" && (
+                        <div className="px-2.5 pt-1 flex items-center justify-between border-t border-black/6">
+                          <span className="text-[11px] font-semibold text-[#6B7280]">
+                            Agenda próxima
+                          </span>
+                          <span className="font-mono tabular-nums text-[10px] text-[#9CA3AF]">
+                            {upcomingCalendarAlerts.length + duePersonalNotes.length}
+                          </span>
+                        </div>
+                      )}
+                      <div className="space-y-1">
+                        {upcomingCalendarAlerts.map((ev) => (
                           <button
-                            key={`note-${note.id}`}
+                            key={`cal-${ev.id}`}
                             type="button"
                             onClick={() => {
                               setOpen(false);
-                              navigate("/?panel=notas");
+                              navigate(
+                                `/calendario?date=${encodeURIComponent(ev.startDate)}`
+                              );
                             }}
                             className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[#F6F7F9] transition-colors"
                           >
-                            <div className="flex items-center justify-between gap-2 text-[10px]">
-                              <span className="inline-flex items-center gap-1 font-semibold text-[#4B5563]">
-                                <StickyNote className="h-3 w-3" aria-hidden="true" />
-                                <span>Mi nota personal</span>
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#111318] min-w-0">
+                                <CalendarDays
+                                  className="h-3.5 w-3.5 text-[#92400E] shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">{ev.title}</span>
                               </span>
-                              <span
-                                className={`font-mono tabular-nums font-semibold ${
-                                  isOverdue
-                                    ? "text-[#A5000E]"
-                                    : isToday
-                                      ? "text-[#B45309]"
-                                      : "text-[#4B5563]"
-                                }`}
-                              >
-                                {isOverdue
-                                  ? `Vencido · ${formatShortDateEs(note.dueDate!)}`
-                                  : isToday
-                                    ? "Hoy"
-                                    : formatShortDateEs(note.dueDate!)}
+                              <span className="font-mono tabular-nums text-[10px] font-semibold text-[#6B7280] shrink-0 pt-0.5">
+                                {ev.startDate <= effectiveToday
+                                  ? "Hoy"
+                                  : formatShortDateEs(ev.startDate)}
                               </span>
                             </div>
-                            <p className="text-xs font-bold text-[#111318] mt-0.5">
-                              {note.title}
+                            <p className="text-[11px] text-[#6B7280] mt-0.5 truncate">
+                              {ACADEMIC_EVENT_KIND_LABELS[ev.kind]}
+                              {ev.description ? ` · ${ev.description}` : ""}
                             </p>
-                            {note.content && (
-                              <p className="text-[11px] text-[#4B5563] mt-0.5 line-clamp-2">
-                                {note.content}
-                              </p>
-                            )}
                           </button>
-                        );
-                      })}
+                        ))}
+
+                        {duePersonalNotes.map((note) => {
+                          const isOverdue = Boolean(
+                            note.dueDate && note.dueDate < effectiveToday
+                          );
+                          const isToday = note.dueDate === effectiveToday;
+                          return (
+                            <button
+                              key={`note-${note.id}`}
+                              type="button"
+                              onClick={() => {
+                                setOpen(false);
+                                navigate("/?panel=notas");
+                              }}
+                              className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-[#F6F7F9] transition-colors"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#111318] min-w-0">
+                                  <StickyNote
+                                    className="h-3.5 w-3.5 text-[#4B5563] shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="truncate">{note.title}</span>
+                                </span>
+                                <span
+                                  className={`font-mono tabular-nums text-[10px] font-semibold shrink-0 pt-0.5 ${
+                                    isOverdue
+                                      ? "text-[#A5000E]"
+                                      : isToday
+                                        ? "text-[#B45309]"
+                                        : "text-[#6B7280]"
+                                  }`}
+                                >
+                                  {isOverdue
+                                    ? `Vencido · ${formatShortDateEs(note.dueDate!)}`
+                                    : isToday
+                                      ? "Hoy"
+                                      : formatShortDateEs(note.dueDate!)}
+                                </span>
+                              </div>
+                              {note.content && (
+                                <p className="text-[11px] text-[#6B7280] mt-0.5 truncate">
+                                  {note.content}
+                                </p>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
+                  )}
+
+                {/* Empty state */}
+                {((filter === "todas" &&
+                  notifications.length === 0 &&
+                  upcomingCalendarAlerts.length === 0 &&
+                  duePersonalNotes.length === 0) ||
+                  (filter === "avisos" && notifications.length === 0) ||
+                  (filter === "agenda" &&
+                    upcomingCalendarAlerts.length === 0 &&
+                    duePersonalNotes.length === 0)) && (
+                  <div className="px-4 py-8 text-center text-xs text-[#6B7280]">
+                    No tienes notificaciones pendientes.
                   </div>
                 )}
+              </div>
 
-              {/* Empty state */}
-              {((filter === "todas" &&
-                notifications.length === 0 &&
-                upcomingCalendarAlerts.length === 0 &&
-                duePersonalNotes.length === 0) ||
-                (filter === "avisos" && notifications.length === 0) ||
-                (filter === "calendario" && upcomingCalendarAlerts.length === 0) ||
-                (filter === "notas" && duePersonalNotes.length === 0)) && (
-                <div className="px-4 py-8 text-center text-xs text-[#6B7280]">
-                  No tienes notificaciones pendientes en esta sección.
-                </div>
-              )}
-            </div>
-
-            {/* Footer Actions */}
-            <div className="px-3 py-2.5 bg-[#F6F7F9] border-t border-black/6 flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  navigate("/calendario");
-                }}
-                className="text-xs font-semibold text-[#4B5563] hover:text-[#111318]"
-              >
-                Ver calendario escolar
-              </button>
-              {showAdminShortcut && (
+              {/* Footer Actions */}
+              <div className="px-3.5 py-2.5 bg-[#F6F7F9] border-t border-black/6 flex items-center justify-between gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     setOpen(false);
-                    navigate("/notificaciones");
+                    navigate("/calendario");
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-white text-[11px] font-semibold whitespace-nowrap"
+                  className="text-xs font-semibold text-[#4B5563] hover:text-[#111318] py-1"
                 >
-                  <Megaphone className="h-3 w-3" aria-hidden="true" />
-                  <span>Enviar / Programar</span>
+                  Ver calendario
                 </button>
-              )}
-            </div>
-          </motion.div>
+                {showAdminShortcut && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      navigate("/notificaciones");
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-white text-[11px] font-semibold whitespace-nowrap"
+                  >
+                    <Megaphone className="h-3 w-3" aria-hidden="true" />
+                    <span>Enviar aviso</span>
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </>
         )}
       </AnimatePresence>
     </div>
@@ -1025,7 +989,7 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
             <span className="font-semibold text-[#111318] block">
               Destinatarios
             </span>
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6]">
+            <div className="flex flex-wrap sm:inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6]">
               {(
                 [
                   { id: "all", label: "Todas las cuentas" },
@@ -1037,7 +1001,7 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
                   key={opt.id}
                   type="button"
                   onClick={() => setAudienceType(opt.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                     audienceType === opt.id
                       ? "bg-white text-[#111318] shadow-xs"
                       : "text-[#6B7280] hover:text-[#111318]"
@@ -1132,11 +1096,11 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
               Momento de envío
             </span>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6]">
+              <div className="flex flex-wrap sm:inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6] w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={() => setSendMode("now")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                     sendMode === "now"
                       ? "bg-white text-[#111318] shadow-xs"
                       : "text-[#6B7280] hover:text-[#111318]"
@@ -1156,7 +1120,7 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
                       setScheduledLocal(getDefaultScheduleInput());
                     }
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                     sendMode === "scheduled"
                       ? "bg-white text-[#111318] shadow-xs"
                       : "text-[#6B7280] hover:text-[#111318]"
@@ -1172,7 +1136,7 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
                   required
                   value={scheduledLocal}
                   onChange={(e) => setScheduledLocal(e.target.value)}
-                  className="min-h-[38px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs font-mono tabular-nums text-[#111318] focus:bg-white focus:border-[#111318] focus:outline-none"
+                  className="w-full sm:w-auto min-h-[38px] rounded-xl bg-[#F6F7F9] border border-black/10 px-3 text-xs font-mono tabular-nums text-[#111318] focus:bg-white focus:border-[#111318] focus:outline-none"
                 />
               )}
             </div>
@@ -1182,7 +1146,7 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-white text-xs font-semibold transition-colors disabled:opacity-60"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-xl bg-[#A5000E] hover:bg-[#8C000C] text-white text-xs font-semibold transition-colors disabled:opacity-60"
             >
               {sendMode === "scheduled" ? (
                 <Clock className="h-4 w-4" aria-hidden="true" />
@@ -1202,7 +1166,7 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
       </section>
 
       {/* Right: Scheduled & Sent History */}
-      <section className="lg:col-span-5 rounded-[24px] bg-white border border-black/8 p-5 space-y-4">
+      <section className="lg:col-span-5 rounded-2xl sm:rounded-[24px] bg-white border border-black/8 p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-display text-base font-bold text-[#111318]">
             Historial y programación
@@ -1212,7 +1176,7 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
           </span>
         </div>
 
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6]">
+        <div className="flex sm:inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3F4F6]">
           {(
             [
               { id: "todas", label: "Todas" },
@@ -1224,7 +1188,7 @@ export function AdminNotificationsView({ onNotify }: AdminNotificationsViewProps
               key={t.id}
               type="button"
               onClick={() => setHistoryTab(t.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 historyTab === t.id
                   ? "bg-white text-[#111318] shadow-xs"
                   : "text-[#6B7280] hover:text-[#111318]"

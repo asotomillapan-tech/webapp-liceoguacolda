@@ -694,49 +694,40 @@ export function AppShell({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.97 }}
             transition={{ duration: 0.2, ease: "easeOut" }}
-            className="fixed top-[calc(4.5rem+env(safe-area-inset-top,0px))] right-3 sm:right-6 z-50 w-[360px] max-w-[calc(100vw-24px)] rounded-2xl bg-white border border-black/10 shadow-[0_20px_50px_rgba(17,19,24,0.18)] overflow-hidden"
+            className="fixed inset-x-3 sm:inset-x-auto sm:right-6 top-[calc(4.25rem+env(safe-area-inset-top,0px))] z-50 sm:w-[360px] rounded-2xl bg-white border border-black/10 shadow-[0_20px_50px_rgba(17,19,24,0.18)] overflow-hidden"
           >
-            <div className="h-1 bg-[#A5000E]" />
-            <div className="p-4 flex items-start gap-3">
-              <div className="h-9 w-9 rounded-xl bg-[#FDF2F2] text-[#A5000E] flex items-center justify-center shrink-0 mt-0.5">
+            <div className="p-3.5 sm:p-4 flex items-start gap-3">
+              <div className="h-8 w-8 rounded-xl bg-[#FDF2F2] text-[#A5000E] flex items-center justify-center shrink-0 mt-0.5">
                 <BellRing className="h-4 w-4" aria-hidden="true" />
               </div>
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-[#A5000E]">
-                    {NOTIFICATION_CATEGORY_LABELS[liveNotification.category]} ·{" "}
-                    {liveNotification.createdByName}
-                  </span>
+                  <p className="text-xs font-bold text-[#111318] leading-snug">
+                    {liveNotification.title}
+                  </p>
                   <button
                     type="button"
                     onClick={onDismissLiveNotification}
                     aria-label="Cerrar notificación"
-                    className="p-1 -m-1 rounded-lg text-[#9CA3AF] hover:text-[#111318] hover:bg-[#F3F4F6] transition-colors shrink-0"
+                    className="p-1.5 -m-1 rounded-lg text-[#9CA3AF] hover:text-[#111318] hover:bg-[#F3F4F6] transition-colors shrink-0"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
-                <p className="text-xs font-bold text-[#111318] leading-snug">
-                  {liveNotification.title}
-                </p>
-                <p className="text-xs text-[#4B5563] leading-relaxed line-clamp-3">
+                <p className="text-xs text-[#4B5563] leading-relaxed line-clamp-2">
                   {liveNotification.body}
                 </p>
-                <div className="pt-1.5 flex items-center gap-3">
+                <div className="pt-1 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-medium text-[#6B7280] truncate">
+                    {NOTIFICATION_CATEGORY_LABELS[liveNotification.category]}
+                  </span>
                   <button
                     type="button"
                     onClick={() => onMarkLiveNotificationRead(liveNotification.id)}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#A5000E] hover:underline"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#A5000E] hover:underline shrink-0"
                   >
                     <Check className="h-3 w-3" aria-hidden="true" />
                     <span>Marcar leída</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onDismissLiveNotification}
-                    className="text-[11px] font-medium text-[#6B7280] hover:text-[#111318]"
-                  >
-                    Cerrar
                   </button>
                 </div>
               </div>

@@ -254,6 +254,70 @@ export function isAfternoonBlock(
   return mins !== null && mins >= 13 * 60 + 30;
 }
 
+export function partitionClassBlocksForDay(
+  blocks: TimeBlock[],
+  day: DayOfWeek
+): {
+  all: TimeBlock[];
+  morning: TimeBlock[];
+  afternoon: TimeBlock[];
+} {
+  const all = getClassBlocksForDay(blocks, day);
+  const morning: TimeBlock[] = [];
+  const afternoon: TimeBlock[] = [];
+  for (const blk of all) {
+    if (isAfternoonBlock(blocks, blk.id, day)) {
+      afternoon.push(blk);
+    } else {
+      morning.push(blk);
+    }
+  }
+  return { all, morning, afternoon };
+}
+
+export function syncTeachersAvailabilityWithBlocks(
+  prevBlocks: TimeBlock[],
+  nextBlocks: TimeBlock[],
+  teachers: Teacher[]
+): Teacher[] {
+  const prevClassIdsByDay = new Map(
+    DAYS_OF_WEEK.map((d) => [
+      d.id,
+      new Set(getClassBlocksForDay(prevBlocks, d.id).map((b) => b.id)),
+    ])
+  );
+  const nextClassIdsByDay = new Map(
+    DAYS_OF_WEEK.map((d) => [
+      d.id,
+      getClassBlocksForDay(nextBlocks, d.id).map((b) => b.id),
+    ])
+  );
+  const nextClassSetByDay = new Map(
+    DAYS_OF_WEEK.map((d) => [d.id, new Set(nextClassIdsByDay.get(d.id) ?? [])])
+  );
+
+  return teachers.map((t) => {
+    const nextAvail = { ...t.availability };
+    for (const day of DAYS_OF_WEEK) {
+      const prevDaySet = prevClassIdsByDay.get(day.id) ?? new Set<string>();
+      const nextDayIds = nextClassIdsByDay.get(day.id) ?? [];
+      const nextDaySet = nextClassSetByDay.get(day.id) ?? new Set<string>();
+      const addedOnDay = nextDayIds.filter((id) => !prevDaySet.has(id));
+
+      const filtered = (nextAvail[day.id] ?? []).filter((id) =>
+        nextDaySet.has(id)
+      );
+      const hadAvailabilityOnDay = (t.availability[day.id] ?? []).length > 0;
+      const extended =
+        hadAvailabilityOnDay && addedOnDay.length > 0
+          ? [...filtered, ...addedOnDay]
+          : filtered;
+      nextAvail[day.id] = Array.from(new Set(extended));
+    }
+    return { ...t, availability: nextAvail };
+  });
+}
+
 export function getConsecutiveClassBlockPairsForDay(
   blocks: TimeBlock[],
   day: DayOfWeek,
