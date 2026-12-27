@@ -29,6 +29,7 @@ import {
   getAuthStatus,
   getEnvAdminConfig,
   hashToken,
+  isSameOriginRequest,
   listUsers,
   normalizeAssignedCourseIds,
   normalizeEmail,
@@ -115,11 +116,13 @@ async function loadStoredSchoolPayload(): Promise<StoredSchoolPayload | null> {
 }
 
 function getClientIp(req: express.Request): string {
-  const fwd = req.headers["x-forwarded-for"];
-  if (typeof fwd === "string" && fwd.length > 0) {
-    return fwd.split(",")[0].trim();
-  }
-  return req.socket.remoteAddress ?? "unknown";
+  return req.ip || req.socket.remoteAddress || "unknown";
+}
+
+function isValidNotificationId(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  return trimmed.length >= 1 && trimmed.length <= 120;
 }
 
 function teacherTeachesPair(
@@ -159,7 +162,14 @@ function isStoredColumnLocked(
 
 export function createApiApp(options?: { finalizeApi404?: boolean }): express.Express {
   const app = express();
+  app.disable("x-powered-by");
   app.set("trust proxy", 1);
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    next();
+  });
   app.use(express.json({ limit: "6mb" }));
 
   // Handle malformed JSON payloads gracefully for API routes
@@ -212,9 +222,20 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
   // One-time bootstrap admin setup (only when ADMIN_PASSWORD is not set and 0 admins exist)
   app.post("/api/auth/bootstrap-admin", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    const ipKey = getClientIp(req);
+    const limit = checkLoginRateLimit(ipKey);
+    if (!limit.allowed) {
+      res.status(429).json({
+        error: `Demasiados intentos. Intenta nuevamente en ${Math.ceil(
+          limit.retryAfterSeconds / 60
+        )} minuto(s).`,
+      });
+      return;
+    }
     try {
       const envCfg = getEnvAdminConfig();
       if (envCfg.password) {
+        recordLoginFailure(ipKey);
         res.status(403).json({
           error:
             "La cuenta administradora ya está configurada por variables de entorno.",
@@ -223,6 +244,7 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       }
       const existingAdmins = await countAdminUsers();
       if (existingAdmins > 0) {
+        recordLoginFailure(ipKey);
         res.status(409).json({
           error: "Ya existe una cuenta administradora registrada.",
         });
@@ -337,6 +359,10 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
   // Restore remembered session from HttpOnly cookie (never stored in localStorage)
   app.get("/api/auth/session", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: "Origen no autorizado." });
+      return;
+    }
     try {
       const cookieToken = extractRememberCookieToken(req);
       if (!cookieToken) {
@@ -362,6 +388,10 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
   // Sign out
   app.post("/api/auth/logout", async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ error: "Origen no autorizado." });
+      return;
+    }
     try {
       const auth = await authenticateRequest(req);
       if (auth) {
@@ -478,7 +508,9 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         !Array.isArray(payload.courses) ||
         !Array.isArray(payload.subjects) ||
         !Array.isArray(payload.teachers) ||
-        !Array.isArray(payload.blocks)
+        !Array.isArray(payload.blocks) ||
+        !Array.isArray(payload.entries) ||
+        !Array.isArray(payload.requirements)
       ) {
         res.status(400).json({ error: "Formato de datos del establecimiento inválido." });
         return;
@@ -1888,7 +1920,11 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         res.status(401).json({ error: "Debes iniciar sesión." });
         return;
       }
-      await markNotificationRead(req.params.id, auth.user.id);
+      if (!isValidNotificationId(req.params.id)) {
+        res.status(400).json({ error: "Identificador de notificación inválido." });
+        return;
+      }
+      await markNotificationRead(req.params.id.trim(), auth.user.id);
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: "No se pudo marcar la notificación." });
@@ -1970,12 +2006,17 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
         });
         return;
       }
-      const deleted = await deleteNotificationById(req.params.id);
+      if (!isValidNotificationId(req.params.id)) {
+        res.status(400).json({ error: "Identificador de notificación inválido." });
+        return;
+      }
+      const notificationId = req.params.id.trim();
+      const deleted = await deleteNotificationById(notificationId);
       if (!deleted) {
         res.status(404).json({ error: "Notificación no encontrada." });
         return;
       }
-      broadcastNotificationDeleted(req.params.id);
+      broadcastNotificationDeleted(notificationId);
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: "No se pudo eliminar la notificación." });

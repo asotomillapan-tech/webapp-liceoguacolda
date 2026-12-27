@@ -46,6 +46,7 @@ import {
   exportTeacherSchedulePDF,
 } from "../utils/exporters";
 import { SlotEditorModal } from "./SlotEditorModal";
+import { TeacherHourlyTimeline } from "./TeacherHourlyTimeline";
 
 interface TimetableViewProps {
   data: SchoolData;
@@ -903,8 +904,30 @@ export function TimetableView({
             Solicita al Administrador que vincule tu cuenta con tu perfil en el horario para ver y descargar tus clases semanales.
           </p>
         </div>
+      ) : viewMode === "teacher" && selectedTeacher ? (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F6F7F9] border border-black/6 text-[11px] text-[#4B5563]">
+            <span>
+              Vista distribuida por hora real según la jornada guardada de cada día. El desfase de entrada y salida es visible entre columnas.
+            </span>
+            <span className="font-mono text-[10px] text-[#6B7280] tabular-nums whitespace-nowrap">
+              {granularity === "week" ? "Lunes a Viernes" : visibleDays[0]?.label}
+            </span>
+          </div>
+          <TeacherHourlyTimeline
+            mode="schedule"
+            data={data}
+            teacher={selectedTeacher}
+            visibleDays={visibleDays}
+            entryMap={teacherEntryMap}
+            courseMap={courseMap}
+            subjectMap={subjectMap}
+            interactive={isAdmin}
+            onSelectClassBlock={(day, block) => handleOpenCellEditor(day, block)}
+          />
+        </div>
       ) : (
-      /* Dashed-Line Editorial Timetable Grid */
+      /* Dashed-Line Editorial Timetable Grid (Course View) */
       <div className="bg-white overflow-hidden space-y-2">
         {granularity === "week" && differentDayOrders && (
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F6F7F9] border border-black/6 text-[11px] text-[#4B5563]">

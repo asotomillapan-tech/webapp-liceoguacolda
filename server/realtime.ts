@@ -3,6 +3,7 @@ import { WebSocketServer, WebSocket } from "ws";
 import {
   authenticateToken,
   extractRememberCookieToken,
+  isSameOriginRequest,
   type PublicUser,
 } from "./auth.ts";
 import { getSchoolStateVersion } from "./db.ts";
@@ -147,6 +148,13 @@ export function attachRealtimeServer(httpServer: http.Server): WebSocketServer {
         ws.close(4001, "Auth error");
       }
     };
+
+    // Reject cross-origin WebSocket upgrades to prevent CSWSH with SameSite=None cookies
+    if (!isSameOriginRequest(req)) {
+      safeSend(ws, { type: "auth:error", error: "Origen no autorizado." });
+      ws.close(4003, "Invalid origin");
+      return;
+    }
 
     // Seamless fallback: if HttpOnly session cookie is attached on the WS upgrade request, authenticate immediately
     const cookieToken = extractRememberCookieToken(req);

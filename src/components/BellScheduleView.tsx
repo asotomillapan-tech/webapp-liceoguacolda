@@ -360,9 +360,37 @@ export function BellScheduleView({
     if (target?.kind === "class" && classBlocks.length <= 1) {
       return;
     }
-    const filtered = sortedGlobal
-      .filter((b) => b.id !== id)
-      .map((b, i) => ({ ...b, order: i + 1 }));
+    const remaining = sortedGlobal.filter((b) => b.id !== id);
+    const dayOrderMaps = new Map<DayOfWeek, Map<string, number>>();
+    for (const d of DAYS_OF_WEEK) {
+      const sortedDay = [...remaining].sort((a, b) => {
+        const diff = getBlockOrderForDay(a, d.id) - getBlockOrderForDay(b, d.id);
+        return diff !== 0 ? diff : a.order - b.order;
+      });
+      dayOrderMaps.set(
+        d.id,
+        new Map(sortedDay.map((b, i) => [b.id, i + 1]))
+      );
+    }
+
+    const filtered = remaining.map((b, i) => {
+      const nextDaySchedules: Partial<Record<DayOfWeek, DayBlockSchedule>> = {
+        ...b.daySchedules,
+      };
+      for (const d of DAYS_OF_WEEK) {
+        const existing = b.daySchedules?.[d.id];
+        if (!existing) continue;
+        const compacted = dayOrderMaps.get(d.id)?.get(b.id);
+        if (compacted !== undefined) {
+          nextDaySchedules[d.id] = { ...existing, order: compacted };
+        }
+      }
+      return {
+        ...b,
+        order: i + 1,
+        ...(b.daySchedules ? { daySchedules: nextDaySchedules } : {}),
+      };
+    });
     onUpdateBlocks(filtered);
   };
 

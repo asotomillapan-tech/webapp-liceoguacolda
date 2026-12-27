@@ -6,6 +6,7 @@ import {
   buildTeacherMatrixRows,
   getCourseExportFilename,
   getTeacherExportFilename,
+  sanitizeSpreadsheetCell,
 } from "./exporters";
 
 test("buildCourseMatrixRows produces one row per block with 6 columns (Jornada + 5 días)", () => {
@@ -95,4 +96,17 @@ test("buildCourseMatrixRows and buildTeacherMatrixRows reflect per-day block tim
   const teacherRows = buildTeacherMatrixRows(customData, customData.teachers[0]);
   assert.equal(teacherRows[teacherRows.length - 1][5], "Sin jornada");
   assert.ok(teacherRows[0][5].includes("09:00 - 10:30"));
+});
+
+test("sanitizeSpreadsheetCell neutralizes Excel formula prefixes while keeping safe values intact", () => {
+  assert.equal(sanitizeSpreadsheetCell("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+  assert.equal(sanitizeSpreadsheetCell("+1+1"), "'+1+1");
+  assert.equal(sanitizeSpreadsheetCell("@SUM(A1:A2)"), "'@SUM(A1:A2)");
+  assert.equal(sanitizeSpreadsheetCell("-HYPERLINK(1)"), "'-HYPERLINK(1)");
+  assert.equal(sanitizeSpreadsheetCell("\t=1+1"), "'\t=1+1");
+  assert.equal(sanitizeSpreadsheetCell("\r=1+1"), "'\r=1+1");
+  assert.equal(sanitizeSpreadsheetCell("-40"), "-40");
+  assert.equal(sanitizeSpreadsheetCell("-12.5"), "-12.5");
+  assert.equal(sanitizeSpreadsheetCell("—"), "—");
+  assert.equal(sanitizeSpreadsheetCell("Lenguaje y Comunicación"), "Lenguaje y Comunicación");
 });

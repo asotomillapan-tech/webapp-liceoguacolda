@@ -39,6 +39,34 @@ function formatDateCl(): string {
   });
 }
 
+export function sanitizeSpreadsheetCell(value: string): string {
+  if (!value) return value;
+  if (/^-\d+([.,]\d+)?$/.test(value)) return value;
+  if (/^[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+function sanitizeAoaForExcel(rows: string[][]): string[][] {
+  return rows.map((row) => row.map((cell) => sanitizeSpreadsheetCell(cell)));
+}
+
+function sanitizeRecordsForExcel<T extends Record<string, string | number>>(
+  rows: T[]
+): T[] {
+  return rows.map((row) => {
+    const clean = { ...row };
+    for (const key of Object.keys(clean) as Array<keyof T>) {
+      const val = clean[key];
+      if (typeof val === "string") {
+        clean[key] = sanitizeSpreadsheetCell(val) as T[keyof T];
+      }
+    }
+    return clean;
+  });
+}
+
 export function getCourseExportFilename(
   course: Pick<Course, "grade" | "section">,
   ext: "pdf" | "xlsx"
@@ -464,7 +492,7 @@ export async function exportSchoolWorkbookExcel(
       ["Jornada", ...DAYS_OF_WEEK.map((d) => d.label)],
       ...buildCourseMatrixRows(data, course),
     ];
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const ws = XLSX.utils.aoa_to_sheet(sanitizeAoaForExcel(aoa));
     ws["!cols"] = scheduleCols;
     const safeCourse = `${course.grade}${course.section}`.replace(
       /[^a-zA-Z0-9]+/g,
@@ -494,7 +522,7 @@ export async function exportSchoolWorkbookExcel(
       ["Jornada", ...DAYS_OF_WEEK.map((d) => d.label)],
       ...buildTeacherMatrixRows(data, teacher),
     ];
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const ws = XLSX.utils.aoa_to_sheet(sanitizeAoaForExcel(aoa));
     ws["!cols"] = scheduleCols;
     XLSX.utils.book_append_sheet(wb, ws, "Horario_Docente");
     XLSX.writeFile(wb, getTeacherExportFilename(teacher, "xlsx"));
@@ -556,7 +584,7 @@ export async function exportSchoolWorkbookExcel(
       Observaciones: t.notes ?? "",
     };
   });
-  const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+  const wsSummary = XLSX.utils.json_to_sheet(sanitizeRecordsForExcel(summaryRows));
   wsSummary["!cols"] = [
     { wch: 28 },
     { wch: 26 },
@@ -592,7 +620,7 @@ export async function exportSchoolWorkbookExcel(
       ["Jornada", ...DAYS_OF_WEEK.map((d) => d.label)],
       ...buildCourseMatrixRows(data, course),
     ];
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    const ws = XLSX.utils.aoa_to_sheet(sanitizeAoaForExcel(aoa));
     ws["!cols"] = scheduleCols;
     const safeSheet = `Curso_${course.grade}${course.section}`.replace(
       /[^a-zA-Z0-9_]+/g,
@@ -624,7 +652,7 @@ export async function exportSchoolWorkbookExcel(
       Sala: e.room ?? "",
     };
   });
-  const wsMaster = XLSX.utils.json_to_sheet(masterRows);
+  const wsMaster = XLSX.utils.json_to_sheet(sanitizeRecordsForExcel(masterRows));
   wsMaster["!cols"] = [
     { wch: 15 },
     { wch: 32 },

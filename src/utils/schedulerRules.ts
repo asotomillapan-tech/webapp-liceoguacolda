@@ -95,17 +95,23 @@ export function getSortedBlocksForDay(
 
 export function hasDifferentDayBlockOrders(blocks: TimeBlock[]): boolean {
   if (blocks.length <= 1) return false;
-  const baseline = getSortedBlocksForDay(blocks, "lunes").map((b) => b.id);
-  for (const day of DAYS_OF_WEEK) {
-    if (day.id === "lunes") continue;
-    const ids = getSortedBlocksForDay(blocks, day.id).map((b) => b.id);
-    const commonBaseline = baseline.filter((id) => ids.includes(id));
-    const commonCurrent = ids.filter((id) => baseline.includes(id));
-    if (
-      commonBaseline.length !== commonCurrent.length ||
-      commonBaseline.some((id, idx) => id !== commonCurrent[idx])
-    ) {
-      return true;
+  const orderByDay = DAYS_OF_WEEK.map((d) =>
+    getSortedBlocksForDay(blocks, d.id).map((b) => b.id)
+  );
+  for (let i = 0; i < orderByDay.length; i++) {
+    for (let j = i + 1; j < orderByDay.length; j++) {
+      const a = orderByDay[i];
+      const b = orderByDay[j];
+      const setA = new Set(a);
+      const setB = new Set(b);
+      const commonA = a.filter((id) => setB.has(id));
+      const commonB = b.filter((id) => setA.has(id));
+      if (
+        commonA.length !== commonB.length ||
+        commonA.some((id, idx) => id !== commonB[idx])
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -1243,9 +1249,6 @@ export function getTeacherScheduledBreakMinutes(
   blocks: TimeBlock[],
   teacherId: string
 ): TeacherBreakCalculation {
-  const sortedBlocks = [...blocks].sort((a, b) => a.order - b.order);
-  const blockIndexMap = new Map(sortedBlocks.map((b, idx) => [b.id, idx]));
-
   const byDay: Record<DayOfWeek, number> = {
     lunes: 0,
     martes: 0,
@@ -1257,6 +1260,8 @@ export function getTeacherScheduledBreakMinutes(
   let totalMinutes = 0;
 
   for (const { id: day } of DAYS_OF_WEEK) {
+    const dayBlocks = getSortedBlocksForDay(blocks, day);
+    const blockIndexMap = new Map(dayBlocks.map((b, idx) => [b.id, idx]));
     let minIdx = Infinity;
     let maxIdx = -1;
 
@@ -1267,8 +1272,6 @@ export function getTeacherScheduledBreakMinutes(
       }
       const idx = blockIndexMap.get(entry.blockId);
       if (idx === undefined) continue;
-      const block = sortedBlocks[idx];
-      if (!block || !isBlockEnabledOnDay(block, day)) continue;
       if (idx < minIdx) minIdx = idx;
       if (idx > maxIdx) maxIdx = idx;
     }
@@ -1277,12 +1280,10 @@ export function getTeacherScheduledBreakMinutes(
 
     let dayBreakMinutes = 0;
     for (let i = minIdx + 1; i < maxIdx; i++) {
-      const candidate = sortedBlocks[i];
+      const candidate = dayBlocks[i];
       if (candidate.kind !== "break") continue;
-      if (!isBlockEnabledOnDay(candidate, day)) continue;
-      const sched = getBlockScheduleForDay(candidate, day);
-      const start = parseTimeToMinutes(sched.startTime);
-      const end = parseTimeToMinutes(sched.endTime);
+      const start = parseTimeToMinutes(candidate.startTime);
+      const end = parseTimeToMinutes(candidate.endTime);
       if (start !== null && end !== null && end > start) {
         dayBreakMinutes += end - start;
       }

@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clock,
   Download,
   Pencil,
   Plus,
@@ -39,6 +40,7 @@ import {
   partitionClassBlocksForDay,
 } from "../utils/schedulerRules";
 import { exportTeacherSchedulePDF } from "../utils/exporters";
+import { TeacherHourlyTimeline } from "./TeacherHourlyTimeline";
 
 interface TeachersViewProps {
   data: SchoolData;
@@ -54,6 +56,7 @@ export function TeachersView({
   const [roleFilter, setRoleFilter] = useState<"all" | TeacherRole>("all");
   const [search, setSearch] = useState("");
   const [editingTeacher, setEditingTeacher] = useState<Teacher | null>(null);
+  const [previewTeacher, setPreviewTeacher] = useState<Teacher | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -372,6 +375,15 @@ export function TeachersView({
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            onClick={() => setPreviewTeacher(teacher)}
+                            aria-label={`Ver horario por hora de ${teacher.name}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0E4D64] hover:bg-[#EDF5F7] rounded-md transition-colors whitespace-nowrap"
+                          >
+                            <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Horario</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() =>
                               exportTeacherSchedulePDF(data, teacher.id)
                             }
@@ -475,6 +487,109 @@ export function TeachersView({
           }}
         />
       )}
+
+      {/* Teacher Hourly Schedule Preview Modal */}
+      {previewTeacher && (
+        <TeacherSchedulePreviewModal
+          data={data}
+          teacher={previewTeacher}
+          onClose={() => setPreviewTeacher(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function TeacherSchedulePreviewModal({
+  data,
+  teacher,
+  onClose,
+}: {
+  data: SchoolData;
+  teacher: Teacher;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  const entryMap = useMemo(() => {
+    const map = new Map<string, (typeof data.entries)[number]>();
+    for (const entry of data.entries) {
+      if (
+        entry.teacherId === teacher.id ||
+        entry.supportTeacherId === teacher.id
+      ) {
+        map.set(`${entry.day}|${entry.blockId}`, entry);
+      }
+    }
+    return map;
+  }, [data.entries, teacher.id]);
+
+  const courseMap = useMemo(
+    () => new Map(data.courses.map((c) => [c.id, c])),
+    [data.courses]
+  );
+  const subjectMap = useMemo(
+    () => new Map(data.subjects.map((s) => [s.id, s])),
+    [data.subjects]
+  );
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Horario por hora de ${teacher.name}`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-3 sm:p-5"
+      onClick={onClose}
+    >
+      <div
+        className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-6xl max-h-[92dvh] flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-900 truncate">
+              Horario semanal por hora — {teacher.name}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Bloques distribuidos según el horario real guardado para cada día (Lunes a Viernes).
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => exportTeacherSchedulePDF(data, teacher.id)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111318] text-white text-xs font-semibold hover:bg-[#262932]"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Descargar PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Cerrar horario"
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1 bg-[#FAFAFB]">
+          <TeacherHourlyTimeline
+            mode="schedule"
+            data={data}
+            teacher={teacher}
+            entryMap={entryMap}
+            courseMap={courseMap}
+            subjectMap={subjectMap}
+          />
+        </div>
+      </div>
     </div>
   );
 }
@@ -497,6 +612,9 @@ function TeacherEditorModal({
   const [form, setForm] = useState<Teacher>(teacher);
   const [error, setError] = useState<string>("");
   const [showMineducTable, setShowMineducTable] = useState(false);
+  const [availabilityView, setAvailabilityView] = useState<"hourly" | "blocks">(
+    "hourly"
+  );
   const tableScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1290,34 +1408,80 @@ function TeacherEditorModal({
                   Disponibilidad horaria semanal (cuándo asiste al establecimiento)
                 </p>
               </div>
-              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                <div
+                  role="tablist"
+                  aria-label="Modo de visualización de disponibilidad"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 border border-slate-200"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={availabilityView === "hourly"}
+                    onClick={() => setAvailabilityView("hourly")}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      availabilityView === "hourly"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Por hora
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={availabilityView === "blocks"}
+                    onClick={() => setAvailabilityView("blocks")}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                      availabilityView === "blocks"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Por bloque
+                  </button>
+                </div>
                 <span className="font-mono tabular-nums">
                   {classBlocks.length} bloque{classBlocks.length === 1 ? "" : "s"} lectivo{classBlocks.length === 1 ? "" : "s"}
                 </span>
-                <span aria-hidden="true" className="hidden md:inline text-slate-300">
-                  ·
-                </span>
-                <div className="hidden md:inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => scrollMatrixBy(-240)}
-                    aria-label="Desplazar bloques hacia la izquierda"
-                    className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => scrollMatrixBy(240)}
-                    aria-label="Desplazar bloques hacia la derecha"
-                    className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
+                {availabilityView === "blocks" && (
+                  <div className="hidden md:inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => scrollMatrixBy(-240)}
+                      aria-label="Desplazar bloques hacia la izquierda"
+                      className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => scrollMatrixBy(240)}
+                      aria-label="Desplazar bloques hacia la derecha"
+                      className="p-1 rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
+            {availabilityView === "hourly" ? (
+              <div className="space-y-2">
+                <p className="text-[11px] text-slate-500">
+                  Haz clic en cada bloque para alternar asistencia (<strong className="text-[#0E4D64]">Asiste</strong> / <strong>No</strong>). Los bloques aparecen ubicados según su hora real de cada día.
+                </p>
+                <TeacherHourlyTimeline
+                  mode="availability"
+                  data={data}
+                  teacher={form}
+                  onToggleBlock={toggleBlock}
+                  onSetDayAvailability={setDayAvailability}
+                />
+              </div>
+            ) : (
+            <>
             {/* Mobile (< md): Day cards with full wrapping block grid (zero horizontal clipping) */}
             <div className="md:hidden divide-y divide-slate-200 border border-slate-200 rounded-xl bg-white overflow-hidden">
               {DAYS_OF_WEEK.map((day) => {
@@ -1555,6 +1719,7 @@ function TeacherEditorModal({
                             );
                           }
                           const active = dayList.includes(block.id);
+                          const daySched = getBlockScheduleForDay(block, day.id);
                           return (
                             <td
                               key={block.id}
@@ -1568,16 +1733,21 @@ function TeacherEditorModal({
                                 type="button"
                                 onClick={() => toggleBlock(day.id, block.id)}
                                 aria-pressed={active}
-                                aria-label={`${day.label} ${block.label}: ${
+                                aria-label={`${day.label} ${block.label} (${daySched.startTime}–${daySched.endTime}): ${
                                   active ? "disponible" : "no disponible"
                                 }`}
-                                className={`w-full min-h-[40px] py-2 px-2 rounded text-xs font-medium border transition-colors whitespace-nowrap ${
+                                className={`w-full min-h-[44px] py-1.5 px-2 rounded text-xs font-medium border transition-colors whitespace-nowrap flex flex-col items-center justify-center ${
                                   active
                                     ? "bg-[#EDF5F7] border-[#0E4D64]/40 text-[#0E4D64]"
                                     : "bg-slate-100 border-slate-200 text-slate-400 hover:bg-slate-200/70"
                                 }`}
                               >
-                                {active ? "Asiste" : "No"}
+                                <span className="leading-tight">
+                                  {active ? "Asiste" : "No"}
+                                </span>
+                                <span className="font-mono text-[9px] tabular-nums opacity-75 leading-tight mt-0.5">
+                                  {daySched.startTime}–{daySched.endTime}
+                                </span>
                               </button>
                             </td>
                           );
@@ -1627,6 +1797,8 @@ function TeacherEditorModal({
                 </tbody>
               </table>
             </div>
+            </>
+            )}
           </div>
 
           <div>

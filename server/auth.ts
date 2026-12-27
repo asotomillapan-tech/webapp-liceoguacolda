@@ -48,6 +48,48 @@ export const REMEMBER_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 const failedLoginBuckets = new Map<string, { count: number; resetAt: number }>();
 const MAX_FAILED_ATTEMPTS = 10;
 const FAILED_WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_BUCKETS = 5000;
+
+function normalizeRequestHost(rawHost: string, protocol: string): string | null {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed) return null;
+  try {
+    return new URL(`${protocol}//${trimmed}`).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function isSameOriginRequest(req: {
+  headers: Record<string, string | string[] | undefined>;
+}): boolean {
+  const originHeader = req.headers.origin;
+  const rawOrigin = Array.isArray(originHeader) ? originHeader[0] : originHeader;
+  // Non-browser clients (curl, server tests, native requests) do not send Origin
+  if (!rawOrigin || typeof rawOrigin !== "string") {
+    return true;
+  }
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+  if (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") {
+    return false;
+  }
+  const fwdHost = req.headers["x-forwarded-host"];
+  const rawFwdHost = Array.isArray(fwdHost) ? fwdHost[0] : fwdHost;
+  const hostHeader = req.headers.host;
+  const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
+  const candidateHost = (rawFwdHost?.split(",")[0] ?? rawHost ?? "").trim();
+  const normalizedTarget = normalizeRequestHost(
+    candidateHost,
+    parsedOrigin.protocol
+  );
+  if (!normalizedTarget) return false;
+  return parsedOrigin.host.toLowerCase() === normalizedTarget;
+}
 
 export function normalizeEmail(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
@@ -390,6 +432,19 @@ export function checkLoginRateLimit(ipKey: string): {
 
 export function recordLoginFailure(ipKey: string): void {
   const now = Date.now();
+  if (failedLoginBuckets.size >= MAX_LOGIN_BUCKETS) {
+    for (const [key, bucket] of failedLoginBuckets) {
+      if (bucket.resetAt <= now) {
+        failedLoginBuckets.delete(key);
+      }
+    }
+    if (failedLoginBuckets.size >= MAX_LOGIN_BUCKETS) {
+      const oldestKey = failedLoginBuckets.keys().next().value;
+      if (oldestKey !== undefined) {
+        failedLoginBuckets.delete(oldestKey);
+      }
+    }
+  }
   const entry = failedLoginBuckets.get(ipKey);
   if (!entry || entry.resetAt <= now) {
     failedLoginBuckets.set(ipKey, { count: 1, resetAt: now + FAILED_WINDOW_MS });

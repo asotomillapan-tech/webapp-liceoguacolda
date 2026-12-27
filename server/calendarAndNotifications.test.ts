@@ -545,4 +545,74 @@ describe("Attendance PDF cutoff, Remember-Me Cookie, Academic Calendar & Notific
       jefeWs.ws.close();
     }
   });
+
+  it("8. enforces security headers, rejects cross-origin session/logout/WS requests, and validates payloads", async () => {
+    // 1. Security headers present and X-Powered-By disabled (and no X-Frame-Options for iframe embed)
+    const statusRes = await fetch(`${baseUrl}/api/auth/status`);
+    assert.equal(statusRes.status, 200);
+    assert.equal(statusRes.headers.get("x-powered-by"), null);
+    assert.equal(statusRes.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(statusRes.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
+    assert.equal(statusRes.headers.get("x-frame-options"), null);
+
+    // 2. Cross-origin session & logout rejected with 403
+    const crossSession = await fetch(`${baseUrl}/api/auth/session`, {
+      headers: { Origin: "https://evil.example" },
+    });
+    assert.equal(crossSession.status, 403);
+
+    const crossLogout = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: "POST",
+      headers: { Origin: "https://evil.example" },
+    });
+    assert.equal(crossLogout.status, 403);
+
+    // Same-origin allowed
+    const sameOriginSession = await fetch(`${baseUrl}/api/auth/session`, {
+      headers: { Origin: baseUrl },
+    });
+    assert.equal(sameOriginSession.status, 200);
+
+    // 3. Cross-origin WebSocket upgrade closed with 4003
+    const closeCode = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`${baseUrl.replace(/^http/, "ws")}/ws`, {
+        headers: { Origin: "https://evil.example" },
+      });
+      const timer = setTimeout(() => {
+        ws.terminate();
+        reject(new Error("Cross-origin WS close timeout"));
+      }, 3000);
+      ws.on("close", (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+      ws.on("error", () => {
+        // Ignore expected close error
+      });
+    });
+    assert.equal(closeCode, 4003);
+
+    // 4. PUT /api/school-data requires entries and requirements arrays
+    const badSchool = await apiReq("/api/school-data", {
+      method: "PUT",
+      token: adminToken,
+      body: {
+        data: {
+          courses: [],
+          subjects: [],
+          teachers: [],
+          blocks: [],
+        },
+      },
+    });
+    assert.equal(badSchool.status, 400);
+
+    // 5. Overlong notification ID rejected with 400
+    const longId = "a".repeat(150);
+    const badRead = await apiReq(`/api/notifications/${longId}/read`, {
+      method: "POST",
+      token: docenteToken,
+    });
+    assert.equal(badRead.status, 400);
+  });
 });

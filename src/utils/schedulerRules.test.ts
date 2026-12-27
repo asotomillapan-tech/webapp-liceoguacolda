@@ -1627,4 +1627,60 @@ test("buildGuacoldaWeeklyScheduleBlocks supports independent per-day sequences, 
   assert.equal(getBlockOrderForDay(normAlm, "martes"), 6);
 });
 
+test("getTeacherScheduledBreakMinutes honors per-day block order and hasDifferentDayBlockOrders checks all day pairs", () => {
+  const blocks = buildGuacoldaWeeklyScheduleBlocks();
+  // Lunes order: b1, r1, b2, alm, b3, r3, b4
+  // Martes order: b1, r1, b2, r2, b3, alm, b4, r3, b5
+  const r2Mar = getBlockScheduleForDay(blocks.find((b) => b.id === "r2")!, "martes");
+  const r3Lun = getBlockScheduleForDay(blocks.find((b) => b.id === "r3")!, "lunes");
+  const expectedR2Mar =
+    parseTimeToMinutes(r2Mar.endTime)! - parseTimeToMinutes(r2Mar.startTime)!;
+  const expectedR3Lun =
+    parseTimeToMinutes(r3Lun.endTime)! - parseTimeToMinutes(r3Lun.startTime)!;
+
+  const entries = [
+    // On Lunes: b2 -> alm -> b3 (no recess between b2 and b3!)
+    { id: "l1", courseId: "3A", day: "lunes" as const, blockId: "b2", subjectId: "s1", teacherId: "t1" },
+    { id: "l2", courseId: "3A", day: "lunes" as const, blockId: "b3", subjectId: "s1", teacherId: "t1" },
+    // On Lunes: b3 -> r3 -> b4 (should include r3!)
+    { id: "l3", courseId: "3A", day: "lunes" as const, blockId: "b4", subjectId: "s1", teacherId: "t1" },
+    // On Martes: b2 -> r2 -> b3 (should include r2, NOT r3!)
+    { id: "m1", courseId: "3A", day: "martes" as const, blockId: "b2", subjectId: "s1", teacherId: "t1" },
+    { id: "m2", courseId: "3A", day: "martes" as const, blockId: "b3", subjectId: "s1", teacherId: "t1" },
+  ];
+
+  const calc = getTeacherScheduledBreakMinutes(entries, blocks, "t1");
+  assert.equal(calc.byDay.lunes, expectedR3Lun);
+  assert.equal(calc.byDay.martes, expectedR2Mar);
+  assert.equal(calc.totalMinutes, expectedR3Lun + expectedR2Mar);
+
+  // Pairwise order check: disable b1 on Lunes, swap b1 & b2 only on Miercoles
+  const base = createInitialGuacoldaData().blocks.slice(0, 3); // b1, r1, b2
+  const mutated = base.map((b) => {
+    if (b.id === "b1") {
+      return {
+        ...b,
+        daySchedules: {
+          lunes: { startTime: b.startTime, endTime: b.endTime, enabled: false, order: 1 },
+          martes: { startTime: b.startTime, endTime: b.endTime, enabled: true, order: 1 },
+          miercoles: { startTime: b.startTime, endTime: b.endTime, enabled: true, order: 3 },
+        },
+      };
+    }
+    if (b.id === "b2") {
+      return {
+        ...b,
+        daySchedules: {
+          lunes: { startTime: b.startTime, endTime: b.endTime, enabled: true, order: 3 },
+          martes: { startTime: b.startTime, endTime: b.endTime, enabled: true, order: 3 },
+          miercoles: { startTime: b.startTime, endTime: b.endTime, enabled: true, order: 1 },
+        },
+      };
+    }
+    return b;
+  });
+  assert.equal(hasDifferentDayBlockOrders(mutated), true);
+});
+
+
 
