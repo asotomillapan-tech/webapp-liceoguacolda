@@ -17,6 +17,10 @@ import {
   SupportTriggerReason,
   SystemRole,
 } from "../types/schedule";
+import type {
+  BulkDeleteEntityType,
+  BulkDeleteImpactSummary,
+} from "./bulkCleanup";
 
 export type DbMode = "turso" | "local-libsql";
 
@@ -603,4 +607,31 @@ export async function deleteAdminNotificationApi(id: string): Promise<void> {
     }
   );
   await parseJsonOrThrow<{ ok: boolean }>(res);
+}
+
+// ---------------------------------------------------------------------------
+// Admin Bulk Delete API (Teachers, Students, Courses)
+// ---------------------------------------------------------------------------
+export interface AdminBulkDeleteResponse {
+  ok: boolean;
+  deletedIds: string[];
+  impact: BulkDeleteImpactSummary;
+  relatedAttendanceDeleted: number;
+  relatedSupportDeleted: number;
+  unlinkedAccountsCount: number;
+  version: number;
+  updatedAt: string;
+  data: SchoolData;
+}
+
+export async function bulkDeleteAdminEntitiesApi(
+  entityType: BulkDeleteEntityType,
+  ids: string[]
+): Promise<AdminBulkDeleteResponse> {
+  const res = await fetch("/api/admin/bulk-delete", {
+    method: "POST",
+    headers: getAuthHeaders(),
+    body: JSON.stringify({ entityType, ids }),
+  });
+  return parseJsonOrThrow<AdminBulkDeleteResponse>(res);
 }

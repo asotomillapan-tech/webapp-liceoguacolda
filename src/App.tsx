@@ -46,6 +46,7 @@ import {
   saveViewSimulation,
 } from "./utils/storage";
 import {
+  AdminBulkDeleteResponse,
   AuthStatusResponse,
   AuthUser,
   DbMode,
@@ -338,7 +339,7 @@ export default function App() {
 
         if (res.data) {
           const normalized = normalizeSchoolData(res.data, {
-            allowEmptyCourses: user.role !== "administrador",
+            allowEmptyCourses: true,
           });
           if (normalized) {
             skipNextRemotePushRef.current = true;
@@ -824,6 +825,42 @@ export default function App() {
       showNotice("Datos actualizados desde la base de datos.");
     });
   }, [currentUser, pullFromRemote, pullAttendanceAndSupport, showNotice]);
+
+  const handleAdminBulkDeleted = useCallback(
+    (res: AdminBulkDeleteResponse) => {
+      const normalized = normalizeSchoolData(res.data, {
+        allowEmptyCourses: true,
+      });
+      if (normalized) {
+        skipNextRemotePushRef.current = true;
+        schoolVersionRef.current = Math.max(
+          schoolVersionRef.current,
+          res.version
+        );
+        setData(normalized);
+        saveSchoolData(normalized);
+        setLastSyncedAt(res.updatedAt);
+        setLastSavedAt(res.updatedAt);
+        setSyncStatus("saved");
+      }
+      if (
+        currentUser &&
+        (res.relatedAttendanceDeleted > 0 || res.relatedSupportDeleted > 0)
+      ) {
+        void pullAttendanceAndSupport(currentUser);
+      }
+      const label =
+        res.impact.entityType === "teachers"
+          ? "profesores"
+          : res.impact.entityType === "students"
+            ? "alumnos"
+            : "cursos";
+      showNotice(
+        `Limpieza masiva completada: ${res.deletedIds.length} ${label} eliminados.`
+      );
+    },
+    [currentUser, pullAttendanceAndSupport, showNotice]
+  );
 
   const handleToggleReminderStatus = useCallback(
     (action: IndividualSupportAction) => {
@@ -1689,6 +1726,7 @@ export default function App() {
                       activeView={effectiveView}
                       onChangeView={handleChangeView}
                       onSaveTeacher={handleSaveTeacher}
+                      onBulkDeleted={handleAdminBulkDeleted}
                     />
                   ) : (
                     <Navigate to="/" replace />

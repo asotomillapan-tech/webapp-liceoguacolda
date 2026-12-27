@@ -33,6 +33,7 @@ import {
   ViewSimulationState,
 } from "../types/schedule";
 import {
+  AdminBulkDeleteResponse,
   AuthUser,
   DbMode,
   createAdminUser,
@@ -46,6 +47,7 @@ import {
   buildQuickTeacherProfile,
   findMatchingTeachers,
 } from "../utils/teacherMatch";
+import { AdminBulkCleanupPanel } from "./AdminBulkCleanupPanel";
 
 interface SettingsViewProps {
   data: SchoolData;
@@ -60,6 +62,7 @@ interface SettingsViewProps {
   activeView: ViewSimulationState;
   onChangeView: (next: ViewSimulationState) => void;
   onSaveTeacher: (teacher: Teacher) => void;
+  onBulkDeleted: (result: AdminBulkDeleteResponse) => void;
 }
 
 interface TeacherLinkFieldProps {
@@ -391,6 +394,7 @@ export function SettingsView({
   activeView,
   onChangeView,
   onSaveTeacher,
+  onBulkDeleted,
 }: SettingsViewProps) {
   const navigate = useNavigate();
   const isRealAdmin = currentUser.role === "administrador";
@@ -992,6 +996,18 @@ export function SettingsView({
           </table>
         </div>
       </section>
+
+      {/* Admin Bulk Cleanup of Test Data (Teachers, Students, Courses) */}
+      <AdminBulkCleanupPanel
+        data={data}
+        users={users}
+        onBulkDeleted={(res) => {
+          onBulkDeleted(res);
+          if (res.unlinkedAccountsCount > 0) {
+            void loadUsers();
+          }
+        }}
+      />
 
       {/* Role Preview / Vista Section */}
       <div className="rounded-2xl border border-black/8 bg-white p-5 sm:p-6 space-y-5">

@@ -97,6 +97,8 @@ import {
   broadcastSupportEvent,
   broadcastUserAccountUpdated,
 } from "./realtime.ts";
+import { executeAdminBulkDelete } from "./bulkCleanup.ts";
+import type { BulkDeleteEntityType } from "../src/utils/bulkCleanup.ts";
 
 async function loadStoredSchoolPayload(): Promise<StoredSchoolPayload | null> {
   const cached = await readSchoolStateParsed<StoredSchoolPayload>();
@@ -1907,6 +1909,99 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
       res.status(result.status).json(result.body);
     } catch (err) {
       res.status(503).json({ error: sanitizeDbError(err) });
+    }
+  });
+
+  // Admin Bulk Delete for Teachers, Students, or Courses (wiping test/sample groups)
+  app.post("/api/admin/bulk-delete", async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const auth = await authenticateRequest(req);
+      if (!auth) {
+        res.status(401).json({ error: "Debes iniciar sesión como Administrador." });
+        return;
+      }
+      if (auth.user.role !== "administrador") {
+        res.status(403).json({
+          error: "Solo Administración puede eliminar grupos masivos de datos.",
+        });
+        return;
+      }
+
+      const rawType = req.body?.entityType;
+      if (
+        rawType !== "teachers" &&
+        rawType !== "students" &&
+        rawType !== "courses"
+      ) {
+        res.status(400).json({
+          error: "Tipo de entidad inválido. Debe ser teachers, students o courses.",
+        });
+        return;
+      }
+      const entityType: BulkDeleteEntityType = rawType;
+
+      const rawIds = req.body?.ids;
+      if (!Array.isArray(rawIds) || rawIds.length === 0) {
+        res.status(400).json({
+          error: "Selecciona al menos un elemento para eliminar.",
+        });
+        return;
+      }
+      if (rawIds.length > 5000) {
+        res.status(400).json({
+          error: "Se excedió el límite máximo de 5.000 elementos por lote.",
+        });
+        return;
+      }
+      const cleanIds = Array.from(
+        new Set(
+          rawIds
+            .filter((x): x is string => typeof x === "string")
+            .map((x) => x.trim())
+            .filter((x) => x.length > 0 && x.length <= 128)
+        )
+      );
+      if (cleanIds.length === 0) {
+        res.status(400).json({
+          error: "Los identificadores entregados no son válidos.",
+        });
+        return;
+      }
+
+      const outcome = await executeAdminBulkDelete({
+        entityType,
+        ids: cleanIds,
+        actorEmail: auth.user.email,
+      });
+
+      if (outcome.deletedIds.length > 0) {
+        broadcastSchoolUpdated({
+          version: outcome.version,
+          updatedAt: outcome.updatedAt,
+          actorUserId: auth.user.id,
+        });
+        for (const affectedUser of outcome.affectedUsers) {
+          broadcastUserAccountUpdated({
+            userId: affectedUser.id,
+            user: affectedUser,
+          });
+        }
+      }
+
+      res.json({
+        ok: true,
+        deletedIds: outcome.deletedIds,
+        impact: outcome.impact,
+        relatedAttendanceDeleted: outcome.relatedAttendanceDeleted,
+        relatedSupportDeleted: outcome.relatedSupportDeleted,
+        unlinkedAccountsCount: outcome.affectedUsers.length,
+        version: outcome.version,
+        updatedAt: outcome.updatedAt,
+        data: outcome.data,
+      });
+    } catch (err) {
+      res.status(500).json({ error: sanitizeDbError(err) });
     }
   });
 
