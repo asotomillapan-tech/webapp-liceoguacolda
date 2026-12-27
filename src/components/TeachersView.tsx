@@ -253,12 +253,16 @@ export function TeachersView({
                         data.subjects.find((s) => s.id === sid)?.name ?? sid
                     )
                     .join(", ");
-                  const assignedCourseNames = (teacher.courseIds ?? [])
-                    .map(
-                      (cid) =>
-                        data.courses.find((c) => c.id === cid)?.name ?? cid
-                    )
+                  const rawCourseIds = teacher.courseIds ?? [];
+                  const assignedCourseNames = rawCourseIds
+                    .map((cid) => data.courses.find((c) => c.id === cid)?.name)
+                    .filter((name): name is string => Boolean(name))
                     .join(" · ");
+                  const courseDisplayLabel =
+                    assignedCourseNames ||
+                    (rawCourseIds.length === 0
+                      ? "Todos los cursos"
+                      : "Sin cursos vigentes");
 
                   return (
                     <tr key={teacher.id} className="hover:bg-slate-50/70">
@@ -290,7 +294,7 @@ export function TeachersView({
                       </td>
                       <td className="px-4 py-3.5 align-top max-w-[200px]">
                         <p className="text-slate-700 leading-relaxed">
-                          {assignedCourseNames || "Todos los cursos"}
+                          {courseDisplayLabel}
                         </p>
                       </td>
                       <td className="px-4 py-3.5 align-top max-w-[240px]">

@@ -1,4 +1,5 @@
 import {
+  Course,
   CourseSubjectRequirement,
   DAYS_OF_WEEK,
   DayBlockSchedule,
@@ -7,6 +8,7 @@ import {
   Subject,
   SubjectPlanType,
   TimeBlock,
+  getAllowedSpecialtiesForGrade,
 } from "../types/schedule";
 import {
   DEFAULT_COURSES,
@@ -18,7 +20,9 @@ import {
 import {
   autoGenerateSchedule,
   deriveChronologicalHoursFromLegacyBlocks,
+  generateUniqueCourseId,
   isBlockEnabledOnDay,
+  normalizeCourseSection,
   parseTimeToMinutes,
 } from "./schedulerRules";
 
@@ -120,19 +124,61 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
           };
     });
 
-  const validCourses = parsed.courses.filter(
-    (c): c is SchoolData["courses"][number] =>
+  const rawValidCourses = parsed.courses.filter(
+    (c): c is Course =>
       Boolean(
         c &&
           typeof c === "object" &&
           typeof c.id === "string" &&
-          c.id.trim() &&
-          typeof c.name === "string"
+          c.id.trim()
       )
   );
-  if (validBlocks.length === 0 || validCourses.length === 0) {
+  if (validBlocks.length === 0 || rawValidCourses.length === 0) {
     return null;
   }
+
+  const validCourses: Course[] = [];
+  const seenCourseIds = new Set<string>();
+  for (const c of rawValidCourses) {
+    const rawGrade = Number(c.grade);
+    const inferredGradeMatch = `${c.name ?? ""} ${c.id}`.match(/([1-4])/);
+    const grade: Course["grade"] =
+      rawGrade === 1 || rawGrade === 2 || rawGrade === 3 || rawGrade === 4
+        ? rawGrade
+        : inferredGradeMatch
+          ? (Number(inferredGradeMatch[1]) as Course["grade"])
+          : 1;
+    const section =
+      normalizeCourseSection(typeof c.section === "string" ? c.section : "") ||
+      normalizeCourseSection(typeof c.name === "string" ? c.name : "") ||
+      normalizeCourseSection(c.id) ||
+      "A";
+    const allowedSpecialties = getAllowedSpecialtiesForGrade(grade);
+    const specialty = allowedSpecialties.includes(c.specialty)
+      ? c.specialty
+      : allowedSpecialties[0];
+    const room =
+      typeof c.room === "string" && c.room.trim()
+        ? c.room.trim()
+        : `Sala ${grade}01`;
+    const name =
+      typeof c.name === "string" && c.name.trim()
+        ? c.name.trim()
+        : `${grade}º Medio ${section}`;
+    const id = seenCourseIds.has(c.id)
+      ? generateUniqueCourseId(validCourses, grade, section)
+      : c.id;
+    seenCourseIds.add(id);
+    validCourses.push({
+      id,
+      name,
+      grade,
+      section,
+      specialty,
+      room,
+    });
+  }
+  const validCourseIds = new Set(validCourses.map((c) => c.id));
 
   const getDefaultClassBlockIdsForDay = (day: DayOfWeek) =>
     validBlocks
@@ -219,15 +265,21 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
         email: typeof t.email === "string" ? t.email : "",
         role: t.role === "diferencial" ? ("diferencial" as const) : ("asignatura" as const),
         subjectIds: Array.isArray(t.subjectIds)
-          ? t.subjectIds.filter((id): id is string => typeof id === "string")
+          ? Array.from(
+              new Set(t.subjectIds.filter((id): id is string => typeof id === "string"))
+            )
           : [],
         courseIds: Array.isArray(t.courseIds)
-          ? t.courseIds.filter((id): id is string => typeof id === "string")
+          ? Array.from(
+              new Set(t.courseIds.filter((id): id is string => typeof id === "string"))
+            )
           : [],
         homeroomCourseId:
           t.role === "diferencial"
             ? null
-            : typeof t.homeroomCourseId === "string" && t.homeroomCourseId.trim()
+            : typeof t.homeroomCourseId === "string" &&
+                t.homeroomCourseId.trim() &&
+                validCourseIds.has(t.homeroomCourseId)
               ? t.homeroomCourseId
               : null,
         chronologicalHours,
@@ -245,32 +297,37 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
       };
     });
 
-  const normalizedRequirements: CourseSubjectRequirement[] = parsed.requirements
-    .filter(
-      (r): r is CourseSubjectRequirement =>
-        Boolean(
-          r &&
-            typeof r === "object" &&
-            typeof r.courseId === "string" &&
-            typeof r.subjectId === "string"
-        )
-    )
-    .map((r) => {
-      const legacy = r as unknown as { weeklyBlocks?: number };
-      const weeklyHours =
-        typeof r.weeklyHours === "number" && r.weeklyHours > 0
-          ? r.weeklyHours
-          : typeof legacy.weeklyBlocks === "number" && legacy.weeklyBlocks > 0
-            ? legacy.weeklyBlocks * 2
-            : 2;
-      return {
-        courseId: r.courseId,
-        subjectId: r.subjectId,
-        weeklyHours,
-        preferredTeacherId: r.preferredTeacherId,
-        supportTeacherId: r.supportTeacherId,
-      };
+  const seenReqKeys = new Set<string>();
+  const normalizedRequirements: CourseSubjectRequirement[] = [];
+  for (const r of parsed.requirements) {
+    if (
+      !r ||
+      typeof r !== "object" ||
+      typeof r.courseId !== "string" ||
+      typeof r.subjectId !== "string" ||
+      !validCourseIds.has(r.courseId)
+    ) {
+      continue;
+    }
+    const key = `${r.courseId}|${r.subjectId}`;
+    if (seenReqKeys.has(key)) continue;
+    seenReqKeys.add(key);
+
+    const legacy = r as unknown as { weeklyBlocks?: number };
+    const weeklyHours =
+      typeof r.weeklyHours === "number" && r.weeklyHours > 0
+        ? r.weeklyHours
+        : typeof legacy.weeklyBlocks === "number" && legacy.weeklyBlocks > 0
+          ? legacy.weeklyBlocks * 2
+          : 2;
+    normalizedRequirements.push({
+      courseId: r.courseId,
+      subjectId: r.subjectId,
+      weeklyHours,
+      preferredTeacherId: r.preferredTeacherId,
+      supportTeacherId: r.supportTeacherId,
     });
+  }
 
   const normalizedEntries = parsed.entries.filter(
     (e): e is SchoolData["entries"][number] =>
@@ -279,6 +336,7 @@ export function normalizeSchoolData(raw: unknown): SchoolData | null {
           typeof e === "object" &&
           typeof e.id === "string" &&
           typeof e.courseId === "string" &&
+          validCourseIds.has(e.courseId) &&
           typeof e.day === "string" &&
           typeof e.blockId === "string" &&
           typeof e.subjectId === "string" &&
@@ -367,7 +425,8 @@ export function migrateAddThirdYearParvulos(data: SchoolData): {
   const course3D = DEFAULT_COURSES.find((c) => c.id === "3D");
   if (!course3D) return { data, changed: false };
 
-  const courses = [...data.courses, { ...course3D }];
+  const newCourseId = generateUniqueCourseId(data.courses, 3, "D");
+  const courses = [...data.courses, { ...course3D, id: newCourseId }];
 
   // Ensure all required subjects (sub-p3-* and sub-tp-csm) exist
   const existingSubjectIds = new Set(data.subjects.map((s) => s.id));
@@ -378,7 +437,7 @@ export function migrateAddThirdYearParvulos(data: SchoolData): {
   ).map((s) => ({ ...s, planTypes: [...s.planTypes] }));
   const subjects = [...data.subjects, ...missingSubjects];
 
-  // Ensure t-par-2 exists and existing teachers mapped to 3D include "3D" in courseIds
+  // Ensure t-par-2 exists and existing teachers mapped to 3D include newCourseId in courseIds
   const seedTeacher3DMap = new Set(
     DEFAULT_TEACHERS.filter((t) => t.courseIds.includes("3D")).map((t) => t.id)
   );
@@ -386,8 +445,8 @@ export function migrateAddThirdYearParvulos(data: SchoolData): {
   const teachers = data.teachers.map((t) => {
     if (!seedTeacher3DMap.has(t.id)) return t;
     const nextCourseIds =
-      t.courseIds.length > 0 && !t.courseIds.includes("3D")
-        ? [...t.courseIds, "3D"]
+      t.courseIds.length > 0 && !t.courseIds.includes(newCourseId)
+        ? [...t.courseIds, newCourseId]
         : t.courseIds;
     const nextSubjectIds =
       t.id === "t-pie-3" && !t.subjectIds.includes("sub-p3-mat")
@@ -409,7 +468,13 @@ export function migrateAddThirdYearParvulos(data: SchoolData): {
     teachers.push({
       ...seedPar2,
       subjectIds: [...seedPar2.subjectIds],
-      courseIds: [...seedPar2.courseIds],
+      courseIds: seedPar2.courseIds.map((cid) =>
+        cid === "3D" ? newCourseId : cid
+      ),
+      homeroomCourseId:
+        seedPar2.homeroomCourseId === "3D"
+          ? newCourseId
+          : seedPar2.homeroomCourseId,
       availability: {
         lunes: enabledForDay("lunes"),
         martes: enabledForDay("martes"),
@@ -422,11 +487,13 @@ export function migrateAddThirdYearParvulos(data: SchoolData): {
 
   // Append 3D official requirements (avoid duplicates if partially present)
   const existing3DSubjs = new Set(
-    data.requirements.filter((r) => r.courseId === "3D").map((r) => r.subjectId)
+    data.requirements
+      .filter((r) => r.courseId === newCourseId)
+      .map((r) => r.subjectId)
   );
   const addedReqs = required3DReqs
     .filter((r) => !existing3DSubjs.has(r.subjectId))
-    .map((r) => ({ ...r }));
+    .map((r) => ({ ...r, courseId: newCourseId }));
   const requirements = [...data.requirements, ...addedReqs];
 
   const merged: SchoolData = {

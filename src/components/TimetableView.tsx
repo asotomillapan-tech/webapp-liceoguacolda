@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { motion } from "motion/react";
 import {
@@ -97,17 +97,28 @@ export function TimetableView({
   } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
+  const coursesRef = useRef(data.courses);
+  coursesRef.current = data.courses;
+  const teachersRef = useRef(data.teachers);
+  teachersRef.current = data.teachers;
+
   useEffect(() => {
     const paramCourse = searchParams.get("course");
     const paramTeacher = searchParams.get("teacher");
-    if (paramTeacher && data.teachers.some((t) => t.id === paramTeacher)) {
+    if (
+      paramTeacher &&
+      teachersRef.current.some((t) => t.id === paramTeacher)
+    ) {
       setSelectedTeacherId(paramTeacher);
       setViewMode("teacher");
-    } else if (paramCourse && data.courses.some((c) => c.id === paramCourse)) {
+    } else if (
+      paramCourse &&
+      coursesRef.current.some((c) => c.id === paramCourse)
+    ) {
       setSelectedCourseId(paramCourse);
       setViewMode("course");
     }
-  }, [searchParams, data.courses, data.teachers]);
+  }, [searchParams]);
 
   const sortedBlocks = useMemo(
     () => getSortedBlocks(data.blocks),

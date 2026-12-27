@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createInitialGuacoldaData } from "../data/seedGuacolda";
 import {
+  addCourseToSchoolData,
   areBlocksConsecutiveOnDay,
   autoGenerateSchedule,
   blockHasCustomDaySchedule,
@@ -23,9 +24,12 @@ import {
   getTeacherMineducHoursBreakdown,
   getTeacherScheduledBreakMinutes,
   isAfternoonBlock,
+  normalizeCourseSection,
   parseTimeToMinutes,
   shiftTimeString,
+  sortCoursesByLevel,
   updateBlockDaySchedule,
+  updateCourseInSchoolData,
   validateAssignment,
   validateFullSchedule,
 } from "./schedulerRules";
@@ -1211,4 +1215,227 @@ test("3º Medio D Atención de Párvulos matches official Plan de Estudio 2021, 
     "3D"
   );
 });
+
+test("course section normalization and add/update handle 2°C, stale IDs, duplicates, and cascading ID renames", () => {
+  // Sanitization of full labels and messy inputs
+  assert.equal(normalizeCourseSection("c"), "C");
+  assert.equal(normalizeCourseSection("2°C"), "C");
+  assert.equal(normalizeCourseSection(" 2º c "), "C");
+  assert.equal(normalizeCourseSection("2C"), "C");
+  assert.equal(normalizeCourseSection("2º Medio C"), "C");
+  assert.equal(normalizeCourseSection("2°"), "");
+  assert.equal(normalizeCourseSection("---"), "");
+
+  const seed = createInitialGuacoldaData();
+
+  // Adding 2º Medio C with raw input "2°C" works cleanly with 42h official Plan General
+  const added = addCourseToSchoolData(seed, {
+    grade: 2,
+    section: "2°C",
+    specialty: "gastronomia_cocina", // ignored/forced to plan_general for 2º Medio
+    room: "Sala 207",
+  });
+  assert.equal(added.ok, true);
+  if (!added.ok) return;
+  assert.equal(added.course.id, "2C");
+  assert.equal(added.course.name, "2º Medio C");
+  assert.equal(added.course.section, "C");
+  assert.equal(added.course.specialty, "plan_general");
+  assert.equal(getCourseCoverageStats(added.data, "2C").totalRequired, 42);
+
+  // Duplicate semantic (grade, section) rejected even with different formatting
+  const dup = addCourseToSchoolData(added.data, {
+    grade: 2,
+    section: " c ",
+    specialty: "plan_general",
+    room: "Sala 208",
+  });
+  assert.equal(dup.ok, false);
+
+  // Stale ghost ID scenario: another course still has id "2C" but was edited to 2º Medio B
+  const withStaleGhostId = {
+    ...seed,
+    courses: [
+      ...seed.courses,
+      {
+        id: "2C",
+        name: "2º Medio B",
+        grade: 2 as const,
+        section: "B",
+        specialty: "plan_general" as const,
+        room: "Sala 206",
+      },
+    ],
+  };
+  const createdDespiteGhost = addCourseToSchoolData(withStaleGhostId, {
+    grade: 2,
+    section: "2°C",
+    specialty: "plan_general",
+    room: "Sala 207",
+  });
+  assert.equal(createdDespiteGhost.ok, true);
+  if (!createdDespiteGhost.ok) return;
+  assert.equal(createdDespiteGhost.course.name, "2º Medio C");
+  assert.equal(createdDespiteGhost.course.id, "2C-2");
+
+  // Editing ghost course syncs ID to "2B" and cascades across requirements, entries, and teachers
+  const withGhostRefs = {
+    ...withStaleGhostId,
+    requirements: [
+      ...withStaleGhostId.requirements,
+      { courseId: "2C", subjectId: "sub-len", weeklyHours: 6 },
+    ],
+    entries: [
+      ...withStaleGhostId.entries,
+      {
+        id: "ghost-entry",
+        courseId: "2C",
+        day: "lunes" as const,
+        blockId: "b1",
+        subjectId: "sub-len",
+        teacherId: "t-len-1",
+        room: "Sala 206",
+      },
+    ],
+    teachers: withStaleGhostId.teachers.map((t) =>
+      t.id === "t-len-1"
+        ? { ...t, courseIds: [...t.courseIds, "2C"], homeroomCourseId: "2C" }
+        : t
+    ),
+  };
+  const editedGhost = updateCourseInSchoolData(withGhostRefs, {
+    id: "2C",
+    name: "2º Medio B",
+    grade: 2,
+    section: "B",
+    specialty: "plan_general",
+    room: "Sala 209",
+  });
+  assert.equal(editedGhost.ok, true);
+  if (!editedGhost.ok) return;
+  assert.equal(editedGhost.course.id, "2B");
+  assert.ok(editedGhost.data.requirements.some((r) => r.courseId === "2B"));
+  assert.ok(!editedGhost.data.requirements.some((r) => r.courseId === "2C"));
+  const movedEntry = editedGhost.data.entries.find((e) => e.id === "ghost-entry");
+  assert.equal(movedEntry?.courseId, "2B");
+  assert.equal(movedEntry?.room, "Sala 209");
+  const movedTeacher = editedGhost.data.teachers.find((t) => t.id === "t-len-1");
+  assert.equal(movedTeacher?.homeroomCourseId, "2B");
+  assert.ok(movedTeacher?.courseIds.includes("2B"));
+  assert.ok(!movedTeacher?.courseIds.includes("2C"));
+
+  // Now "2C" is free again for a fresh 2º Medio C
+  const fresh2C = addCourseToSchoolData(editedGhost.data, {
+    grade: 2,
+    section: "C",
+    specialty: "plan_general",
+    room: "Sala 207",
+  });
+  assert.equal(fresh2C.ok, true);
+  if (!fresh2C.ok) return;
+  assert.equal(fresh2C.course.id, "2C");
+
+  // Editing a course into an existing (grade, section) must fail
+  const collideEdit = updateCourseInSchoolData(fresh2C.data, {
+    ...fresh2C.course,
+    grade: 2,
+    section: "A",
+  });
+  assert.equal(collideEdit.ok, false);
+});
+
+test("normalizeSchoolData repairs malformed courses, deduplicates IDs/requirements, and migrateAddThirdYearParvulos avoids colliding with custom 3D", () => {
+  const seed = createInitialGuacoldaData();
+
+  const dirty = {
+    ...seed,
+    courses: [
+      { id: "1A", name: "1º Medio A", grade: 1, section: "A", specialty: "plan_general", room: "Sala 101" },
+      { id: "1A", name: "", grade: 99, section: "2°C", specialty: "gastronomia_cocina", room: "" },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-len", weeklyHours: 6 },
+      { courseId: "1A", subjectId: "sub-len", weeklyHours: 4 }, // duplicate
+      { courseId: "ORPHAN", subjectId: "sub-len", weeklyHours: 2 },
+    ],
+    entries: [
+      { id: "e-ok", courseId: "1A", day: "lunes", blockId: "b1", subjectId: "sub-len", teacherId: "t-len-1" },
+      { id: "e-orphan", courseId: "ORPHAN", day: "lunes", blockId: "b2", subjectId: "sub-len", teacherId: "t-len-1" },
+    ],
+    teachers: [
+      {
+        ...seed.teachers[0],
+        homeroomCourseId: "ORPHAN",
+      },
+    ],
+  };
+
+  const normalized = normalizeSchoolData(dirty);
+  assert.ok(normalized);
+  assert.equal(normalized.courses.length, 2);
+  assert.notEqual(normalized.courses[0].id, normalized.courses[1].id);
+  assert.equal(normalized.courses[1].grade, 1);
+  assert.equal(normalized.courses[1].section, "C");
+  assert.equal(normalized.courses[1].specialty, "plan_general");
+  assert.equal(normalized.courses[1].room, "Sala 101");
+  assert.equal(normalized.courses[1].name, "1º Medio C");
+  assert.equal(normalized.requirements.length, 1);
+  assert.equal(normalized.entries.length, 1);
+  assert.equal(normalized.teachers[0].homeroomCourseId, null);
+
+  // Pre-existing custom 3D of another specialty must not collide when adding 3º Medio Párvulos
+  const withoutParv3 = deleteCourseFromSchoolData(seed, "3D")!;
+  const withCustom3D = {
+    ...withoutParv3,
+    courses: [
+      ...withoutParv3.courses,
+      {
+        id: "3D",
+        name: "3º Medio D",
+        grade: 3 as const,
+        section: "D",
+        specialty: "atencion_enfermeria" as const,
+        room: "Sala 210",
+      },
+    ],
+  };
+  const migrated = migrateAddThirdYearParvulos(withCustom3D);
+  assert.equal(migrated.changed, true);
+  const ids = migrated.data.courses.map((c) => c.id);
+  assert.equal(new Set(ids).size, ids.length, "All course IDs must stay unique after migration");
+  const parvCourse = migrated.data.courses.find(
+    (c) => c.grade === 3 && c.specialty === "atencion_parvulos"
+  );
+  assert.ok(parvCourse);
+  assert.notEqual(parvCourse.id, "3D");
+  assert.equal(getCourseCoverageStats(migrated.data, parvCourse.id).totalRequired, 42);
+});
+
+test("sortCoursesByLevel orders courses by grade level and section letter in both directions", () => {
+  const unordered = [
+    { id: "1A", name: "1º Medio A", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+    { id: "2A", name: "2º Medio A", grade: 2 as const, section: "A", specialty: "plan_general" as const, room: "Sala 102" },
+    { id: "3B", name: "3º Medio B", grade: 3 as const, section: "B", specialty: "gastronomia_cocina" as const, room: "Sala 201" },
+    { id: "3C", name: "3º Medio C", grade: 3 as const, section: "C", specialty: "atencion_enfermeria" as const, room: "Sala 202" },
+    { id: "4A", name: "4º Medio A", grade: 4 as const, section: "A", specialty: "administracion_rrhh" as const, room: "Sala 203" },
+    { id: "4B", name: "4º Medio B", grade: 4 as const, section: "B", specialty: "gastronomia_cocina" as const, room: "Sala 204" },
+    { id: "4C", name: "4º Medio C", grade: 4 as const, section: "C", specialty: "atencion_enfermeria" as const, room: "Sala 205" },
+    { id: "4D", name: "4º Medio D", grade: 4 as const, section: "D", specialty: "atencion_parvulos" as const, room: "Sala 206" },
+    { id: "1B", name: "1º Medio B", grade: 1 as const, section: "B", specialty: "plan_general" as const, room: "Sala 103" },
+    { id: "1C", name: "1º Medio C", grade: 1 as const, section: "C", specialty: "plan_general" as const, room: "Sala 104" },
+    { id: "2B", name: "2º Medio B", grade: 2 as const, section: "B", specialty: "plan_general" as const, room: "Sala 105" },
+    { id: "2C", name: "2º Medio C", grade: 2 as const, section: "C", specialty: "plan_general" as const, room: "Sala 106" },
+    { id: "3D", name: "3º Medio D", grade: 3 as const, section: "D", specialty: "atencion_parvulos" as const, room: "Sala 207" },
+  ];
+
+  assert.deepEqual(
+    sortCoursesByLevel(unordered, "asc").map((c) => c.id),
+    ["1A", "1B", "1C", "2A", "2B", "2C", "3B", "3C", "3D", "4A", "4B", "4C", "4D"]
+  );
+  assert.deepEqual(
+    sortCoursesByLevel(unordered, "desc").map((c) => c.id),
+    ["4A", "4B", "4C", "4D", "3B", "3C", "3D", "2A", "2B", "2C", "1A", "1B", "1C"]
+  );
+});
+
 

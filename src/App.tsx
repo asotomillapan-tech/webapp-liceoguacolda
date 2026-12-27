@@ -18,7 +18,6 @@ import {
   Subject,
   Teacher,
   TimeBlock,
-  getAllowedSpecialtiesForGrade,
   getSubjectPlans,
 } from "./types/schedule";
 import {
@@ -36,10 +35,12 @@ import {
   saveSchoolData,
 } from "./utils/storage";
 import {
+  addCourseToSchoolData,
   autoGenerateSchedule,
   deleteCourseFromSchoolData,
   getClassBlocksForDay,
   getDefaultRoomForSubject,
+  updateCourseInSchoolData,
   validateFullSchedule,
 } from "./utils/schedulerRules";
 import { AppShell } from "./components/AppShell";
@@ -205,7 +206,7 @@ export default function App() {
   };
 
   const handleClearCourse = (courseId: string) => {
-    const course = data.courses.find((c) => c.id === courseId);
+    const course = dataRef.current.courses.find((c) => c.id === courseId);
     setData((prev) => ({
       ...prev,
       entries: prev.entries.filter((e) => e.courseId !== courseId),
@@ -379,115 +380,33 @@ export default function App() {
     }));
   };
 
-  const handleAddCourse = (course: Course): boolean => {
-    if (dataRef.current.courses.some((c) => c.id === course.id)) {
-      showNotice(`El curso ${course.name} ya existe en el establecimiento.`);
-      return false;
+  const handleAddCourse = (course: {
+    grade: Course["grade"];
+    section: string;
+    specialty: Course["specialty"];
+    room: string;
+  }): { ok: true; id: string } | { ok: false; error: string } => {
+    const result = addCourseToSchoolData(dataRef.current, course);
+    if (result.ok === false) {
+      showNotice(result.error);
+      return result;
     }
-    setData((prev) => {
-      if (prev.courses.some((c) => c.id === course.id)) return prev;
-      const baseReqs: CourseSubjectRequirement[] =
-        course.grade <= 2
-          ? [
-              { courseId: course.id, subjectId: "sub-len", weeklyHours: 6 },
-              { courseId: course.id, subjectId: "sub-map", weeklyHours: 5 },
-              { courseId: course.id, subjectId: "sub-ing", weeklyHours: 3 },
-              { courseId: course.id, subjectId: "sub-mat", weeklyHours: 6 },
-              { courseId: course.id, subjectId: "sub-his", weeklyHours: 4 },
-              { courseId: course.id, subjectId: "sub-bio", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-fis", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-qui", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-tec", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-alf", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-art", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-efi", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-rel", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-cco", weeklyHours: 2 },
-            ]
-          : [
-              { courseId: course.id, subjectId: "sub-len", weeklyHours: 3 },
-              { courseId: course.id, subjectId: "sub-map", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-ing", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-mat", weeklyHours: 3 },
-              { courseId: course.id, subjectId: "sub-ciu", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-fil", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-ccp", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-efi", weeklyHours: 2 },
-              { courseId: course.id, subjectId: "sub-rel", weeklyHours: 1 },
-              { courseId: course.id, subjectId: "sub-ccu", weeklyHours: 1 },
-            ];
-      return {
-        ...prev,
-        courses: [...prev.courses, course],
-        requirements: [...prev.requirements, ...baseReqs],
-      };
-    });
-    showNotice(`Curso ${course.name} creado con plan base oficial.`);
-    return true;
+    setData(result.data);
+    showNotice(`Curso ${result.course.name} creado con plan base oficial.`);
+    return { ok: true, id: result.course.id };
   };
 
-  const handleUpdateCourse = (updated: Course) => {
-    setData((prev) => {
-      const prevCourse = prev.courses.find((c) => c.id === updated.id);
-      if (!prevCourse) return prev;
-
-      const allowed = getAllowedSpecialtiesForGrade(updated.grade);
-      const normalizedSpecialty = allowed.includes(updated.specialty)
-        ? updated.specialty
-        : allowed[0];
-      const normalizedSection =
-        updated.section.trim().toUpperCase() || prevCourse.section;
-      const normalizedRoom = updated.room.trim() || prevCourse.room;
-      const normalizedCourse: Course = {
-        ...updated,
-        section: normalizedSection,
-        specialty: normalizedSpecialty,
-        room: normalizedRoom,
-        name: `${updated.grade}º Medio ${normalizedSection}`,
-      };
-
-      const prevConsejo = prevCourse.grade <= 2 ? "sub-cco" : "sub-ccu";
-      const nextConsejo = normalizedCourse.grade <= 2 ? "sub-cco" : "sub-ccu";
-      const gradeSwitchedJefatura = prevConsejo !== nextConsejo;
-
-      const nextRequirements = prev.requirements.map((r) => {
-        if (
-          r.courseId === normalizedCourse.id &&
-          gradeSwitchedJefatura &&
-          r.subjectId === prevConsejo
-        ) {
-          return { ...r, subjectId: nextConsejo };
-        }
-        return r;
-      });
-
-      const nextEntries = prev.entries.map((e) => {
-        if (e.courseId !== normalizedCourse.id) return e;
-        const nextSubjId =
-          gradeSwitchedJefatura && e.subjectId === prevConsejo
-            ? nextConsejo
-            : e.subjectId;
-        const nextEntryRoom =
-          e.room === prevCourse.room ? normalizedRoom : e.room;
-        return {
-          ...e,
-          subjectId: nextSubjId,
-          room: nextEntryRoom,
-        };
-      });
-
-      return {
-        ...prev,
-        courses: prev.courses.map((c) =>
-          c.id === normalizedCourse.id ? normalizedCourse : c
-        ),
-        requirements: nextRequirements,
-        entries: nextEntries,
-      };
-    });
-    showNotice(
-      `Datos de ${updated.grade}º Medio ${updated.section.trim().toUpperCase()} actualizados.`
-    );
+  const handleUpdateCourse = (
+    updated: Course
+  ): { ok: true; id: string } | { ok: false; error: string } => {
+    const result = updateCourseInSchoolData(dataRef.current, updated);
+    if (result.ok === false) {
+      showNotice(result.error);
+      return result;
+    }
+    setData(result.data);
+    showNotice(`Datos de ${result.course.name} actualizados.`);
+    return { ok: true, id: result.course.id };
   };
 
   const handleDeleteCourse = (courseId: string): boolean => {

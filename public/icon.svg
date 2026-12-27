@@ -1,46 +1,60 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Horarios Guacolda — Liceo Intercultural Técnico Profesional Guacolda">
+  <defs>
+    <clipPath id="icon-kultrun-head-clip">
+      <ellipse cx="200" cy="312" rx="85" ry="22.5" />
+    </clipPath>
+  </defs>
   <rect width="512" height="512" rx="108" fill="#A5000E" />
-  <g transform="translate(56, 28) scale(1)">
-    <defs>
-      <clipPath id="icon-kultrun-clip">
-        <ellipse cx="200" cy="312" rx="84" ry="22.5" />
-      </clipPath>
-    </defs>
-    <path d="M 34 32 H 366 V 306 C 366 382 296 426 200 426 C 104 426 34 382 34 306 Z" fill="#A5000E" stroke="#FFFFFF" stroke-width="6" stroke-linejoin="miter" />
-    <path d="M 67 52 H 85 V 68 H 100 V 85 H 85 V 142 H 67 V 85 H 52 V 68 H 67 Z" fill="#A5000E" stroke="#FFFFFF" stroke-width="4.5" stroke-linejoin="miter" />
-    <g fill="#A5000E" stroke="#FFFFFF" stroke-width="4.2" stroke-linejoin="miter">
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(76, 176)" />
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(76, 228)" />
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(76, 280)" />
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(76, 332)" />
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(324, 70)" />
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(324, 122)" />
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(324, 176)" />
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(324, 228)" />
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(324, 280)" />
-      <path d="M -6 -16.5 H 6 V -6 H 16.5 V 6 H 6 V 16.5 H -6 V 6 H -16.5 V -6 H -6 Z" transform="translate(324, 332)" />
+  <g transform="translate(44, 13.26) scale(1.06)">
+    <path d="M 34 32 H 366 V 306 C 366 382 296 426 200 426 C 104 426 34 382 34 306 Z" fill="#A5000E" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="miter" />
+    <path d="M 63.5 52 H 80.5 V 68 H 95 V 84 H 80.5 V 142 H 63.5 V 84 H 49 V 68 H 63.5 Z" fill="#A5000E" stroke="#FFFFFF" stroke-width="3.6" stroke-linejoin="miter" />
+    <g fill="#A5000E" stroke="#FFFFFF" stroke-width="3.5" stroke-linejoin="miter">
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(72, 176)" />
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(72, 228)" />
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(72, 280)" />
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(72, 332)" />
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(328, 70)" />
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(328, 122)" />
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(328, 176)" />
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(328, 228)" />
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(328, 280)" />
+      <path d="M -5.5 -15 H 5.5 V -5.5 H 15 V 5.5 H 5.5 V 15 H -5.5 V 5.5 H -15 V -5.5 H -5.5 Z" transform="translate(328, 332)" />
     </g>
-    <text x="200" y="185" text-anchor="middle" fill="#FFFFFF" font-family="Georgia, serif" font-size="36" font-weight="700">GUACOLDA</text>
-    <g stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round">
-      <line x1="200" y1="274" x2="200" y2="205" />
-      <line x1="183" y1="276" x2="161" y2="218" />
-      <line x1="217" y1="276" x2="239" y2="218" />
-      <line x1="158" y1="282" x2="128" y2="235" />
-      <line x1="242" y1="282" x2="272" y2="235" />
-      <line x1="133" y1="291" x2="111" y2="265" />
-      <line x1="267" y1="291" x2="289" y2="265" />
+    <g fill="#FFFFFF" text-anchor="middle" font-family="'Plus Jakarta Sans', 'DM Sans', 'Liberation Sans', 'DejaVu Sans', Arial, sans-serif">
+      <text x="200" y="115" font-size="19.5" font-weight="700" letter-spacing="0.3" transform="translate(200, 0) scale(0.75, 1.08) translate(-200, 0)">LICEO INTERCULTURAL</text>
+      <text x="200" y="141" font-size="19.5" font-weight="700" letter-spacing="0.3" transform="translate(200, 0) scale(0.75, 1.08) translate(-200, 0)">TÉCNICO PROFESIONAL</text>
+    </g>
+    <text x="200" y="184" text-anchor="middle" fill="#FFFFFF" font-family="Georgia, 'Liberation Serif', 'DejaVu Serif', 'Times New Roman', serif" font-size="33" font-weight="700" letter-spacing="0.6" transform="translate(200, 0) scale(0.9, 1.02) translate(-200, 0)">GUACOLDA</text>
+    <g stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" fill="none">
+      <line x1="200" y1="274" x2="200" y2="202" />
+      <line x1="183" y1="276" x2="161" y2="216" />
+      <line x1="217" y1="276" x2="239" y2="216" />
+      <line x1="158" y1="282" x2="129" y2="234" />
+      <line x1="242" y1="282" x2="271" y2="234" />
+      <line x1="133" y1="291" x2="112" y2="266" />
+      <line x1="267" y1="291" x2="288" y2="266" />
     </g>
     <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M 114 312 C 122 361 154 373 200 373 C 246 373 278 361 286 312" fill="#A5000E" stroke-width="4.5" />
-      <path d="M 124 340 Q 138 325 150 343 Q 163 361 175 343 Q 188 325 200 344 Q 212 361 225 343 Q 237 325 250 343 Q 262 361 276 340" stroke-width="4" />
-      <ellipse cx="200" cy="312" rx="86" ry="23.5" fill="#A5000E" stroke-width="4.5" />
-      <g clip-path="url(#icon-kultrun-clip)" stroke-width="3.2">
-        <line x1="115" y1="312" x2="285" y2="312" />
+      <path d="M 113 312 C 122 364 155 375 200 375 C 245 375 278 364 287 312" fill="#A5000E" stroke-width="4" />
+      <path d="M 123 342 Q 137 327 150 347 Q 163 367 175 347 Q 188 327 200 348 Q 212 367 225 347 Q 237 327 250 347 Q 263 367 277 342" stroke-width="3.6" />
+      <ellipse cx="200" cy="312" rx="87" ry="23.5" fill="#A5000E" stroke-width="4" />
+      <g clip-path="url(#icon-kultrun-head-clip)" stroke-width="2.9">
+        <line x1="114" y1="312" x2="286" y2="312" />
         <line x1="200" y1="288" x2="200" y2="336" />
         <path d="M 134 298 Q 148 312 134 326" />
         <path d="M 266 298 Q 252 312 266 326" />
+        <path d="M 186 294 Q 200 301 214 294" />
+        <path d="M 186 330 Q 200 323 214 330" />
+        <path d="M 164 294 Q 178 303 189 311" />
+        <path d="M 236 294 Q 222 303 211 311" />
+        <path d="M 164 330 Q 178 321 189 313" />
+        <path d="M 236 330 Q 222 321 211 313" />
+        <circle cx="182" cy="306" r="2.6" fill="#A5000E" stroke-width="2.2" />
+        <path d="M 218 303 Q 224 306 218 309" stroke-width="2.2" />
+        <circle cx="222" cy="321" r="2.4" fill="#A5000E" stroke-width="2.2" />
+        <path d="M 176 321 L 182 319 L 179 324" stroke-width="2.2" />
       </g>
     </g>
-    <text x="200" y="405" text-anchor="middle" fill="#FFFFFF" font-family="sans-serif" font-size="22" font-weight="800" letter-spacing="1.5">CHOLCHOL</text>
+    <text x="200" y="405" text-anchor="middle" fill="#FFFFFF" font-family="'Plus Jakarta Sans', 'DM Sans', 'Liberation Sans', 'DejaVu Sans', Arial, sans-serif" font-size="21" font-weight="800" letter-spacing="1.6">CHOLCHOL</text>
   </g>
 </svg>

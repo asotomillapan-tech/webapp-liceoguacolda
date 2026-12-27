@@ -8,11 +8,13 @@ import {
   SPECIALTY_WORKSHOP_LABELS,
   ScheduleEntry,
   SchoolData,
+  SpecialtyType,
   Subject,
   TP_SPECIALTIES,
   Teacher,
   TimeBlock,
   TpSpecialtyType,
+  getAllowedSpecialtiesForGrade,
   getSubjectPlans,
   subjectMatchesPlan,
 } from "../types/schedule";
@@ -1862,6 +1864,299 @@ export function autoGenerateSchedule(
     entries: workingEntries,
     unplacedCount,
     placedCount,
+  };
+}
+
+/**
+ * Sanitizes a user-entered course section label (e.g. "c", " 2°C ", "2º c", "B")
+ * into a clean uppercase section letter/code (e.g. "C", "B").
+ */
+export function normalizeCourseSection(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/^[1-4]\s*[º°]?\s*(?:MEDIO\s*)?/, "")
+    .replace(/[^A-ZÑ0-9]/g, "");
+  return cleaned.slice(0, 2);
+}
+
+export function findCourseByGradeAndSection(
+  courses: Course[],
+  grade: Course["grade"],
+  section: string,
+  excludeCourseId?: string
+): Course | undefined {
+  const normalizedSec = normalizeCourseSection(section);
+  if (!normalizedSec) return undefined;
+  return courses.find(
+    (c) =>
+      c.id !== excludeCourseId &&
+      c.grade === grade &&
+      normalizeCourseSection(c.section || "") === normalizedSec
+  );
+}
+
+export function generateUniqueCourseId(
+  courses: Course[],
+  grade: Course["grade"],
+  section: string
+): string {
+  const normalizedSec = normalizeCourseSection(section) || "A";
+  const baseId = `${grade}${normalizedSec}`;
+  const usedIds = new Set(courses.map((c) => c.id));
+  if (!usedIds.has(baseId)) return baseId;
+  let suffix = 2;
+  while (usedIds.has(`${baseId}-${suffix}`)) {
+    suffix++;
+  }
+  return `${baseId}-${suffix}`;
+}
+
+export function getNextAvailableSectionForGrade(
+  courses: Course[],
+  grade: Course["grade"]
+): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const used = new Set(
+    courses
+      .filter((c) => c.grade === grade)
+      .map((c) => normalizeCourseSection(c.section || ""))
+  );
+  for (const ch of alphabet) {
+    if (!used.has(ch)) return ch;
+  }
+  return "A";
+}
+
+/**
+ * Returns a new array of courses sorted by grade level (1º–4º or 4º–1º)
+ * and then alphabetically by normalized section letter.
+ */
+export function sortCoursesByLevel(
+  courses: Course[],
+  direction: "asc" | "desc" = "asc"
+): Course[] {
+  const factor = direction === "asc" ? 1 : -1;
+  return [...courses].sort((a, b) => {
+    if (a.grade !== b.grade) {
+      return (a.grade - b.grade) * factor;
+    }
+    const secA = normalizeCourseSection(a.section || "") || a.section;
+    const secB = normalizeCourseSection(b.section || "") || b.section;
+    const secCmp = secA.localeCompare(secB, "es", { numeric: true });
+    if (secCmp !== 0) return secCmp;
+    return a.name.localeCompare(b.name, "es", { numeric: true });
+  });
+}
+
+/**
+ * Adds a new course to SchoolData using semantic (grade, section) duplicate detection
+ * rather than relying solely on course.id (prevents ghost collisions from previously edited courses).
+ */
+export function addCourseToSchoolData(
+  data: SchoolData,
+  input: {
+    grade: Course["grade"];
+    section: string;
+    specialty: SpecialtyType;
+    room: string;
+  }
+): { ok: true; data: SchoolData; course: Course } | { ok: false; error: string } {
+  const section = normalizeCourseSection(input.section);
+  if (!section) {
+    return {
+      ok: false,
+      error: "Ingresa la letra o sección del curso (ej. A, B, C).",
+    };
+  }
+
+  const duplicate = findCourseByGradeAndSection(data.courses, input.grade, section);
+  if (duplicate) {
+    return {
+      ok: false,
+      error: `El curso ${input.grade}º Medio ${section} ya existe en el establecimiento.`,
+    };
+  }
+
+  const allowed = getAllowedSpecialtiesForGrade(input.grade);
+  const specialty: SpecialtyType = allowed.includes(input.specialty)
+    ? input.specialty
+    : allowed[0];
+
+  const id = generateUniqueCourseId(data.courses, input.grade, section);
+  const course: Course = {
+    id,
+    name: `${input.grade}º Medio ${section}`,
+    grade: input.grade,
+    section,
+    specialty,
+    room: input.room.trim() || `Sala ${input.grade}07`,
+  };
+
+  const existingSubjectIds = new Set(data.subjects.map((s) => s.id));
+  const rawBaseReqs =
+    course.grade <= 2
+      ? [
+          { courseId: course.id, subjectId: "sub-len", weeklyHours: 6 },
+          { courseId: course.id, subjectId: "sub-map", weeklyHours: 5 },
+          { courseId: course.id, subjectId: "sub-ing", weeklyHours: 3 },
+          { courseId: course.id, subjectId: "sub-mat", weeklyHours: 6 },
+          { courseId: course.id, subjectId: "sub-his", weeklyHours: 4 },
+          { courseId: course.id, subjectId: "sub-bio", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-fis", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-qui", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-tec", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-alf", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-art", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-efi", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-rel", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-cco", weeklyHours: 2 },
+        ]
+      : [
+          { courseId: course.id, subjectId: "sub-len", weeklyHours: 3 },
+          { courseId: course.id, subjectId: "sub-map", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-ing", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-mat", weeklyHours: 3 },
+          { courseId: course.id, subjectId: "sub-ciu", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-fil", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-ccp", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-efi", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-rel", weeklyHours: 1 },
+          { courseId: course.id, subjectId: "sub-ccu", weeklyHours: 1 },
+        ];
+
+  const baseReqs = rawBaseReqs.filter((r) => existingSubjectIds.has(r.subjectId));
+
+  return {
+    ok: true,
+    course,
+    data: {
+      ...data,
+      courses: sortCoursesByLevel([...data.courses, course], "asc"),
+      requirements: [...data.requirements, ...baseReqs],
+    },
+  };
+}
+
+/**
+ * Updates an existing course, validates against duplicate (grade, section),
+ * and keeps course.id synchronized across requirements, entries, and teachers
+ * whenever grade or section changes so old IDs never block new courses.
+ */
+export function updateCourseInSchoolData(
+  data: SchoolData,
+  updated: Course
+): { ok: true; data: SchoolData; course: Course } | { ok: false; error: string } {
+  const prevCourse = data.courses.find((c) => c.id === updated.id);
+  if (!prevCourse) {
+    return { ok: false, error: "No se encontró el curso a actualizar." };
+  }
+
+  const normalizedSection = normalizeCourseSection(updated.section);
+  if (!normalizedSection) {
+    return {
+      ok: false,
+      error: "Ingresa la letra o sección del curso (ej. A, B, C).",
+    };
+  }
+
+  const duplicate = findCourseByGradeAndSection(
+    data.courses,
+    updated.grade,
+    normalizedSection,
+    prevCourse.id
+  );
+  if (duplicate) {
+    return {
+      ok: false,
+      error: `Ya existe el curso ${updated.grade}º Medio ${normalizedSection} en el establecimiento.`,
+    };
+  }
+
+  const allowed = getAllowedSpecialtiesForGrade(updated.grade);
+  const normalizedSpecialty: SpecialtyType = allowed.includes(updated.specialty)
+    ? updated.specialty
+    : allowed[0];
+  const normalizedRoom = updated.room.trim() || prevCourse.room;
+
+  const preferredNextId = `${updated.grade}${normalizedSection}`;
+  const otherIds = new Set(
+    data.courses.filter((c) => c.id !== prevCourse.id).map((c) => c.id)
+  );
+  const nextId =
+    preferredNextId === prevCourse.id || !otherIds.has(preferredNextId)
+      ? preferredNextId
+      : generateUniqueCourseId(
+          data.courses.filter((c) => c.id !== prevCourse.id),
+          updated.grade,
+          normalizedSection
+        );
+
+  const idChanged = nextId !== prevCourse.id;
+  const normalizedCourse: Course = {
+    ...updated,
+    id: nextId,
+    section: normalizedSection,
+    specialty: normalizedSpecialty,
+    room: normalizedRoom,
+    name: `${updated.grade}º Medio ${normalizedSection}`,
+  };
+
+  const prevConsejo = prevCourse.grade <= 2 ? "sub-cco" : "sub-ccu";
+  const nextConsejo = normalizedCourse.grade <= 2 ? "sub-cco" : "sub-ccu";
+  const gradeSwitchedJefatura = prevConsejo !== nextConsejo;
+
+  const nextRequirements = data.requirements.map((r) => {
+    if (r.courseId !== prevCourse.id) return r;
+    const nextSubjId =
+      gradeSwitchedJefatura && r.subjectId === prevConsejo
+        ? nextConsejo
+        : r.subjectId;
+    return { ...r, courseId: nextId, subjectId: nextSubjId };
+  });
+
+  const nextEntries = data.entries.map((e) => {
+    if (e.courseId !== prevCourse.id) return e;
+    const nextSubjId =
+      gradeSwitchedJefatura && e.subjectId === prevConsejo
+        ? nextConsejo
+        : e.subjectId;
+    const nextEntryRoom =
+      e.room === prevCourse.room ? normalizedRoom : e.room;
+    return {
+      ...e,
+      courseId: nextId,
+      subjectId: nextSubjId,
+      room: nextEntryRoom,
+    };
+  });
+
+  const nextTeachers = idChanged
+    ? data.teachers.map((t) => ({
+        ...t,
+        homeroomCourseId:
+          t.homeroomCourseId === prevCourse.id ? nextId : t.homeroomCourseId,
+        courseIds: (t.courseIds ?? []).map((cid) =>
+          cid === prevCourse.id ? nextId : cid
+        ),
+      }))
+    : data.teachers;
+
+  return {
+    ok: true,
+    course: normalizedCourse,
+    data: {
+      ...data,
+      courses: sortCoursesByLevel(
+        data.courses.map((c) =>
+          c.id === prevCourse.id ? normalizedCourse : c
+        ),
+        "asc"
+      ),
+      requirements: nextRequirements,
+      entries: nextEntries,
+      teachers: nextTeachers,
+    },
   };
 }
 

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Pencil, Plus, Trash2, X } from "lucide-react";
+import { ArrowUpDown, Pencil, Plus, Trash2, X } from "lucide-react";
 import {
   ASSIGNABLE_SUBJECT_PLANS,
   Course,
@@ -17,7 +17,16 @@ import {
   isSpecialtySubject,
   subjectMatchesPlan,
 } from "../types/schedule";
-import { isTeacherAssignedToCourse } from "../utils/schedulerRules";
+import {
+  getNextAvailableSectionForGrade,
+  isTeacherAssignedToCourse,
+  normalizeCourseSection,
+  sortCoursesByLevel,
+} from "../utils/schedulerRules";
+
+type CourseActionResult =
+  | { ok: true; id: string }
+  | { ok: false; error: string };
 
 interface SubjectsViewProps {
   data: SchoolData;
@@ -29,8 +38,13 @@ interface SubjectsViewProps {
   onDeleteSubject: (subjectId: string) => void;
   onUpdateRequirement: (req: CourseSubjectRequirement) => void;
   onRemoveRequirement: (courseId: string, subjectId: string) => void;
-  onAddCourse: (course: Course) => boolean | void;
-  onUpdateCourse: (course: Course) => void;
+  onAddCourse: (course: {
+    grade: Course["grade"];
+    section: string;
+    specialty: SpecialtyType;
+    room: string;
+  }) => CourseActionResult;
+  onUpdateCourse: (course: Course) => CourseActionResult;
   onDeleteCourse: (courseId: string) => boolean | void;
 }
 
@@ -84,6 +98,10 @@ export function SubjectsView({
     data.courses[0]?.id ?? ""
   );
   const [planFilter, setPlanFilter] = useState<"all" | SubjectPlanType>("all");
+  const [courseLevelFilter, setCourseLevelFilter] = useState<
+    "all" | Course["grade"]
+  >("all");
+  const [courseSortOrder, setCourseSortOrder] = useState<"asc" | "desc">("asc");
 
   // New / Edit subject form state
   const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null);
@@ -104,21 +122,58 @@ export function SubjectsView({
 
   // Add course state
   const [showAddCourse, setShowAddCourse] = useState(false);
-  const [newCourseGrade, setNewCourseGrade] = useState<1 | 2 | 3 | 4>(3);
-  const [newCourseSection, setNewCourseSection] = useState("C");
+  const [newCourseGrade, setNewCourseGrade] = useState<1 | 2 | 3 | 4>(2);
+  const [newCourseSection, setNewCourseSection] = useState(() =>
+    getNextAvailableSectionForGrade(data.courses, 2)
+  );
   const [newCourseSpecialty, setNewCourseSpecialty] =
-    useState<SpecialtyType>("gastronomia_cocina");
+    useState<SpecialtyType>("plan_general");
   const [newCourseRoom, setNewCourseRoom] = useState("Sala 207");
+  const [addCourseError, setAddCourseError] = useState("");
 
   // Edit existing course state
   const [editingCourse, setEditingCourse] = useState<Course | null>(null);
+  const [editCourseError, setEditCourseError] = useState("");
   const [confirmDeleteCourse, setConfirmDeleteCourse] = useState(false);
   const [confirmDeleteSubjectId, setConfirmDeleteSubjectId] = useState<
     string | null
   >(null);
 
+  const sortedCourses = useMemo(
+    () => sortCoursesByLevel(data.courses, courseSortOrder),
+    [data.courses, courseSortOrder]
+  );
+
+  const availableGrades = useMemo(() => {
+    const grades = Array.from(new Set(sortedCourses.map((c) => c.grade)));
+    return grades;
+  }, [sortedCourses]);
+
+  const visibleCourses = useMemo(
+    () =>
+      courseLevelFilter === "all"
+        ? sortedCourses
+        : sortedCourses.filter((c) => c.grade === courseLevelFilter),
+    [sortedCourses, courseLevelFilter]
+  );
+
+  const groupedCoursesByGrade = useMemo(() => {
+    const groups: { grade: Course["grade"]; courses: Course[] }[] = [];
+    for (const course of visibleCourses) {
+      const last = groups[groups.length - 1];
+      if (last && last.grade === course.grade) {
+        last.courses.push(course);
+      } else {
+        groups.push({ grade: course.grade, courses: [course] });
+      }
+    }
+    return groups;
+  }, [visibleCourses]);
+
   const selectedCourse =
-    data.courses.find((c) => c.id === selectedCourseId) ?? data.courses[0];
+    visibleCourses.find((c) => c.id === selectedCourseId) ??
+    data.courses.find((c) => c.id === selectedCourseId) ??
+    sortedCourses[0];
 
   const courseReqs = useMemo(() => {
     if (!selectedCourse) return [];
@@ -256,41 +311,69 @@ export function SubjectsView({
 
   const handleCreateCourse = (e: React.FormEvent) => {
     e.preventDefault();
-    const sec = newCourseSection.trim().toUpperCase() || "C";
-    const id = `${newCourseGrade}${sec}`;
+    const sec = normalizeCourseSection(newCourseSection);
+    if (!sec) {
+      setAddCourseError("Ingresa la letra o sección del curso (ej. A, B, C).");
+      return;
+    }
     const allowed = getAllowedSpecialtiesForGrade(newCourseGrade);
     const specialty: SpecialtyType = allowed.includes(newCourseSpecialty)
       ? newCourseSpecialty
       : allowed[0];
-    const created = onAddCourse({
-      id,
-      name: `${newCourseGrade}º Medio ${sec}`,
+    const result = onAddCourse({
       grade: newCourseGrade,
       section: sec,
       specialty,
       room: newCourseRoom.trim() || `Sala ${newCourseGrade}07`,
     });
-    if (created === false) return;
-    setSelectedCourseId(id);
+    if (!result.ok) {
+      setAddCourseError(result.error);
+      return;
+    }
+    setAddCourseError("");
+    setSelectedCourseId(result.id);
     setShowAddCourse(false);
+    const nextCourses = [
+      ...data.courses,
+      {
+        id: result.id,
+        name: `${newCourseGrade}º Medio ${sec}`,
+        grade: newCourseGrade,
+        section: sec,
+        specialty,
+        room: newCourseRoom.trim() || `Sala ${newCourseGrade}07`,
+      },
+    ];
+    setNewCourseSection(
+      getNextAvailableSectionForGrade(nextCourses, newCourseGrade)
+    );
   };
 
   const handleSaveEditedCourse = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCourse) return;
-    const sec = editingCourse.section.trim().toUpperCase();
-    if (!sec) return;
+    const sec = normalizeCourseSection(editingCourse.section);
+    if (!sec) {
+      setEditCourseError("Ingresa la letra o sección del curso (ej. A, B, C).");
+      return;
+    }
     const allowed = getAllowedSpecialtiesForGrade(editingCourse.grade);
     const specialty = allowed.includes(editingCourse.specialty)
       ? editingCourse.specialty
       : allowed[0];
-    onUpdateCourse({
+    const result = onUpdateCourse({
       ...editingCourse,
       section: sec,
       specialty,
       name: `${editingCourse.grade}º Medio ${sec}`,
       room: editingCourse.room.trim() || `Sala ${editingCourse.grade}01`,
     });
+    if (!result.ok) {
+      setEditCourseError(result.error);
+      return;
+    }
+    setEditCourseError("");
+    setSelectedCourseId(result.id);
     setEditingCourse(null);
   };
 
@@ -363,7 +446,16 @@ export function SubjectsView({
             type="button"
             onClick={() => {
               setEditingCourse(null);
-              setShowAddCourse((v) => !v);
+              setEditCourseError("");
+              setAddCourseError("");
+              setShowAddCourse((v) => {
+                if (!v) {
+                  setNewCourseSection(
+                    getNextAvailableSectionForGrade(data.courses, newCourseGrade)
+                  );
+                }
+                return !v;
+              });
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 whitespace-nowrap"
           >
@@ -376,109 +468,138 @@ export function SubjectsView({
       {subTab === "curriculum" && showAddCourse && (
         <form
           onSubmit={handleCreateCourse}
-          className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-3"
         >
-          <div>
-            <label
-              htmlFor="new-course-grade"
-              className="block text-xs font-semibold text-slate-700 mb-1"
+          {addCourseError && (
+            <p
+              role="alert"
+              className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2"
             >
-              Nivel
-            </label>
-            <select
-              id="new-course-grade"
-              value={newCourseGrade}
-              onChange={(e) => {
-                const nextGrade = Number(e.target.value) as 1 | 2 | 3 | 4;
-                setNewCourseGrade(nextGrade);
-                const allowed = getAllowedSpecialtiesForGrade(nextGrade);
-                if (!allowed.includes(newCourseSpecialty)) {
-                  setNewCourseSpecialty(allowed[0]);
+              {addCourseError}
+            </p>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+            <div>
+              <label
+                htmlFor="new-course-grade"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Nivel
+              </label>
+              <select
+                id="new-course-grade"
+                value={newCourseGrade}
+                onChange={(e) => {
+                  const nextGrade = Number(e.target.value) as 1 | 2 | 3 | 4;
+                  setNewCourseGrade(nextGrade);
+                  setAddCourseError("");
+                  const allowed = getAllowedSpecialtiesForGrade(nextGrade);
+                  if (!allowed.includes(newCourseSpecialty)) {
+                    setNewCourseSpecialty(allowed[0]);
+                  }
+                  setNewCourseSection(
+                    getNextAvailableSectionForGrade(data.courses, nextGrade)
+                  );
+                }}
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+              >
+                <option value={1}>1º Medio</option>
+                <option value={2}>2º Medio</option>
+                <option value={3}>3º Medio</option>
+                <option value={4}>4º Medio</option>
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="new-course-section"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Letra
+              </label>
+              <input
+                id="new-course-section"
+                type="text"
+                maxLength={6}
+                placeholder="Ej. C"
+                value={newCourseSection}
+                onChange={(e) => {
+                  setNewCourseSection(e.target.value);
+                  if (addCourseError) setAddCourseError("");
+                }}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 uppercase"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="new-course-specialty"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Especialidad TP ({newCourseGrade <= 2 ? "General" : `${newCourseGrade}º Medio`})
+              </label>
+              <select
+                id="new-course-specialty"
+                disabled={newCourseGrade <= 2}
+                value={
+                  getAllowedSpecialtiesForGrade(newCourseGrade).includes(
+                    newCourseSpecialty
+                  )
+                    ? newCourseSpecialty
+                    : getAllowedSpecialtiesForGrade(newCourseGrade)[0]
                 }
-              }}
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
-            >
-              <option value={1}>1º Medio</option>
-              <option value={2}>2º Medio</option>
-              <option value={3}>3º Medio</option>
-              <option value={4}>4º Medio</option>
-            </select>
+                onChange={(e) =>
+                  setNewCourseSpecialty(e.target.value as SpecialtyType)
+                }
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100"
+              >
+                {getAllowedSpecialtiesForGrade(newCourseGrade).map((spec) => (
+                  <option key={spec} value={spec}>
+                    {SPECIALTY_LABELS[spec]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="new-course-room"
+                className="block text-xs font-semibold text-slate-700 mb-1"
+              >
+                Sala base
+              </label>
+              <input
+                id="new-course-room"
+                type="text"
+                value={newCourseRoom}
+                onChange={(e) => setNewCourseRoom(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="flex-1 px-3 py-2 text-xs font-semibold text-white bg-[#111318] rounded-xl hover:bg-[#262932]"
+              >
+                Crear
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddCourseError("");
+                  setShowAddCourse(false);
+                }}
+                className="px-3 py-2 text-xs font-medium text-slate-600 border border-slate-300 rounded-md hover:bg-slate-50"
+              >
+                Cerrar
+              </button>
+            </div>
           </div>
-          <div>
-            <label
-              htmlFor="new-course-section"
-              className="block text-xs font-semibold text-slate-700 mb-1"
-            >
-              Letra
-            </label>
-            <input
-              id="new-course-section"
-              type="text"
-              maxLength={2}
-              value={newCourseSection}
-              onChange={(e) => setNewCourseSection(e.target.value)}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 uppercase"
-            />
-          </div>
-          <div>
-            <label
-              htmlFor="new-course-specialty"
-              className="block text-xs font-semibold text-slate-700 mb-1"
-            >
-              Especialidad TP ({newCourseGrade === 3 ? "solo 3º" : newCourseGrade === 4 ? "4º Medio" : "General"})
-            </label>
-            <select
-              id="new-course-specialty"
-              disabled={newCourseGrade <= 2}
-              value={
-                getAllowedSpecialtiesForGrade(newCourseGrade).includes(
-                  newCourseSpecialty
-                )
-                  ? newCourseSpecialty
-                  : getAllowedSpecialtiesForGrade(newCourseGrade)[0]
-              }
-              onChange={(e) =>
-                setNewCourseSpecialty(e.target.value as SpecialtyType)
-              }
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100"
-            >
-              {getAllowedSpecialtiesForGrade(newCourseGrade).map((spec) => (
-                <option key={spec} value={spec}>
-                  {SPECIALTY_LABELS[spec]}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label
-              htmlFor="new-course-room"
-              className="block text-xs font-semibold text-slate-700 mb-1"
-            >
-              Sala base
-            </label>
-            <input
-              id="new-course-room"
-              type="text"
-              value={newCourseRoom}
-              onChange={(e) => setNewCourseRoom(e.target.value)}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900"
-            />
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="submit"
-              className="flex-1 px-3 py-2 text-xs font-semibold text-white bg-[#111318] rounded-xl hover:bg-[#262932]"
-            >
-              Crear
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAddCourse(false)}
-              className="px-3 py-2 text-xs font-medium text-slate-600 border border-slate-300 rounded-md hover:bg-slate-50"
-            >
-              Cerrar
-            </button>
-          </div>
+          {normalizeCourseSection(newCourseSection) && (
+            <p className="text-[11px] text-slate-500">
+              Se creará:{" "}
+              <strong className="font-semibold text-slate-800">
+                {newCourseGrade}º Medio {normalizeCourseSection(newCourseSection)}
+              </strong>
+            </p>
+          )}
         </form>
       )}
 
@@ -486,42 +607,141 @@ export function SubjectsView({
         <div className="space-y-4">
           {/* Course Selector Strip */}
           <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {data.courses.map((course) => {
-                  const active = course.id === selectedCourse.id;
-                  return (
-                    <button
-                      key={course.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedCourseId(course.id);
-                        setEditingCourse(null);
-                        setConfirmDeleteCourse(false);
-                      }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
-                        active
-                          ? "bg-[#111318] text-white border-[#111318]"
-                          : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-                      }`}
-                    >
-                      {course.name}
-                    </button>
-                  );
-                })}
+            {/* Level filter & sort controls */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div
+                role="tablist"
+                aria-label="Filtrar cursos por nivel"
+                className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-md"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={courseLevelFilter === "all"}
+                  onClick={() => setCourseLevelFilter("all")}
+                  className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap ${
+                    courseLevelFilter === "all"
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Todos ({sortedCourses.length})
+                </button>
+                {([1, 2, 3, 4] as Course["grade"][])
+                  .filter((g) => availableGrades.includes(g))
+                  .map((grade) => {
+                    const count = sortedCourses.filter(
+                      (c) => c.grade === grade
+                    ).length;
+                    const active = courseLevelFilter === grade;
+                    return (
+                      <button
+                        key={grade}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => {
+                          setCourseLevelFilter(grade);
+                          if (selectedCourse?.grade !== grade) {
+                            const firstOfGrade = sortedCourses.find(
+                              (c) => c.grade === grade
+                            );
+                            if (firstOfGrade) {
+                              setSelectedCourseId(firstOfGrade.id);
+                              setEditingCourse(null);
+                              setEditCourseError("");
+                              setConfirmDeleteCourse(false);
+                            }
+                          }
+                        }}
+                        className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap ${
+                          active
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {grade}º Medio ({count})
+                      </button>
+                    );
+                  })}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-                <span className="font-mono tabular-nums mr-1">
-                  {SPECIALTY_LABELS[selectedCourse.specialty]} · {selectedCourse.room} ·{" "}
-                  {selectedCourse.grade >= 3
-                    ? `General ${planGeneralHours}h + Especialidad ${specialtyHours}h = ${totalWeeklyHours} hrs/sem`
-                    : `${totalWeeklyHours} hrs ped./sem`}
+              <button
+                type="button"
+                onClick={() =>
+                  setCourseSortOrder((prev) => (prev === "asc" ? "desc" : "asc"))
+                }
+                aria-label={
+                  courseSortOrder === "asc"
+                    ? "Ordenado de 1º a 4º Medio. Cambiar a 4º a 1º Medio"
+                    : "Ordenado de 4º a 1º Medio. Cambiar a 1º a 4º Medio"
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+              >
+                <ArrowUpDown className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {courseSortOrder === "asc"
+                    ? "Orden por nivel: 1º → 4º"
+                    : "Orden por nivel: 4º → 1º"}
                 </span>
+              </button>
+            </div>
+
+            {/* Courses grouped cleanly by level */}
+            <div className="space-y-2">
+              {groupedCoursesByGrade.map(({ grade, courses: gradeCourses }) => (
+                <div
+                  key={grade}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  {courseLevelFilter === "all" && (
+                    <span className="w-[70px] shrink-0 text-[11px] font-semibold text-slate-500">
+                      {grade}º Medio
+                    </span>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {gradeCourses.map((course) => {
+                      const active = course.id === selectedCourse.id;
+                      return (
+                        <button
+                          key={course.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedCourseId(course.id);
+                            setEditingCourse(null);
+                            setEditCourseError("");
+                            setConfirmDeleteCourse(false);
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                            active
+                              ? "bg-[#111318] text-white border-[#111318]"
+                              : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                          }`}
+                        >
+                          {course.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Selected course summary & actions */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 text-xs text-slate-600">
+              <span className="font-mono tabular-nums">
+                {SPECIALTY_LABELS[selectedCourse.specialty]} · {selectedCourse.room} ·{" "}
+                {selectedCourse.grade >= 3
+                  ? `General ${planGeneralHours}h + Especialidad ${specialtyHours}h = ${totalWeeklyHours} hrs/sem`
+                  : `${totalWeeklyHours} hrs ped./sem`}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     setShowAddCourse(false);
+                    setAddCourseError("");
+                    setEditCourseError("");
                     setConfirmDeleteCourse(false);
                     setEditingCourse(
                       editingCourse?.id === selectedCourse.id
@@ -583,127 +803,142 @@ export function SubjectsView({
             {editingCourse && editingCourse.id === selectedCourse.id && (
               <form
                 onSubmit={handleSaveEditedCourse}
-                className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
+                className="pt-3 border-t border-slate-200 space-y-3"
               >
-                <div>
-                  <label
-                    htmlFor="edit-course-grade"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
+                {editCourseError && (
+                  <p
+                    role="alert"
+                    className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-3 py-2"
                   >
-                    Nivel
-                  </label>
-                  <select
-                    id="edit-course-grade"
-                    value={editingCourse.grade}
-                    onChange={(e) => {
-                      const nextGrade = Number(e.target.value) as 1 | 2 | 3 | 4;
-                      const allowed = getAllowedSpecialtiesForGrade(nextGrade);
-                      setEditingCourse({
-                        ...editingCourse,
-                        grade: nextGrade,
-                        specialty: allowed.includes(editingCourse.specialty)
+                    {editCourseError}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+                  <div>
+                    <label
+                      htmlFor="edit-course-grade"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Nivel
+                    </label>
+                    <select
+                      id="edit-course-grade"
+                      value={editingCourse.grade}
+                      onChange={(e) => {
+                        const nextGrade = Number(e.target.value) as 1 | 2 | 3 | 4;
+                        const allowed = getAllowedSpecialtiesForGrade(nextGrade);
+                        if (editCourseError) setEditCourseError("");
+                        setEditingCourse({
+                          ...editingCourse,
+                          grade: nextGrade,
+                          specialty: allowed.includes(editingCourse.specialty)
+                            ? editingCourse.specialty
+                            : allowed[0],
+                        });
+                      }}
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                    >
+                      <option value={1}>1º Medio</option>
+                      <option value={2}>2º Medio</option>
+                      <option value={3}>3º Medio</option>
+                      <option value={4}>4º Medio</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-course-section"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Letra del curso
+                    </label>
+                    <input
+                      id="edit-course-section"
+                      type="text"
+                      maxLength={6}
+                      required
+                      value={editingCourse.section}
+                      onChange={(e) => {
+                        if (editCourseError) setEditCourseError("");
+                        setEditingCourse({
+                          ...editingCourse,
+                          section: e.target.value,
+                        });
+                      }}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-course-specialty"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Especialidad TP
+                    </label>
+                    <select
+                      id="edit-course-specialty"
+                      disabled={editingCourse.grade <= 2}
+                      value={
+                        getAllowedSpecialtiesForGrade(editingCourse.grade).includes(
+                          editingCourse.specialty
+                        )
                           ? editingCourse.specialty
-                          : allowed[0],
-                      });
-                    }}
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
-                  >
-                    <option value={1}>1º Medio</option>
-                    <option value={2}>2º Medio</option>
-                    <option value={3}>3º Medio</option>
-                    <option value={4}>4º Medio</option>
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="edit-course-section"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Letra del curso
-                  </label>
-                  <input
-                    id="edit-course-section"
-                    type="text"
-                    maxLength={2}
-                    required
-                    value={editingCourse.section}
-                    onChange={(e) =>
-                      setEditingCourse({
-                        ...editingCourse,
-                        section: e.target.value.toUpperCase(),
-                      })
-                    }
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 uppercase"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="edit-course-specialty"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Especialidad TP
-                  </label>
-                  <select
-                    id="edit-course-specialty"
-                    disabled={editingCourse.grade <= 2}
-                    value={
-                      getAllowedSpecialtiesForGrade(editingCourse.grade).includes(
-                        editingCourse.specialty
-                      )
-                        ? editingCourse.specialty
-                        : getAllowedSpecialtiesForGrade(editingCourse.grade)[0]
-                    }
-                    onChange={(e) =>
-                      setEditingCourse({
-                        ...editingCourse,
-                        specialty: e.target.value as SpecialtyType,
-                      })
-                    }
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100"
-                  >
-                    {getAllowedSpecialtiesForGrade(editingCourse.grade).map(
-                      (spec) => (
-                        <option key={spec} value={spec}>
-                          {SPECIALTY_LABELS[spec]}
-                        </option>
-                      )
-                    )}
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="edit-course-room"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
-                  >
-                    Sala base
-                  </label>
-                  <input
-                    id="edit-course-room"
-                    type="text"
-                    value={editingCourse.room}
-                    onChange={(e) =>
-                      setEditingCourse({
-                        ...editingCourse,
-                        room: e.target.value,
-                      })
-                    }
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                  />
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="submit"
-                    className="flex-1 px-3 py-2 text-xs font-semibold text-white bg-[#111318] rounded-xl hover:bg-[#262932] whitespace-nowrap"
-                  >
-                    Guardar cambios
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingCourse(null)}
-                    className="px-3 py-2 text-xs font-medium text-slate-600 border border-slate-300 rounded-md hover:bg-slate-50"
-                  >
-                    Cancelar
-                  </button>
+                          : getAllowedSpecialtiesForGrade(editingCourse.grade)[0]
+                      }
+                      onChange={(e) =>
+                        setEditingCourse({
+                          ...editingCourse,
+                          specialty: e.target.value as SpecialtyType,
+                        })
+                      }
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 disabled:bg-slate-100"
+                    >
+                      {getAllowedSpecialtiesForGrade(editingCourse.grade).map(
+                        (spec) => (
+                          <option key={spec} value={spec}>
+                            {SPECIALTY_LABELS[spec]}
+                          </option>
+                        )
+                      )}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="edit-course-room"
+                      className="block text-xs font-semibold text-slate-700 mb-1"
+                    >
+                      Sala base
+                    </label>
+                    <input
+                      id="edit-course-room"
+                      type="text"
+                      value={editingCourse.room}
+                      onChange={(e) =>
+                        setEditingCourse({
+                          ...editingCourse,
+                          room: e.target.value,
+                        })
+                      }
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      className="flex-1 px-3 py-2 text-xs font-semibold text-white bg-[#111318] rounded-xl hover:bg-[#262932] whitespace-nowrap"
+                    >
+                      Guardar cambios
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditCourseError("");
+                        setEditingCourse(null);
+                      }}
+                      className="px-3 py-2 text-xs font-medium text-slate-600 border border-slate-300 rounded-md hover:bg-slate-50"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
                 </div>
               </form>
             )}

@@ -14,6 +14,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
+          'logo-guacolda.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -21,8 +22,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Horarios Liceo TP Guacolda',
-          short_name: 'Guacolda',
+          name: 'Horarios Guacolda',
+          short_name: 'Horarios Guacolda',
           description:
             'Organización de horarios escolares (42 hrs) para el Liceo Intercultural Técnico Profesional Guacolda de Chol-Chol, con guardado local y uso offline en tablets Android.',
           lang: 'es-CL',
