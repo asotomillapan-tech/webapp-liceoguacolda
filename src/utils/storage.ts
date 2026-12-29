@@ -548,7 +548,7 @@ export function normalizeSchoolData(
     };
   }
 
-  return {
+  const baseData: SchoolData = {
     institutionName:
       typeof parsed.institutionName === "string" && parsed.institutionName.trim()
         ? parsed.institutionName
@@ -568,6 +568,180 @@ export function normalizeSchoolData(
     requirements: normalizedRequirements,
     entries: normalizedEntries,
     ...(normalizedGradebook ? { gradebook: normalizedGradebook } : {}),
+  };
+
+  return migrateSplitConsejoOrientacion(baseData).data;
+}
+
+/**
+ * Non-destructive migration that splits the legacy combined subject
+ * "Consejo de curso/Orientación" (sub-cco / jefaturaKind: "consejo_y_orientacion")
+ * into two separate 1-hour subjects:
+ *  - "Consejo de curso" (sub-ccu, 1º–4º Medio, 1h)
+ *  - "Orientación" (sub-ori, 1º–2º Medio, 1h)
+ * Both remain in the "jefatura" plan so each course's Profesor Jefe teaches them.
+ * Strictly preserves all saved bell-schedule blocks and daySchedules.
+ */
+export function migrateSplitConsejoOrientacion(data: SchoolData): {
+  data: SchoolData;
+  changed: boolean;
+} {
+  const legacyIds = new Set<string>(["sub-cco"]);
+  for (const s of data.subjects) {
+    if ((s.jefaturaKind as string | undefined) === "consejo_y_orientacion") {
+      legacyIds.add(s.id);
+    }
+  }
+
+  const hasLegacySubject = data.subjects.some((s) => legacyIds.has(s.id));
+  const hasLegacyReq = data.requirements.some((r) => legacyIds.has(r.subjectId));
+  const hasLegacyEntry = data.entries.some((e) => legacyIds.has(e.subjectId));
+  const hasLegacyTeacher = data.teachers.some((t) =>
+    t.subjectIds.some((id) => legacyIds.has(id))
+  );
+
+  if (!hasLegacySubject && !hasLegacyReq && !hasLegacyEntry && !hasLegacyTeacher) {
+    return { data, changed: false };
+  }
+
+  const courseById = new Map(data.courses.map((c) => [c.id, c]));
+  const nextSubjects: Subject[] = data.subjects
+    .filter((s) => !legacyIds.has(s.id))
+    .map((s) =>
+      s.id === "sub-ccu"
+        ? {
+            ...s,
+            jefaturaKind: "consejo_curso" as const,
+            curriculumRef: "Plan de Estudio Guacolda · 1º a 4º Medio (1h)",
+          }
+        : s
+    );
+
+  if (!nextSubjects.some((s) => s.id === "sub-ccu")) {
+    nextSubjects.push({
+      id: "sub-ccu",
+      code: "CCU",
+      name: "Consejo de curso",
+      planTypes: ["jefatura"],
+      jefaturaKind: "consejo_curso",
+      accentColor: "#475569",
+      curriculumRef: "Plan de Estudio Guacolda · 1º a 4º Medio (1h)",
+    });
+  }
+
+  if (!nextSubjects.some((s) => s.id === "sub-ori")) {
+    const ccuIdx = nextSubjects.findIndex((s) => s.id === "sub-ccu");
+    const oriSubject: Subject = {
+      id: "sub-ori",
+      code: "ORI",
+      name: "Orientación",
+      planTypes: ["jefatura"],
+      jefaturaKind: "orientacion",
+      accentColor: "#64748B",
+      curriculumRef: "Plan de Estudio Guacolda · 1º y 2º Medio (1h)",
+    };
+    if (ccuIdx !== -1) {
+      nextSubjects.splice(ccuIdx + 1, 0, oriSubject);
+    } else {
+      nextSubjects.push(oriSubject);
+    }
+  }
+
+  const nextTeachers = data.teachers.map((t) => {
+    const hasLegacy = t.subjectIds.some((id) => legacyIds.has(id));
+    const hasLegacyDiv =
+      t.subjectDivisions &&
+      Object.keys(t.subjectDivisions).some((id) => legacyIds.has(id));
+    if (!hasLegacy && !hasLegacyDiv) return t;
+
+    const updatedSubjectIds: string[] = [];
+    for (const id of t.subjectIds) {
+      if (legacyIds.has(id)) {
+        updatedSubjectIds.push("sub-ccu", "sub-ori");
+      } else {
+        updatedSubjectIds.push(id);
+      }
+    }
+    const dedupedIds = Array.from(new Set(updatedSubjectIds));
+
+    let nextDivisions = t.subjectDivisions;
+    if (hasLegacyDiv && t.subjectDivisions) {
+      const cleaned: Record<string, 0 | 1 | "both"> = {};
+      for (const [sid, val] of Object.entries(t.subjectDivisions)) {
+        if (!legacyIds.has(sid)) cleaned[sid] = val;
+      }
+      nextDivisions = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+    }
+
+    return {
+      ...t,
+      subjectIds: dedupedIds,
+      ...(nextDivisions !== t.subjectDivisions
+        ? { subjectDivisions: nextDivisions }
+        : {}),
+    };
+  });
+
+  const existingReqPairs = new Set(
+    data.requirements
+      .filter((r) => !legacyIds.has(r.subjectId))
+      .map((r) => `${r.courseId}|${r.subjectId}`)
+  );
+  const nextRequirements: SchoolData["requirements"] = [];
+  for (const r of data.requirements) {
+    if (!legacyIds.has(r.subjectId)) {
+      nextRequirements.push(r);
+      continue;
+    }
+    const course = courseById.get(r.courseId);
+    const homeroomTeacher = data.teachers.find(
+      (t) => t.homeroomCourseId === r.courseId
+    );
+    const preferredTeacherId = r.preferredTeacherId ?? homeroomTeacher?.id;
+    const baseReq = {
+      ...r,
+      weeklyHours: 1,
+      ...(preferredTeacherId ? { preferredTeacherId } : {}),
+    };
+
+    const ccuKey = `${r.courseId}|sub-ccu`;
+    if (!existingReqPairs.has(ccuKey)) {
+      existingReqPairs.add(ccuKey);
+      nextRequirements.push({ ...baseReq, subjectId: "sub-ccu" });
+    }
+
+    if (!course || course.grade <= 2) {
+      const oriKey = `${r.courseId}|sub-ori`;
+      if (!existingReqPairs.has(oriKey)) {
+        existingReqPairs.add(oriKey);
+        nextRequirements.push({ ...baseReq, subjectId: "sub-ori" });
+      }
+    }
+  }
+
+  const migratedLegacyCountByCourse = new Map<string, number>();
+  const nextEntries = data.entries.map((e) => {
+    if (!legacyIds.has(e.subjectId)) return e;
+    const course = courseById.get(e.courseId);
+    const count = migratedLegacyCountByCourse.get(e.courseId) ?? 0;
+    migratedLegacyCountByCourse.set(e.courseId, count + 1);
+    const targetSubjectId =
+      (!course || course.grade <= 2) && count === 1 ? "sub-ori" : "sub-ccu";
+    return {
+      ...e,
+      subjectId: targetSubjectId,
+    };
+  });
+
+  return {
+    data: {
+      ...data,
+      subjects: nextSubjects,
+      teachers: nextTeachers,
+      requirements: nextRequirements,
+      entries: nextEntries,
+    },
+    changed: true,
   };
 }
 

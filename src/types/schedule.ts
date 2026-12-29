@@ -107,7 +107,7 @@ export const ASSIGNABLE_SUBJECT_PLANS: SubjectPlanType[] = [
   "atencion_parvulos",
 ];
 
-export type JefaturaKind = "consejo_y_orientacion" | "consejo_curso";
+export type JefaturaKind = "consejo_curso" | "orientacion";
 
 export interface Subject {
   id: string;

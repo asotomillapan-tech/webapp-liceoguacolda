@@ -149,7 +149,7 @@ test("blocks same teacher teaching same subject twice on same day to same course
   );
 });
 
-test("blocks Profesor Jefe having Consejo de curso/Orientación (1º-2º) on same day they teach their subject", () => {
+test("blocks Profesor Jefe having Consejo de curso or Orientación (1º-2º) on same day they teach their subject", () => {
   const data = createInitialGuacoldaData();
   // Prof. Andrea Huenchumil (t-len-1) is Profesor Jefe of 1A and teaches Lenguaje (sub-len)
   data.entries = [
@@ -163,27 +163,39 @@ test("blocks Profesor Jefe having Consejo de curso/Orientación (1º-2º) on sam
     },
   ];
 
-  // Direction 1: Adding Consejo de curso/Orientación on Lunes when Prof. Jefe teaches Lenguaje on Lunes
+  // Direction 1: Adding Consejo de curso or Orientación on Lunes when Prof. Jefe teaches Lenguaje on Lunes
   const v1 = validateAssignment(data, {
     courseId: "1A",
     day: "lunes",
-    blockId: "b5",
-    subjectId: "sub-cco",
+    blockId: "b4",
+    subjectId: "sub-ccu",
     teacherId: "t-len-1",
   });
   assert.ok(
     v1.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
-    "Should reject Consejo de curso/Orientación on same day homeroom teacher teaches their subject"
+    "Should reject Consejo de curso on same day homeroom teacher teaches their subject"
   );
 
-  // Direction 2: Consejo de curso/Orientación exists on Martes -> homeroom teacher tries to teach Lenguaje on Martes
+  const v1Ori = validateAssignment(data, {
+    courseId: "1A",
+    day: "lunes",
+    blockId: "b4",
+    subjectId: "sub-ori",
+    teacherId: "t-len-1",
+  });
+  assert.ok(
+    v1Ori.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    "Should reject Orientación on same day homeroom teacher teaches their subject"
+  );
+
+  // Direction 2: Orientación exists on Martes -> homeroom teacher tries to teach Lenguaje on Martes
   data.entries = [
     {
-      id: "e-cco-tue",
+      id: "e-ori-tue",
       courseId: "1A",
       day: "martes",
-      blockId: "b5",
-      subjectId: "sub-cco",
+      blockId: "b4",
+      subjectId: "sub-ori",
       teacherId: "t-len-1",
     },
   ];
@@ -196,11 +208,11 @@ test("blocks Profesor Jefe having Consejo de curso/Orientación (1º-2º) on sam
   });
   assert.ok(
     v2.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
-    "Should reject homeroom teacher teaching regular subject on same day as Consejo de curso/Orientación"
+    "Should reject homeroom teacher teaching regular subject on same day as Orientación"
   );
 });
 
-test("blocks Profesor Jefe having Consejo de curso (3º-4º) on same day as TP module and validates grade-specific Consejo subject", () => {
+test("blocks Profesor Jefe having Consejo de curso (3º-4º) on same day as TP module and rejects Orientación in 3º-4º", () => {
   const data = createInitialGuacoldaData();
   // Chef Carmen Nahuelpán (t-gas-1) is Profesor Jefe of 3A (Gastronomía)
   data.entries = [
@@ -226,17 +238,17 @@ test("blocks Profesor Jefe having Consejo de curso (3º-4º) on same day as TP m
     "Should block Consejo de curso for 3º Medio on day homeroom teacher teaches TP subject"
   );
 
-  // Wrong Consejo subject for 3º Medio (sub-cco is only for 1º-2º)
+  // Orientación is only for 1º-2º Medio
   const wrongGrade = validateAssignment(data, {
     courseId: "3A",
     day: "jueves",
-    blockId: "b5",
-    subjectId: "sub-cco",
+    blockId: "b4",
+    subjectId: "sub-ori",
     teacherId: "t-gas-1",
   });
   assert.ok(
     wrongGrade.some((v) => v.code === "WRONG_JEFATURA_GRADE"),
-    "Should enforce Consejo de curso (not Consejo de curso/Orientación) for 3º y 4º Medio"
+    "Should reject Orientación for 3º Medio"
   );
 });
 
@@ -2062,6 +2074,85 @@ test("1-hour block grouping and validation never split a subject across a recess
   );
   // Suppress unused variable lint notice for days
   assert.equal(days.length, 5);
+});
+
+test("legacy sub-cco (Consejo de curso/Orientación) migrates cleanly into separate 1h sub-ccu and 1h sub-ori taught by Profesor Jefe", () => {
+  const seed = createInitialGuacoldaData();
+  const customMondayBlocks = seed.blocks.map((b) =>
+    b.id === "b1"
+      ? updateBlockDaySchedule(b, "lunes", { startTime: "09:55", endTime: "10:35", enabled: true })
+      : b
+  );
+  const legacyPayload = {
+    ...seed,
+    blocks: customMondayBlocks,
+    subjects: [
+      ...seed.subjects.filter((s) => s.id !== "sub-ori"),
+      {
+        id: "sub-cco",
+        code: "CCO",
+        name: "Consejo de curso/Orientación",
+        planTypes: ["jefatura" as const],
+        jefaturaKind: "consejo_y_orientacion" as const,
+        accentColor: "#475569",
+      },
+    ],
+    teachers: seed.teachers.map((t) =>
+      t.id === "t-len-1"
+        ? { ...t, subjectIds: ["sub-len", "sub-cco"] }
+        : t
+    ),
+    requirements: [
+      ...seed.requirements.filter(
+        (r) => !(r.courseId === "1A" && (r.subjectId === "sub-ccu" || r.subjectId === "sub-ori"))
+      ),
+      { courseId: "1A", subjectId: "sub-cco", weeklyHours: 2, preferredTeacherId: "t-len-1" },
+    ],
+    entries: [
+      { id: "leg-1", courseId: "1A", day: "lunes" as const, blockId: "b4", subjectId: "sub-cco", teacherId: "t-len-1" },
+      { id: "leg-2", courseId: "1A", day: "martes" as const, blockId: "b4", subjectId: "sub-cco", teacherId: "t-len-1" },
+    ],
+  };
+
+  const normalized = normalizeSchoolData(legacyPayload);
+  assert.ok(normalized);
+
+  // Bell-schedule block hours stay untouched
+  const normB1 = normalized.blocks.find((b) => b.id === "b1")!;
+  assert.equal(getBlockScheduleForDay(normB1, "lunes").startTime, "09:55");
+
+  // sub-cco removed, sub-ccu & sub-ori exist
+  assert.equal(normalized.subjects.some((s) => s.id === "sub-cco"), false);
+  assert.ok(normalized.subjects.some((s) => s.id === "sub-ccu" && s.jefaturaKind === "consejo_curso"));
+  assert.ok(normalized.subjects.some((s) => s.id === "sub-ori" && s.jefaturaKind === "orientacion"));
+
+  // Homeroom teacher has both subjects
+  const homeroom = normalized.teachers.find((t) => t.id === "t-len-1")!;
+  assert.ok(homeroom.subjectIds.includes("sub-ccu"));
+  assert.ok(homeroom.subjectIds.includes("sub-ori"));
+  assert.equal(homeroom.subjectIds.includes("sub-cco"), false);
+
+  // 1A requirements split into 1h Consejo de curso + 1h Orientación with Profesor Jefe
+  const ccuReq = normalized.requirements.find((r) => r.courseId === "1A" && r.subjectId === "sub-ccu");
+  const oriReq = normalized.requirements.find((r) => r.courseId === "1A" && r.subjectId === "sub-ori");
+  assert.equal(ccuReq?.weeklyHours, 1);
+  assert.equal(ccuReq?.preferredTeacherId, "t-len-1");
+  assert.equal(oriReq?.weeklyHours, 1);
+  assert.equal(oriReq?.preferredTeacherId, "t-len-1");
+
+  // Two existing 1h entries map cleanly to sub-ccu and sub-ori
+  assert.equal(normalized.entries.find((e) => e.id === "leg-1")?.subjectId, "sub-ccu");
+  assert.equal(normalized.entries.find((e) => e.id === "leg-2")?.subjectId, "sub-ori");
+
+  // autoGenerateSchedule places both for 1A & 2A with homeroom teachers and 0 errors
+  const regen = autoGenerateSchedule({ ...normalized, entries: [] });
+  assert.equal(regen.unplacedCount, 0);
+  const errors = validateFullSchedule({ ...normalized, entries: regen.entries }).filter((v) => v.severity === "error");
+  assert.equal(errors.length, 0);
+  assert.equal(regen.entries.find((e) => e.courseId === "1A" && e.subjectId === "sub-ccu")?.teacherId, "t-len-1");
+  assert.equal(regen.entries.find((e) => e.courseId === "1A" && e.subjectId === "sub-ori")?.teacherId, "t-len-1");
+  assert.equal(regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ccu")?.teacherId, "t-mat-1");
+  assert.equal(regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ori")?.teacherId, "t-mat-1");
 });
 
 

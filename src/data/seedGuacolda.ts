@@ -322,22 +322,22 @@ export const DEFAULT_SUBJECTS: Subject[] = [
 
   // ================= JEFATURA Y ORIENTACIÓN =================
   {
-    id: "sub-cco",
-    code: "CCO",
-    name: "Consejo de curso/Orientación",
-    planTypes: ["jefatura"],
-    jefaturaKind: "consejo_y_orientacion",
-    accentColor: "#475569",
-    curriculumRef: "Plan de Estudio Guacolda · 1º y 2º Medio (2h)",
-  },
-  {
     id: "sub-ccu",
     code: "CCU",
     name: "Consejo de curso",
     planTypes: ["jefatura"],
     jefaturaKind: "consejo_curso",
     accentColor: "#475569",
-    curriculumRef: "Plan de Estudio Guacolda · 3º y 4º Medio (1h)",
+    curriculumRef: "Plan de Estudio Guacolda · 1º a 4º Medio (1h)",
+  },
+  {
+    id: "sub-ori",
+    code: "ORI",
+    name: "Orientación",
+    planTypes: ["jefatura"],
+    jefaturaKind: "orientacion",
+    accentColor: "#64748B",
+    curriculumRef: "Plan de Estudio Guacolda · 1º y 2º Medio (1h)",
   },
 
   // ================= MÓDULOS MULTI-PLAN TP =================
@@ -779,7 +779,7 @@ export const DEFAULT_TEACHERS: Teacher[] = [
     name: "Prof. Andrea Huenchumil",
     email: "a.huenchumil@liceoguacolda.cl",
     role: "asignatura",
-    subjectIds: ["sub-len", "sub-cco"],
+    subjectIds: ["sub-len", "sub-ccu", "sub-ori"],
     courseIds: ["1A", "2A", "3A", "3B", "3D"],
     homeroomCourseId: "1A",
     chronologicalHours: 44,
@@ -813,7 +813,7 @@ export const DEFAULT_TEACHERS: Teacher[] = [
     name: "Prof. Rodrigo Millapán",
     email: "r.millapan@liceoguacolda.cl",
     role: "asignatura",
-    subjectIds: ["sub-mat", "sub-cco"],
+    subjectIds: ["sub-mat", "sub-ccu", "sub-ori"],
     courseIds: ["1A", "2A", "3A", "3B", "3D"],
     homeroomCourseId: "2A",
     chronologicalHours: 44,
@@ -1289,7 +1289,8 @@ export const DEFAULT_REQUIREMENTS: CourseSubjectRequirement[] = [
   { courseId: "1A", subjectId: "sub-art", weeklyHours: 2, preferredTeacherId: "t-efi-1" },
   { courseId: "1A", subjectId: "sub-efi", weeklyHours: 2, preferredTeacherId: "t-efi-1" },
   { courseId: "1A", subjectId: "sub-rel", weeklyHours: 2, preferredTeacherId: "t-rel-1" },
-  { courseId: "1A", subjectId: "sub-cco", weeklyHours: 2, preferredTeacherId: "t-len-1" },
+  { courseId: "1A", subjectId: "sub-ccu", weeklyHours: 1, preferredTeacherId: "t-len-1" },
+  { courseId: "1A", subjectId: "sub-ori", weeklyHours: 1, preferredTeacherId: "t-len-1" },
 
   // ================= 2º MEDIO A (42 horas semanales) =================
   { courseId: "2A", subjectId: "sub-len", weeklyHours: 6, preferredTeacherId: "t-len-1", supportTeacherId: "t-pie-1" },
@@ -1305,7 +1306,8 @@ export const DEFAULT_REQUIREMENTS: CourseSubjectRequirement[] = [
   { courseId: "2A", subjectId: "sub-art", weeklyHours: 2, preferredTeacherId: "t-efi-1" },
   { courseId: "2A", subjectId: "sub-efi", weeklyHours: 2, preferredTeacherId: "t-efi-1" },
   { courseId: "2A", subjectId: "sub-rel", weeklyHours: 2, preferredTeacherId: "t-rel-1" },
-  { courseId: "2A", subjectId: "sub-cco", weeklyHours: 2, preferredTeacherId: "t-mat-1" },
+  { courseId: "2A", subjectId: "sub-ccu", weeklyHours: 1, preferredTeacherId: "t-mat-1" },
+  { courseId: "2A", subjectId: "sub-ori", weeklyHours: 1, preferredTeacherId: "t-mat-1" },
 
   // ================= 3º MEDIO A — GASTRONOMÍA (20h General + 22h Especialidad = 42h) =================
   { courseId: "3A", subjectId: "sub-len", weeklyHours: 3, preferredTeacherId: "t-len-1", supportTeacherId: "t-pie-1" },

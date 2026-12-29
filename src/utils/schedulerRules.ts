@@ -412,10 +412,20 @@ export function isTeacherAvailable(
   return dayBlocks.includes(blockId);
 }
 
-export function getExpectedJefaturaKindForGrade(
+export function getExpectedJefaturaKindsForGrade(
   grade: Course["grade"]
-): "consejo_y_orientacion" | "consejo_curso" {
-  return grade <= 2 ? "consejo_y_orientacion" : "consejo_curso";
+): Array<"consejo_curso" | "orientacion"> {
+  return grade <= 2 ? ["consejo_curso", "orientacion"] : ["consejo_curso"];
+}
+
+export function isJefaturaSubjectAllowedForGrade(
+  subject: Pick<Subject, "jefaturaKind"> | undefined,
+  grade: Course["grade"]
+): boolean {
+  if (!subject?.jefaturaKind) return true;
+  if (subject.jefaturaKind === "consejo_curso") return true;
+  if (subject.jefaturaKind === "orientacion") return grade <= 2;
+  return false;
 }
 
 export function isJefaturaSubject(subject: Subject | undefined): boolean {
@@ -1015,18 +1025,13 @@ export function validateAssignment(
     }
   }
 
-  // Rule 6: Correct Jefatura subject for grade (1º-2º vs 3º-4º)
+  // Rule 6: Correct Jefatura subject for grade (Consejo de curso: 1º–4º, Orientación: 1º–2º)
   if (course && subject && isJefaturaSubject(subject)) {
-    const expected = getExpectedJefaturaKindForGrade(course.grade);
-    if (subject.jefaturaKind && subject.jefaturaKind !== expected) {
-      const expectedLabel =
-        expected === "consejo_y_orientacion"
-          ? "Consejo de Curso y Orientación"
-          : "Consejo de Curso";
+    if (!isJefaturaSubjectAllowedForGrade(subject, course.grade)) {
       violations.push({
         code: "WRONG_JEFATURA_GRADE",
         severity: "error",
-        message: `Para ${course.name} corresponde "${expectedLabel}", no "${subject.name}".`,
+        message: `${subject.name} corresponde solo a 1º y 2º Medio; para ${course.name} utiliza "Consejo de curso".`,
         entryId: candidate.id,
         courseId: candidate.courseId,
         day: candidate.day,
@@ -2474,6 +2479,147 @@ export function autoGenerateSchedule(
     }
 
     if (!placed) {
+      // 2-step swap/relocation pass (augmenting path for saturated 1h/2h blocks)
+      const isProtectedEntry = (idx: number): boolean => {
+        const entry = workingEntries[idx];
+        const subj = data.subjects.find((s) => s.id === entry.subjectId);
+        if (subj?.consecutiveHours) return true;
+        if (
+          usesOnlyOneHourBlocks &&
+          workingEntries.some(
+            (e, i) =>
+              i !== idx &&
+              e.courseId === entry.courseId &&
+              e.day === entry.day &&
+              e.subjectId === entry.subjectId
+          )
+        ) {
+          return true;
+        }
+        return false;
+      };
+
+      const isSameDuration = (entry: ScheduleEntry, targetBlock: TimeBlock) =>
+        (blockHoursMap.get(entry.blockId) ?? 2) === targetBlock.pedagogicalHours;
+
+      outerRepair2: for (const day of rankedDays) {
+        for (const block of eligibleBlocks) {
+          if (!isBlockEnabledOnDay(block, day)) continue;
+          const b1Idx = workingEntries.findIndex(
+            (e) =>
+              e.courseId === task.courseId &&
+              e.day === day &&
+              e.blockId === block.id
+          );
+          if (b1Idx === -1 || isProtectedEntry(b1Idx)) continue;
+          const b1 = workingEntries[b1Idx];
+
+          const candidate: ScheduleEntry = {
+            id: `ent-${task.courseId}-${day}-${block.id}`,
+            courseId: task.courseId,
+            day,
+            blockId: block.id,
+            subjectId: task.subjectId,
+            teacherId: task.teacherId,
+            ...(task.secondaryTeacherId
+              ? { secondaryTeacherId: task.secondaryTeacherId }
+              : {}),
+            supportTeacherId: null,
+            room: task.room,
+            ...(task.secondaryRoom ? { secondaryRoom: task.secondaryRoom } : {}),
+          };
+
+          const withoutB1 = workingEntries.filter((_, i) => i !== b1Idx);
+          if (
+            validateAssignment({ ...data, entries: withoutB1 }, candidate).some(
+              (v) => v.severity === "error"
+            )
+          ) {
+            continue;
+          }
+          const withCand = [...withoutB1, candidate];
+
+          // Try moving b1 into another occupied slot (displacing b2), then move b2 to a free slot
+          for (let b2OrigIdx = 0; b2OrigIdx < workingEntries.length; b2OrigIdx++) {
+            if (b2OrigIdx === b1Idx || isProtectedEntry(b2OrigIdx)) continue;
+            const b2 = workingEntries[b2OrigIdx];
+            if (!isSameDuration(b1, classBlocks.find((cb) => cb.id === b2.blockId) ?? block)) {
+              continue;
+            }
+            const b2InWithCandIdx = withCand.findIndex((e) => e.id === b2.id);
+            if (b2InWithCandIdx === -1) continue;
+            const withoutB2 = withCand.filter((_, i) => i !== b2InWithCandIdx);
+            const movedB1: ScheduleEntry = {
+              ...b1,
+              id: `ent-${b1.courseId}-${b2.day}-${b2.blockId}`,
+              day: b2.day,
+              blockId: b2.blockId,
+            };
+            // Check course isn't already busy for b1 at b2's day/block
+            if (
+              withoutB2.some(
+                (e) =>
+                  e.courseId === b1.courseId &&
+                  e.day === b2.day &&
+                  e.blockId === b2.blockId
+              )
+            ) {
+              continue;
+            }
+            if (
+              validateAssignment({ ...data, entries: withoutB2 }, movedB1).some(
+                (v) => v.severity === "error"
+              )
+            ) {
+              continue;
+            }
+
+            const withMovedB1 = [...withoutB2, movedB1];
+            const b2Duration = (blockHoursMap.get(b2.blockId) ?? 2) as 1 | 2;
+            const b2EligibleBlocks = getEligibleBlocksForDuration(b2Duration);
+            for (const freeDay of days) {
+              for (const freeBlock of b2EligibleBlocks) {
+                if (!isBlockEnabledOnDay(freeBlock, freeDay)) continue;
+                if (
+                  withMovedB1.some(
+                    (e) =>
+                      e.courseId === b2.courseId &&
+                      e.day === freeDay &&
+                      e.blockId === freeBlock.id
+                  )
+                ) {
+                  continue;
+                }
+                const movedB2: ScheduleEntry = {
+                  ...b2,
+                  id: `ent-${b2.courseId}-${freeDay}-${freeBlock.id}`,
+                  day: freeDay,
+                  blockId: freeBlock.id,
+                };
+                if (
+                  !validateAssignment(
+                    { ...data, entries: withMovedB1 },
+                    movedB2
+                  ).some((v) => v.severity === "error")
+                ) {
+                  workingEntries.splice(
+                    0,
+                    workingEntries.length,
+                    ...withMovedB1,
+                    movedB2
+                  );
+                  placedCount++;
+                  placed = true;
+                  break outerRepair2;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!placed) {
       unplacedCount++;
     }
   }
@@ -2628,7 +2774,8 @@ export function addCourseToSchoolData(
           { courseId: course.id, subjectId: "sub-art", weeklyHours: 2 },
           { courseId: course.id, subjectId: "sub-efi", weeklyHours: 2 },
           { courseId: course.id, subjectId: "sub-rel", weeklyHours: 2 },
-          { courseId: course.id, subjectId: "sub-cco", weeklyHours: 2 },
+          { courseId: course.id, subjectId: "sub-ccu", weeklyHours: 1 },
+          { courseId: course.id, subjectId: "sub-ori", weeklyHours: 1 },
         ]
       : [
           { courseId: course.id, subjectId: "sub-len", weeklyHours: 3 },
@@ -2720,34 +2867,58 @@ export function updateCourseInSchoolData(
     name: `${updated.grade}º Medio ${normalizedSection}`,
   };
 
-  const prevConsejo = prevCourse.grade <= 2 ? "sub-cco" : "sub-ccu";
-  const nextConsejo = normalizedCourse.grade <= 2 ? "sub-cco" : "sub-ccu";
-  const gradeSwitchedJefatura = prevConsejo !== nextConsejo;
+  const prevLower = prevCourse.grade <= 2;
+  const nextLower = normalizedCourse.grade <= 2;
+  const gradeSwitchedJefatura = prevLower !== nextLower;
 
-  const nextRequirements = data.requirements.map((r) => {
-    if (r.courseId !== prevCourse.id) return r;
-    const nextSubjId =
-      gradeSwitchedJefatura && r.subjectId === prevConsejo
-        ? nextConsejo
-        : r.subjectId;
-    return { ...r, courseId: nextId, subjectId: nextSubjId };
-  });
+  const nextRequirements = data.requirements
+    .filter((r) => {
+      if (r.courseId !== prevCourse.id) return true;
+      if (gradeSwitchedJefatura && !nextLower && r.subjectId === "sub-ori") {
+        return false;
+      }
+      return true;
+    })
+    .map((r) => {
+      if (r.courseId !== prevCourse.id) return r;
+      return { ...r, courseId: nextId };
+    });
 
-  const nextEntries = data.entries.map((e) => {
-    if (e.courseId !== prevCourse.id) return e;
-    const nextSubjId =
-      gradeSwitchedJefatura && e.subjectId === prevConsejo
-        ? nextConsejo
-        : e.subjectId;
-    const nextEntryRoom =
-      e.room === prevCourse.room ? normalizedRoom : e.room;
-    return {
-      ...e,
+  if (
+    gradeSwitchedJefatura &&
+    nextLower &&
+    data.subjects.some((s) => s.id === "sub-ori") &&
+    !nextRequirements.some(
+      (r) => r.courseId === nextId && r.subjectId === "sub-ori"
+    )
+  ) {
+    const homeroom = getHomeroomTeacherForCourse(data.teachers, prevCourse.id);
+    nextRequirements.push({
       courseId: nextId,
-      subjectId: nextSubjId,
-      room: nextEntryRoom,
-    };
-  });
+      subjectId: "sub-ori",
+      weeklyHours: 1,
+      ...(homeroom ? { preferredTeacherId: homeroom.id } : {}),
+    });
+  }
+
+  const nextEntries = data.entries
+    .filter((e) => {
+      if (e.courseId !== prevCourse.id) return true;
+      if (gradeSwitchedJefatura && !nextLower && e.subjectId === "sub-ori") {
+        return false;
+      }
+      return true;
+    })
+    .map((e) => {
+      if (e.courseId !== prevCourse.id) return e;
+      const nextEntryRoom =
+        e.room === prevCourse.room ? normalizedRoom : e.room;
+      return {
+        ...e,
+        courseId: nextId,
+        room: nextEntryRoom,
+      };
+    });
 
   const nextTeachers = idChanged
     ? data.teachers.map((t) => ({

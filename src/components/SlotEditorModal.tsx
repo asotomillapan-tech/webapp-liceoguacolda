@@ -16,10 +16,10 @@ import {
 import {
   getBlockScheduleForDay,
   getDefaultRoomForSubject,
-  getExpectedJefaturaKindForGrade,
   getHomeroomTeacherForCourse,
   getSubjectWorkshopSpecialty,
   isJefaturaSubject,
+  isJefaturaSubjectAllowedForGrade,
   isTeacherAssignedToCourse,
   isTeacherAvailable,
   validateAssignment,
@@ -60,12 +60,14 @@ export function SlotEditorModal({
         .filter((r) => r.courseId === course.id)
         .map((r) => r.subjectId)
     );
-    const expectedJef = getExpectedJefaturaKindForGrade(course.grade);
     return data.subjects.filter((s) => {
       if (reqSubjectIds.has(s.id)) return true;
       if (subjectMatchesPlan(s, "plan_general")) return true;
       if (subjectMatchesPlan(s, course.specialty)) return true;
-      if (subjectMatchesPlan(s, "jefatura") && s.jefaturaKind === expectedJef) {
+      if (
+        subjectMatchesPlan(s, "jefatura") &&
+        isJefaturaSubjectAllowedForGrade(s, course.grade)
+      ) {
         return true;
       }
       return false;
