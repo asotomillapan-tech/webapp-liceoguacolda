@@ -154,6 +154,18 @@ export function getSubjectDivisionLabels(
   return DEFAULT_DUAL_DIVISION_LABELS;
 }
 
+/**
+ * Returns the configured division(s) a teacher imparts for a dual-division subject (e.g., Artes).
+ * 0 = first division (Artes Visuales), 1 = second division (Música), "both" = both divisions.
+ */
+export function getTeacherSubjectDivision(
+  teacher: Pick<Teacher, "subjectDivisions"> | undefined,
+  subjectId: string
+): 0 | 1 | "both" | undefined {
+  const val = teacher?.subjectDivisions?.[subjectId];
+  return val === 0 || val === 1 || val === "both" ? val : undefined;
+}
+
 export function getSubjectPlans(
   subject: Pick<Subject, "planTypes"> & { planType?: SubjectPlanType }
 ): SubjectPlanType[] {
@@ -227,6 +239,7 @@ export interface Teacher {
   role: TeacherRole;
   systemRole?: SystemRole;
   subjectIds: string[];
+  subjectDivisions?: Record<string, 0 | 1 | "both">;
   courseIds: string[];
   homeroomCourseId: string | null;
   chronologicalHours?: number;

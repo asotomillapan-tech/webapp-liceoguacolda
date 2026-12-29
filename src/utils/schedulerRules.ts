@@ -17,6 +17,7 @@ import {
   getAllowedSpecialtiesForGrade,
   getSubjectDivisionLabels,
   getSubjectPlans,
+  getTeacherSubjectDivision,
   isDualDivisionSubject,
   subjectMatchesPlan,
 } from "../types/schedule";
@@ -1750,21 +1751,37 @@ export function autoGenerateSchedule(
     const remainingHours = Math.max(0, req.weeklyHours - alreadyAssignedHours);
     if (remainingHours === 0) continue;
 
+    const isDual = isDualDivisionSubject(subject);
     let teacherId = req.preferredTeacherId;
     if (!teacherId) {
       if (isJefaturaSubject(subject)) {
         teacherId = getHomeroomTeacherForCourse(data.teachers, course.id)?.id;
       } else {
-        teacherId =
-          data.teachers.find(
-            (t) =>
-              t.role === "asignatura" &&
-              t.subjectIds.includes(subject.id) &&
-              isTeacherAssignedToCourse(t, course.id)
-          )?.id ??
-          data.teachers.find(
-            (t) => t.role === "asignatura" && t.subjectIds.includes(subject.id)
-          )?.id;
+        if (isDual) {
+          teacherId =
+            data.teachers.find((t) => {
+              if (t.role !== "asignatura" || !t.subjectIds.includes(subject.id)) return false;
+              const div = getTeacherSubjectDivision(t, subject.id);
+              return (div === 0 || div === "both") && isTeacherAssignedToCourse(t, course.id);
+            })?.id ??
+            data.teachers.find((t) => {
+              if (t.role !== "asignatura" || !t.subjectIds.includes(subject.id)) return false;
+              const div = getTeacherSubjectDivision(t, subject.id);
+              return div === 0 || div === "both";
+            })?.id;
+        }
+        if (!teacherId) {
+          teacherId =
+            data.teachers.find(
+              (t) =>
+                t.role === "asignatura" &&
+                t.subjectIds.includes(subject.id) &&
+                isTeacherAssignedToCourse(t, course.id)
+            )?.id ??
+            data.teachers.find(
+              (t) => t.role === "asignatura" && t.subjectIds.includes(subject.id)
+            )?.id;
+        }
       }
     }
 
@@ -1819,8 +1836,22 @@ export function autoGenerateSchedule(
         }).length
       : 5;
 
-    const isDual = isDualDivisionSubject(subject);
-    const secondaryTeacherId = isDual ? req.secondaryTeacherId ?? null : null;
+    const secondaryTeacherId = isDual
+      ? req.secondaryTeacherId ??
+        data.teachers.find((t) => {
+          if (t.role !== "asignatura" || t.id === teacherId) return false;
+          if (!t.subjectIds.includes(subject.id)) return false;
+          const div = getTeacherSubjectDivision(t, subject.id);
+          return (div === 1 || div === "both") && isTeacherAssignedToCourse(t, course.id);
+        })?.id ??
+        data.teachers.find((t) => {
+          if (t.role !== "asignatura" || t.id === teacherId) return false;
+          if (!t.subjectIds.includes(subject.id)) return false;
+          const div = getTeacherSubjectDivision(t, subject.id);
+          return div === 1 || div === "both";
+        })?.id ??
+        null
+      : null;
     const secondaryTeacher = secondaryTeacherId
       ? data.teachers.find((t) => t.id === secondaryTeacherId)
       : undefined;

@@ -23,6 +23,9 @@ import {
   SystemRole,
   Teacher,
   TeacherRole,
+  getSubjectDivisionLabels,
+  getTeacherSubjectDivision,
+  isDualDivisionSubject,
   subjectMatchesPlan,
 } from "../types/schedule";
 import { getEffectiveSystemRole } from "../utils/gradesRules";
@@ -68,7 +71,16 @@ export function TeachersView({
       if (search.trim()) {
         const q = search.toLowerCase();
         const subjNames = t.subjectIds
-          .map((id) => data.subjects.find((s) => s.id === id)?.name ?? "")
+          .map((id) => {
+            const subj = data.subjects.find((s) => s.id === id);
+            if (!subj) return "";
+            if (!isDualDivisionSubject(subj)) return subj.name;
+            const div = getTeacherSubjectDivision(t, id);
+            const [d1, d2] = getSubjectDivisionLabels(subj);
+            const suffix =
+              div === 0 ? ` ${d1}` : div === 1 ? ` ${d2}` : div === "both" ? ` ${d1} ${d2}` : "";
+            return `${subj.name}${suffix}`;
+          })
           .join(" ")
           .toLowerCase();
         const courseNames = (t.courseIds ?? [])
@@ -258,10 +270,17 @@ export function TeachersView({
                       )
                     : undefined;
                   const subjectNames = teacher.subjectIds
-                    .map(
-                      (sid) =>
-                        data.subjects.find((s) => s.id === sid)?.name ?? sid
-                    )
+                    .map((sid) => {
+                      const subj = data.subjects.find((s) => s.id === sid);
+                      if (!subj) return sid;
+                      if (!isDualDivisionSubject(subj)) return subj.name;
+                      const div = getTeacherSubjectDivision(teacher, sid);
+                      const [d1, d2] = getSubjectDivisionLabels(subj);
+                      if (div === 0) return `${subj.name} (${d1})`;
+                      if (div === 1) return `${subj.name} (${d2})`;
+                      if (div === "both") return `${subj.name} (${d1} y ${d2})`;
+                      return subj.name;
+                    })
                     .join(", ");
                   const rawCourseIds = teacher.courseIds ?? [];
                   const assignedCourseNames = rawCourseIds
@@ -409,6 +428,9 @@ export function TeachersView({
                                   currentBreakdown.chronologicalHours,
                                 piePedagogicalHours: currentBreakdown.pieHours,
                                 subjectIds: [...teacher.subjectIds],
+                                ...(teacher.subjectDivisions
+                                  ? { subjectDivisions: { ...teacher.subjectDivisions } }
+                                  : {}),
                                 courseIds: [...(teacher.courseIds ?? [])],
                                 availability: {
                                   lunes: [...(teacher.availability.lunes ?? [])],
@@ -522,7 +544,8 @@ function TeacherSchedulePreviewModal({
     for (const entry of data.entries) {
       if (
         entry.teacherId === teacher.id ||
-        entry.supportTeacherId === teacher.id
+        entry.supportTeacherId === teacher.id ||
+        entry.secondaryTeacherId === teacher.id
       ) {
         map.set(`${entry.day}|${entry.blockId}`, entry);
       }
@@ -645,11 +668,31 @@ function TeacherEditorModal({
   }, [classBlocks, data.blocks]);
 
   const toggleSubject = (subjectId: string) => {
+    setForm((prev) => {
+      const removing = prev.subjectIds.includes(subjectId);
+      const nextSubjectIds = removing
+        ? prev.subjectIds.filter((id) => id !== subjectId)
+        : [...prev.subjectIds, subjectId];
+      let nextDivs = prev.subjectDivisions ? { ...prev.subjectDivisions } : undefined;
+      if (removing && nextDivs && subjectId in nextDivs) {
+        delete nextDivs[subjectId];
+        if (Object.keys(nextDivs).length === 0) nextDivs = undefined;
+      }
+      return {
+        ...prev,
+        subjectIds: nextSubjectIds,
+        subjectDivisions: nextDivs,
+      };
+    });
+  };
+
+  const setSubjectDivision = (subjectId: string, value: 0 | 1 | "both") => {
     setForm((prev) => ({
       ...prev,
-      subjectIds: prev.subjectIds.includes(subjectId)
-        ? prev.subjectIds.filter((id) => id !== subjectId)
-        : [...prev.subjectIds, subjectId],
+      subjectDivisions: {
+        ...(prev.subjectDivisions ?? {}),
+        [subjectId]: value,
+      },
     }));
   };
 
@@ -779,13 +822,25 @@ function TeacherEditorModal({
       return;
     }
     setError("");
-    const { lectivasHours, ...rest } = form;
+    const { lectivasHours, subjectDivisions, ...rest } = form;
+    const cleanedDivisions: Record<string, 0 | 1 | "both"> = {};
+    if (form.role === "asignatura" && subjectDivisions) {
+      for (const sid of form.subjectIds) {
+        const val = subjectDivisions[sid];
+        if (val === 0 || val === 1 || val === "both") {
+          cleanedDivisions[sid] = val;
+        }
+      }
+    }
     onSave({
       ...rest,
       name: form.name.trim(),
       email: form.email.trim() || "docente@liceoguacolda.cl",
       chronologicalHours: hoursBreakdown.chronologicalHours,
       ...(lectivasHours !== undefined ? { lectivasHours } : {}),
+      ...(Object.keys(cleanedDivisions).length > 0
+        ? { subjectDivisions: cleanedDivisions }
+        : {}),
       piePedagogicalHours: hoursBreakdown.pieHours,
       maxWeeklyBlocks: Math.max(
         1,
@@ -1366,7 +1421,7 @@ function TeacherEditorModal({
                 ? "Asignaturas en las que realiza acompañamiento (co-docencia PIE)"
                 : "Asignaturas o módulos TP que imparte"}
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 border border-slate-200 rounded-md p-3 bg-slate-50/50 max-h-40 overflow-y-auto">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 border border-slate-200 rounded-md p-3 bg-slate-50/50 max-h-56 overflow-y-auto">
               {data.subjects
                 .filter((s) =>
                   form.role === "diferencial"
@@ -1375,22 +1430,60 @@ function TeacherEditorModal({
                 )
                 .map((subj) => {
                   const checked = form.subjectIds.includes(subj.id);
+                  const isDual =
+                    form.role === "asignatura" && isDualDivisionSubject(subj);
+                  const [div1Label, div2Label] = getSubjectDivisionLabels(subj);
+                  const selectedDiv = getTeacherSubjectDivision(form, subj.id);
                   return (
-                    <label
+                    <div
                       key={subj.id}
-                      className="flex items-center gap-2 text-xs text-slate-700 py-1 px-1.5 rounded hover:bg-white cursor-pointer"
+                      className={`rounded px-1.5 py-1 transition-colors ${
+                        checked && isDual ? "bg-white border border-slate-200 sm:col-span-2" : "hover:bg-white"
+                      }`}
                     >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleSubject(subj.id)}
-                        className="rounded border-slate-300 text-[#0E4D64] focus:ring-[#0E4D64]"
-                      />
-                      <span className="font-mono text-[10px] text-slate-500">
-                        {subj.code}
-                      </span>
-                      <span className="truncate">{subj.name}</span>
-                    </label>
+                      <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSubject(subj.id)}
+                          className="rounded border-slate-300 text-[#0E4D64] focus:ring-[#0E4D64]"
+                        />
+                        <span className="font-mono text-[10px] text-slate-500">
+                          {subj.code}
+                        </span>
+                        <span className="truncate font-medium text-slate-800">
+                          {subj.name}
+                        </span>
+                      </label>
+                      {checked && isDual && (
+                        <div className="mt-2 ml-6 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-slate-500 mr-1">
+                            División que imparte:
+                          </span>
+                          {(
+                            [
+                              { value: 0 as const, label: div1Label },
+                              { value: 1 as const, label: div2Label },
+                              { value: "both" as const, label: "Ambas" },
+                            ]
+                          ).map((opt) => (
+                            <button
+                              key={String(opt.value)}
+                              type="button"
+                              aria-pressed={selectedDiv === opt.value}
+                              onClick={() => setSubjectDivision(subj.id, opt.value)}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                                selectedDiv === opt.value
+                                  ? "bg-[#111318] border-[#111318] text-white"
+                                  : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
             </div>

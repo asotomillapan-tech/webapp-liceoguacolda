@@ -15,6 +15,7 @@ import {
   getAllowedSpecialtiesForGrade,
   getSubjectDivisionLabels,
   getSubjectPlans,
+  getTeacherSubjectDivision,
   isDualDivisionSubject,
   isSpecialtySubject,
   subjectMatchesPlan,
@@ -1131,9 +1132,19 @@ export function SubjectsView({
                                         t,
                                         selectedCourse.id
                                       );
+                                    const tDiv = getTeacherSubjectDivision(t, subj.id);
+                                    const divHint =
+                                      tDiv === 0
+                                        ? ` · ${div1Label}`
+                                        : tDiv === 1
+                                          ? ` · ${div2Label}`
+                                          : tDiv === "both"
+                                            ? ` · Ambas`
+                                            : "";
                                     return (
                                       <option key={t.id} value={t.id}>
                                         {t.name}
+                                        {divHint}
                                         {!assignedToCourse ? " (Otro curso)" : ""}
                                       </option>
                                     );
@@ -1176,9 +1187,19 @@ export function SubjectsView({
                                         t,
                                         selectedCourse.id
                                       );
+                                    const tDiv = getTeacherSubjectDivision(t, subj.id);
+                                    const divHint =
+                                      tDiv === 0
+                                        ? ` · ${div1Label}`
+                                        : tDiv === 1
+                                          ? ` · ${div2Label}`
+                                          : tDiv === "both"
+                                            ? ` · Ambas`
+                                            : "";
                                     return (
                                       <option key={t.id} value={t.id}>
                                         {t.name}
+                                        {divHint}
                                         {!assignedToCourse ? " (Otro curso)" : ""}
                                       </option>
                                     );

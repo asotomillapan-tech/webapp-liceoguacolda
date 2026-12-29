@@ -248,6 +248,7 @@ export function normalizeSchoolData(
         ...(divisionLabels ? { divisionLabels } : {}),
       };
     });
+  const validSubjectIds = new Set(normalizedSubjects.map((s) => s.id));
 
   const normalizedTeachers = parsed.teachers
     .filter(
@@ -318,11 +319,39 @@ export function normalizeSchoolData(
         email: typeof t.email === "string" ? t.email : "",
         role: t.role === "diferencial" ? ("diferencial" as const) : ("asignatura" as const),
         systemRole: inferredSystemRole,
-        subjectIds: Array.isArray(t.subjectIds)
-          ? Array.from(
-              new Set(t.subjectIds.filter((id): id is string => typeof id === "string"))
-            )
-          : [],
+        subjectIds: (() => {
+          const safeIds = Array.isArray(t.subjectIds)
+            ? Array.from(
+                new Set(t.subjectIds.filter((id): id is string => typeof id === "string"))
+              )
+            : [];
+          return safeIds;
+        })(),
+        ...(() => {
+          const safeIds = new Set(
+            Array.isArray(t.subjectIds)
+              ? t.subjectIds.filter((id): id is string => typeof id === "string")
+              : []
+          );
+          const rawDivs = (t as { subjectDivisions?: unknown }).subjectDivisions;
+          if (!rawDivs || typeof rawDivs !== "object" || Array.isArray(rawDivs)) {
+            return { subjectDivisions: undefined };
+          }
+          const cleaned: Record<string, 0 | 1 | "both"> = {};
+          for (const [sid, val] of Object.entries(rawDivs as Record<string, unknown>)) {
+            if (
+              validSubjectIds.has(sid) &&
+              safeIds.has(sid) &&
+              (val === 0 || val === 1 || val === "both")
+            ) {
+              cleaned[sid] = val;
+            }
+          }
+          return {
+            subjectDivisions:
+              Object.keys(cleaned).length > 0 ? cleaned : undefined,
+          };
+        })(),
         courseIds: Array.isArray(t.courseIds)
           ? Array.from(
               new Set(t.courseIds.filter((id): id is string => typeof id === "string"))

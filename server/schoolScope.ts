@@ -22,6 +22,7 @@ export interface StoredTeacher {
   role?: string;
   systemRole?: string;
   subjectIds?: string[];
+  subjectDivisions?: Record<string, 0 | 1 | "both">;
   courseIds?: string[];
   homeroomCourseId?: string | null;
   chronologicalHours?: number;

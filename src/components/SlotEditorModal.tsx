@@ -9,6 +9,7 @@ import {
   SchoolData,
   TimeBlock,
   getSubjectDivisionLabels,
+  getTeacherSubjectDivision,
   isDualDivisionSubject,
   subjectMatchesPlan,
 } from "../types/schedule";
@@ -86,6 +87,14 @@ export function SlotEditorModal({
       const homeroom = getHomeroomTeacherForCourse(data.teachers, course.id);
       if (homeroom) return homeroom.id;
     }
+    if (isDualDivisionSubject(subj)) {
+      const matchingDiv0 = data.teachers.find((t) => {
+        if (t.role !== "asignatura" || !t.subjectIds.includes(subjId)) return false;
+        const d = getTeacherSubjectDivision(t, subjId);
+        return (d === 0 || d === "both") && isTeacherAssignedToCourse(t, course.id);
+      });
+      if (matchingDiv0) return matchingDiv0.id;
+    }
     const matchingBoth = data.teachers.find(
       (t) =>
         t.role === "asignatura" &&
@@ -106,11 +115,22 @@ export function SlotEditorModal({
   const [teacherId, setTeacherId] = useState<string>(
     existingEntry?.teacherId ?? findDefaultTeacher(initialSubjectId)
   );
-  const findDefaultSecondaryTeacher = (subjId: string): string => {
+  const findDefaultSecondaryTeacher = (subjId: string, primaryId?: string): string => {
     const req = data.requirements.find(
       (r) => r.courseId === course.id && r.subjectId === subjId
     );
-    return req?.secondaryTeacherId ?? "";
+    if (req?.secondaryTeacherId) return req.secondaryTeacherId;
+    const subj = data.subjects.find((s) => s.id === subjId);
+    if (isDualDivisionSubject(subj)) {
+      const matchingDiv1 = data.teachers.find((t) => {
+        if (t.role !== "asignatura" || !t.subjectIds.includes(subjId)) return false;
+        if (primaryId && t.id === primaryId) return false;
+        const d = getTeacherSubjectDivision(t, subjId);
+        return (d === 1 || d === "both") && isTeacherAssignedToCourse(t, course.id);
+      });
+      if (matchingDiv1) return matchingDiv1.id;
+    }
+    return "";
   };
   const [secondaryTeacherId, setSecondaryTeacherId] = useState<string>(
     existingEntry?.secondaryTeacherId ?? findDefaultSecondaryTeacher(initialSubjectId)
@@ -138,7 +158,9 @@ export function SlotEditorModal({
       (r) => r.courseId === course.id && r.subjectId === nextSubjectId
     );
     setRoom(req?.room ?? getDefaultRoomForSubject(subj, course));
-    setSecondaryTeacherId(req?.secondaryTeacherId ?? "");
+    setSecondaryTeacherId(
+      findDefaultSecondaryTeacher(nextSubjectId, suggestedTeacher || teacherId)
+    );
     setSecondaryRoom(req?.secondaryRoom ?? "Sala de Música");
     setSupportTeacherId(req?.supportTeacherId ?? "");
   };
@@ -330,10 +352,22 @@ export function SlotEditorModal({
                 const avail = isTeacherAvailable(t, day, block.id);
                 const teachesSubj = t.subjectIds.includes(subjectId);
                 const teachesCourse = isTeacherAssignedToCourse(t, course.id);
+                const tDiv = isDualDivision
+                  ? getTeacherSubjectDivision(t, subjectId)
+                  : undefined;
+                const divHint =
+                  tDiv === 0
+                    ? ` · ${div1Label}`
+                    : tDiv === 1
+                      ? ` · ${div2Label}`
+                      : tDiv === "both"
+                        ? " · Ambas"
+                        : "";
                 return (
                   <option key={t.id} value={t.id}>
                     {t.name}
-                    {teachesSubj ? " (Especialidad)" : ""}
+                    {divHint}
+                    {teachesSubj && !divHint ? " (Especialidad)" : ""}
                     {!teachesCourse ? " — Curso no asignado" : ""}
                     {!avail ? " — No disponible este bloque" : ""}
                   </option>
@@ -365,10 +399,20 @@ export function SlotEditorModal({
                     const avail = isTeacherAvailable(t, day, block.id);
                     const teachesSubj = t.subjectIds.includes(subjectId);
                     const teachesCourse = isTeacherAssignedToCourse(t, course.id);
+                    const tDiv = getTeacherSubjectDivision(t, subjectId);
+                    const divHint =
+                      tDiv === 0
+                        ? ` · ${div1Label}`
+                        : tDiv === 1
+                          ? ` · ${div2Label}`
+                          : tDiv === "both"
+                            ? " · Ambas"
+                            : "";
                     return (
                       <option key={t.id} value={t.id}>
                         {t.name}
-                        {teachesSubj ? " (Especialidad)" : ""}
+                        {divHint}
+                        {teachesSubj && !divHint ? " (Especialidad)" : ""}
                         {!teachesCourse ? " — Curso no asignado" : ""}
                         {!avail ? " — No disponible este bloque" : ""}
                       </option>

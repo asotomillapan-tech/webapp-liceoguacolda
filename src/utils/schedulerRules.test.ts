@@ -1883,3 +1883,98 @@ test("dual-division Artes auto-schedules simultaneously in distinct rooms and re
   });
   assert.ok(clashV.some((v) => v.code === "SECONDARY_TEACHER_CLASH"));
 });
+
+test("teacher.subjectDivisions is sanitized on normalize and autoGenerateSchedule pairs Artes Visuales (0) and Música (1) teachers automatically", () => {
+  const days = ["lunes", "martes", "miercoles", "jueves", "viernes"] as const;
+  const blocks = [
+    { id: "b1", order: 1, label: "B1", kind: "class" as const, startTime: "08:15", endTime: "09:45", pedagogicalHours: 2 },
+  ];
+  const fullAvail = Object.fromEntries(days.map((d) => [d, ["b1"]])) as Record<(typeof days)[number], string[]>;
+
+  const rawData = {
+    institutionName: "Test School",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks,
+    courses: [
+      { id: "1A", name: "1ºA", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+    ],
+    subjects: [
+      {
+        id: "sub-art",
+        name: "Artes",
+        code: "ART",
+        planTypes: ["plan_general" as const],
+        accentColor: "#9333EA",
+        isDualDivision: true,
+        divisionLabels: ["Artes Visuales", "Música"] as [string, string],
+      },
+    ],
+    teachers: [
+      {
+        id: "t-mus",
+        name: "Prof. Música",
+        email: "mus@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-art"],
+        subjectDivisions: { "sub-art": 1 as const, "sub-ghost": 0 as const },
+        courseIds: ["1A"],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 20,
+        availability: fullAvail,
+      },
+      {
+        id: "t-vis",
+        name: "Prof. Visuales",
+        email: "vis@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-art"],
+        subjectDivisions: { "sub-art": 0 as const, "sub-bad": 2 as never },
+        courseIds: ["1A"],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 20,
+        availability: fullAvail,
+      },
+      {
+        id: "t-invalid",
+        name: "Prof. Inválido",
+        email: "inv@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-art"],
+        subjectDivisions: { "sub-art": 99 as never },
+        courseIds: [],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 20,
+        availability: fullAvail,
+      },
+    ],
+    requirements: [
+      {
+        courseId: "1A",
+        subjectId: "sub-art",
+        weeklyHours: 2,
+        room: "Sala Artes",
+        secondaryRoom: "Sala Música",
+      },
+    ],
+    entries: [],
+  };
+
+  const normalized = normalizeSchoolData(rawData);
+  assert.ok(normalized);
+  assert.deepEqual(normalized.teachers.find((t) => t.id === "t-mus")?.subjectDivisions, { "sub-art": 1 });
+  assert.deepEqual(normalized.teachers.find((t) => t.id === "t-vis")?.subjectDivisions, { "sub-art": 0 });
+  assert.equal(normalized.teachers.find((t) => t.id === "t-invalid")?.subjectDivisions, undefined);
+
+  // Even though t-mus appears before t-vis, autoGenerateSchedule must pick t-vis (0) as primary and t-mus (1) as secondary
+  const generated = autoGenerateSchedule(normalized);
+  assert.equal(generated.unplacedCount, 0);
+  const artEntries = generated.entries.filter((e) => e.subjectId === "sub-art");
+  assert.equal(artEntries.length, 1);
+  assert.equal(artEntries[0].teacherId, "t-vis");
+  assert.equal(artEntries[0].secondaryTeacherId, "t-mus");
+});
+
