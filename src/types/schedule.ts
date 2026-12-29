@@ -546,6 +546,27 @@ export interface SchedulingRulesConfig {
   warnTeacherOverCapacity: boolean;
 }
 
+export type ScheduleBackupKind = "manual" | "auto";
+
+export interface ScheduleBackupSummary {
+  entriesCount: number;
+  assignedPedagogicalHours: number;
+  requiredPedagogicalHours: number;
+  coursesWithEntries: number;
+  conflictCount: number;
+}
+
+export interface ScheduleBackup {
+  id: string;
+  label: string;
+  createdAt: string;
+  kind: ScheduleBackupKind;
+  createdBy?: string;
+  entries: ScheduleEntry[];
+  schedulingRules?: SchedulingRulesConfig;
+  summary: ScheduleBackupSummary;
+}
+
 export interface SchoolData {
   institutionName: string;
   commune: string;
@@ -558,6 +579,7 @@ export interface SchoolData {
   entries: ScheduleEntry[];
   gradebook?: GradebookData;
   schedulingRules?: SchedulingRulesConfig;
+  scheduleBackups?: ScheduleBackup[];
 }
 
 export interface NoulAnswer {

@@ -33,6 +33,7 @@ import {
   normalizeSchedulingRules,
   parseTimeToMinutes,
 } from "./schedulerRules";
+import { normalizeScheduleBackups } from "./scheduleBackups";
 
 const STORAGE_KEY = "liceo_guacolda_horarios_v4";
 const META_KEY = "liceo_guacolda_horarios_meta_v4";
@@ -549,6 +550,25 @@ export function normalizeSchoolData(
     };
   }
 
+  const normalizedScheduleBackups = normalizeScheduleBackups(
+    parsed.scheduleBackups,
+    {
+      validCourseIds,
+      validSubjectIds: new Set(normalizedSubjects.map((s) => s.id)),
+      validTeacherIds: new Set(normalizedTeachers.map((t) => t.id)),
+      validBlockIds: new Set(
+        validBlocks.filter((b) => b.kind === "class").map((b) => b.id)
+      ),
+      blockHoursById: new Map(
+        validBlocks.map((b) => [b.id, b.pedagogicalHours])
+      ),
+      totalRequiredHours: normalizedRequirements.reduce(
+        (sum, r) => sum + r.weeklyHours,
+        0
+      ),
+    }
+  );
+
   const baseData: SchoolData = {
     institutionName:
       typeof parsed.institutionName === "string" && parsed.institutionName.trim()
@@ -571,6 +591,9 @@ export function normalizeSchoolData(
     ...(normalizedGradebook ? { gradebook: normalizedGradebook } : {}),
     ...(parsed.schedulingRules
       ? { schedulingRules: normalizeSchedulingRules(parsed.schedulingRules) }
+      : {}),
+    ...(normalizedScheduleBackups.length > 0
+      ? { scheduleBackups: normalizedScheduleBackups }
       : {}),
   };
 

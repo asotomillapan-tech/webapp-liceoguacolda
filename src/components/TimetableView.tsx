@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Download,
   FileSpreadsheet,
+  History,
   Plus,
   RefreshCw,
   SlidersHorizontal,
@@ -51,6 +52,7 @@ import {
 import { SlotEditorModal } from "./SlotEditorModal";
 import { TeacherHourlyTimeline } from "./TeacherHourlyTimeline";
 import { SchedulingRulesPanel } from "./SchedulingRulesPanel";
+import { ScheduleBackupsPanel } from "./ScheduleBackupsPanel";
 
 interface TimetableViewProps {
   data: SchoolData;
@@ -63,6 +65,12 @@ interface TimetableViewProps {
   isGenerating?: boolean;
   onApplyMissingHourFix?: (action: MissingHourFixAction) => void;
   onUpdateSchedulingRules?: (rules: SchedulingRulesConfig) => void;
+  onCreateBackup?: (label?: string) => void;
+  onRestoreBackup?: (
+    backupId: string,
+    options?: { restoreRules?: boolean }
+  ) => void;
+  onDeleteBackup?: (backupId: string) => void;
   onClearCourse: (courseId: string) => void;
 }
 
@@ -77,6 +85,9 @@ export function TimetableView({
   isGenerating = false,
   onApplyMissingHourFix,
   onUpdateSchedulingRules,
+  onCreateBackup,
+  onRestoreBackup,
+  onDeleteBackup,
   onClearCourse,
 }: TimetableViewProps) {
   const mode = activeView?.mode ?? "administrador";
@@ -175,6 +186,10 @@ export function TimetableView({
   const [showRulesPanel, setShowRulesPanel] = useState(
     () => searchParams.get("panel") === "reglas"
   );
+  const [showBackupsPanel, setShowBackupsPanel] = useState(
+    () => searchParams.get("panel") === "respaldos"
+  );
+  const scheduleBackups = data.scheduleBackups ?? [];
 
   const effectiveRules = useMemo(
     () => getEffectiveSchedulingRules(data.schedulingRules),
@@ -713,6 +728,26 @@ export function TimetableView({
                 </span>
               </button>
             )}
+            {isAdmin && onCreateBackup && onRestoreBackup && onDeleteBackup && (
+              <button
+                type="button"
+                aria-expanded={showBackupsPanel}
+                onClick={() => setShowBackupsPanel((v) => !v)}
+                className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition-colors whitespace-nowrap ${
+                  showBackupsPanel
+                    ? "bg-[#0E4D64] text-white border-[#0E4D64]"
+                    : "bg-white hover:bg-[#F6F7F9] text-[#111318] border-black/12"
+                }`}
+              >
+                <History className="h-4 w-4" aria-hidden="true" />
+                <span>
+                  Respaldos
+                  {scheduleBackups.length > 0
+                    ? ` (${scheduleBackups.length})`
+                    : ""}
+                </span>
+              </button>
+            )}
             {viewMode === "course" && isAdmin ? (
               <button
                 type="button"
@@ -991,6 +1026,23 @@ export function TimetableView({
           onClose={() => setShowRulesPanel(false)}
         />
       )}
+
+      {/* Schedule Backups / Safe Points Panel (Admin only) */}
+      {isAdmin &&
+        showBackupsPanel &&
+        onCreateBackup &&
+        onRestoreBackup &&
+        onDeleteBackup && (
+          <ScheduleBackupsPanel
+            backups={scheduleBackups}
+            currentEntries={data.entries}
+            isGenerating={isGenerating}
+            onCreateBackup={onCreateBackup}
+            onRestoreBackup={onRestoreBackup}
+            onDeleteBackup={onDeleteBackup}
+            onClose={() => setShowBackupsPanel(false)}
+          />
+        )}
 
       {/* Missing Hours Diagnostic Panel (Admin only, strictly when active course/teacher has missing hours) */}
       {isAdmin && visibleMissingDiagnostics.length > 0 && (

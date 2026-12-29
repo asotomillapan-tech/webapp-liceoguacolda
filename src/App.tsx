@@ -68,6 +68,12 @@ import {
   updateSupportActionApi,
 } from "./utils/api";
 import {
+  appendScheduleBackup,
+  createScheduleBackup,
+  deleteScheduleBackup,
+  restoreScheduleBackup,
+} from "./utils/scheduleBackups";
+import {
   type RealtimeServerEvent,
   connectRealtimeClient,
 } from "./utils/realtimeClient";
@@ -1134,21 +1140,42 @@ export default function App() {
         const res = autoGenerateSchedule(snapshot, {
           keepExisting: mode === "fill",
         });
-        setData((prev) => ({ ...prev, entries: res.entries }));
+        const actorName = currentUser?.name;
+        setData((prev) => {
+          const nextBackups =
+            prev.entries.length > 0
+              ? appendScheduleBackup(
+                  prev.scheduleBackups,
+                  createScheduleBackup(prev, {
+                    kind: "auto",
+                    label:
+                      mode === "rebuild"
+                        ? "Respaldo automático antes de reorganizar"
+                        : "Respaldo automático antes de completar pendientes",
+                    createdBy: actorName,
+                  })
+                )
+              : prev.scheduleBackups;
+          return {
+            ...prev,
+            entries: res.entries,
+            ...(nextBackups ? { scheduleBackups: nextBackups } : {}),
+          };
+        });
         const attemptsCount = res.attempts ?? 1;
         if (res.unplacedCount === 0) {
           const retrySuffix =
             attemptsCount > 1 ? ` tras ${attemptsCount} intentos` : "";
           showNotice(
             mode === "rebuild"
-              ? `Horario reorganizado completamente (${res.entries.length} bloques sin conflictos${retrySuffix}).`
+              ? `Horario reorganizado completamente (${res.entries.length} bloques sin conflictos${retrySuffix}). Se guardó una copia automática del horario anterior.`
               : `Se completaron ${res.placedCount} bloques pendientes sin conflictos${retrySuffix}.`
           );
         } else {
           showNotice(
             mode === "fill"
               ? `Se asignaron ${res.placedCount} bloques tras ${attemptsCount} intentos. Quedaron ${res.unplacedCount} sin asignar; prueba Reorganizar o revisa el motivo y las sugerencias en Horarios.`
-              : `Se asignaron ${res.placedCount} bloques tras ${attemptsCount} intentos de reorganización. Quedaron ${res.unplacedCount} sin asignar; revisa el motivo y las sugerencias en Horarios.`
+              : `Se asignaron ${res.placedCount} bloques tras ${attemptsCount} intentos de reorganización. Quedaron ${res.unplacedCount} sin asignar; puedes volver a la copia anterior desde Respaldos.`
           );
         }
       } finally {
@@ -1222,11 +1249,73 @@ export default function App() {
 
   const handleClearCourse = (courseId: string) => {
     const course = dataRef.current.courses.find((c) => c.id === courseId);
+    const courseName = course?.name ?? courseId;
+    const actorName = currentUser?.name;
+    setData((prev) => {
+      const hasEntriesForCourse = prev.entries.some(
+        (e) => e.courseId === courseId
+      );
+      const nextBackups = hasEntriesForCourse
+        ? appendScheduleBackup(
+            prev.scheduleBackups,
+            createScheduleBackup(prev, {
+              kind: "auto",
+              label: `Respaldo automático antes de limpiar ${courseName}`,
+              createdBy: actorName,
+            })
+          )
+        : prev.scheduleBackups;
+      return {
+        ...prev,
+        entries: prev.entries.filter((e) => e.courseId !== courseId),
+        ...(nextBackups ? { scheduleBackups: nextBackups } : {}),
+      };
+    });
+    showNotice(
+      `Se limpió el horario de ${courseName}. Se guardó una copia automática en Respaldos.`
+    );
+  };
+
+  const handleCreateScheduleBackup = (label?: string) => {
+    const actorName = currentUser?.name;
+    const created = createScheduleBackup(dataRef.current, {
+      kind: "manual",
+      label,
+      createdBy: actorName,
+    });
     setData((prev) => ({
       ...prev,
-      entries: prev.entries.filter((e) => e.courseId !== courseId),
+      scheduleBackups: appendScheduleBackup(prev.scheduleBackups, created),
     }));
-    showNotice(`Se limpió el horario de ${course?.name ?? courseId}.`);
+    showNotice(`Copia de seguridad guardada: "${created.label}".`);
+  };
+
+  const handleRestoreScheduleBackup = (
+    backupId: string,
+    options?: { restoreRules?: boolean }
+  ) => {
+    const actorName = currentUser?.name;
+    const result = restoreScheduleBackup(dataRef.current, backupId, {
+      restoreRules: options?.restoreRules ?? true,
+      createdBy: actorName,
+    });
+    if (!result) {
+      showNotice("No se encontró la copia de seguridad seleccionada.");
+      return;
+    }
+    setData(result.data);
+    const orphanNote =
+      result.droppedOrphanCount > 0
+        ? ` (${result.droppedOrphanCount} bloque(s) omitidos por cursos/docentes eliminados)`
+        : "";
+    showNotice(
+      `Horario restaurado desde "${result.backup.label}" (${result.restoredCount} bloques)${orphanNote}.`
+    );
+  };
+
+  const handleDeleteScheduleBackup = (backupId: string) => {
+    setData((prev) => deleteScheduleBackup(prev, backupId));
+    showNotice("Copia de seguridad eliminada.");
   };
 
   const handleSaveTeacher = (teacher: Teacher) => {
@@ -1870,6 +1959,9 @@ export default function App() {
                     isGenerating={isGeneratingSchedule}
                     onApplyMissingHourFix={handleApplyMissingHourFix}
                     onUpdateSchedulingRules={handleUpdateSchedulingRules}
+                    onCreateBackup={handleCreateScheduleBackup}
+                    onRestoreBackup={handleRestoreScheduleBackup}
+                    onDeleteBackup={handleDeleteScheduleBackup}
                     onClearCourse={handleClearCourse}
                   />
                 }
