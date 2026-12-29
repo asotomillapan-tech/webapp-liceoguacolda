@@ -2231,4 +2231,61 @@ test("diagnoseMissingScheduleHours identifies why hours remain unplaced and retu
   assert.ok(musDiag.suggestions.some((s) => /Asignaturas|profesor/i.test(s)));
 });
 
+test("autoGenerateSchedule retries and reorganizes a tightly constrained 1h-block schedule with recesses, Artes, and separate Consejo de curso/Orientación", () => {
+  const days = ["lunes", "martes", "miercoles", "jueves", "viernes"] as const;
+  const blocks = [
+    { id: "h1", order: 1, label: "H1", kind: "class" as const, startTime: "08:15", endTime: "08:55", pedagogicalHours: 1 },
+    { id: "h2", order: 2, label: "H2", kind: "class" as const, startTime: "08:55", endTime: "09:35", pedagogicalHours: 1 },
+    { id: "r1", order: 3, label: "Recreo", kind: "break" as const, startTime: "09:35", endTime: "09:50", pedagogicalHours: 0 },
+    { id: "h3", order: 4, label: "H3", kind: "class" as const, startTime: "09:50", endTime: "10:30", pedagogicalHours: 1 },
+    { id: "h4", order: 5, label: "H4", kind: "class" as const, startTime: "10:30", endTime: "11:10", pedagogicalHours: 1 },
+  ];
+  const fullAvail = Object.fromEntries(days.map((d) => [d, ["h1", "h2", "h3", "h4"]])) as Record<(typeof days)[number], string[]>;
+  // Short Friday for homeroom teacher: only 3 days of Math + 2 days of CCU/ORI => exact 5/5 day saturation!
+  const constrainedData = {
+    institutionName: "Test School",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks,
+    courses: [
+      { id: "1A", name: "1º Medio A", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+      { id: "1B", name: "1º Medio B", grade: 1 as const, section: "B", specialty: "plan_general" as const, room: "Sala 102" },
+    ],
+    subjects: [
+      { id: "sub-mat", name: "Matemática", code: "MAT", planTypes: ["plan_general" as const], accentColor: "#2563EB" },
+      { id: "sub-art", name: "Artes", code: "ART", planTypes: ["plan_general" as const], accentColor: "#BE123C", isDualDivision: true, divisionLabels: ["Artes Visuales", "Música"] as [string, string] },
+      { id: "sub-efi", name: "Educación Física", code: "EFI", planTypes: ["plan_general" as const], accentColor: "#0D9488" },
+      { id: "sub-ccu", name: "Consejo de curso", code: "CCU", planTypes: ["jefatura" as const], jefaturaKind: "consejo_curso" as const, accentColor: "#475569" },
+      { id: "sub-ori", name: "Orientación", code: "ORI", planTypes: ["jefatura" as const], jefaturaKind: "orientacion" as const, accentColor: "#64748B" },
+    ],
+    teachers: [
+      { id: "t-mat", name: "Prof. Mat", email: "m@t.cl", role: "asignatura" as const, subjectIds: ["sub-mat", "sub-ccu", "sub-ori"], courseIds: ["1A", "1B"], homeroomCourseId: "1A", chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+      { id: "t-vis", name: "Prof. Vis", email: "v@t.cl", role: "asignatura" as const, subjectIds: ["sub-art"], subjectDivisions: { "sub-art": 0 as const }, courseIds: ["1A", "1B"], homeroomCourseId: null, chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+      { id: "t-mus", name: "Prof. Mus", email: "u@t.cl", role: "asignatura" as const, subjectIds: ["sub-art"], subjectDivisions: { "sub-art": 1 as const }, courseIds: ["1A", "1B"], homeroomCourseId: null, chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+      { id: "t-efi", name: "Prof. EFI", email: "e@t.cl", role: "asignatura" as const, subjectIds: ["sub-efi", "sub-ccu", "sub-ori"], courseIds: ["1A", "1B"], homeroomCourseId: "1B", chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-mat", weeklyHours: 6, preferredTeacherId: "t-mat" },
+      { courseId: "1A", subjectId: "sub-art", weeklyHours: 2, preferredTeacherId: "t-vis", secondaryTeacherId: "t-mus", room: "Sala Artes", secondaryRoom: "Sala Música" },
+      { courseId: "1A", subjectId: "sub-efi", weeklyHours: 2, preferredTeacherId: "t-efi" },
+      { courseId: "1A", subjectId: "sub-ccu", weeklyHours: 1, preferredTeacherId: "t-mat" },
+      { courseId: "1A", subjectId: "sub-ori", weeklyHours: 1, preferredTeacherId: "t-mat" },
+      { courseId: "1B", subjectId: "sub-mat", weeklyHours: 6, preferredTeacherId: "t-mat" },
+      { courseId: "1B", subjectId: "sub-art", weeklyHours: 2, preferredTeacherId: "t-vis", secondaryTeacherId: "t-mus", room: "Sala Artes", secondaryRoom: "Sala Música" },
+      { courseId: "1B", subjectId: "sub-efi", weeklyHours: 2, preferredTeacherId: "t-efi" },
+      { courseId: "1B", subjectId: "sub-ccu", weeklyHours: 1, preferredTeacherId: "t-efi" },
+      { courseId: "1B", subjectId: "sub-ori", weeklyHours: 1, preferredTeacherId: "t-efi" },
+    ],
+    entries: [],
+  };
+
+  const result = autoGenerateSchedule(constrainedData);
+  assert.equal(result.unplacedCount, 0, `Expected 0 unplaced, got ${result.unplacedCount}`);
+  assert.equal(
+    validateFullSchedule({ ...constrainedData, entries: result.entries }).filter((v) => v.severity === "error").length,
+    0
+  );
+  assert.equal(diagnoseMissingScheduleHours({ ...constrainedData, entries: result.entries }).length, 0);
+});
+
 

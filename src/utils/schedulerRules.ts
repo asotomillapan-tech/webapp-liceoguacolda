@@ -2216,6 +2216,130 @@ export function autoGenerateSchedule(
   entries: ScheduleEntry[];
   unplacedCount: number;
   placedCount: number;
+  attempts?: number;
+} {
+  const keepExisting = Boolean(options?.keepExisting);
+  const startTime = Date.now();
+  const TIME_BUDGET_MS = 1200;
+
+  const defaultDayOrder: DayOfWeek[] = [
+    "lunes",
+    "martes",
+    "miercoles",
+    "jueves",
+    "viernes",
+  ];
+
+  // Attempt 1: Standard priority & default weekday order
+  const first = runSingleSchedulePass(data, {
+    keepExisting,
+    dayOrder: defaultDayOrder,
+  });
+  if (first.unplacedCount === 0) {
+    return {
+      entries: first.entries,
+      unplacedCount: 0,
+      placedCount: first.placedCount,
+      attempts: 1,
+    };
+  }
+
+  let best = first;
+  const accumulatedFailedKeys = new Set<string>(first.failedTaskKeys);
+
+  const strategies: Array<{
+    dayOrder: DayOfWeek[];
+    boostedTaskKeys?: Set<string>;
+    groupByTightestCourse?: boolean;
+    groupByTightestTeacher?: boolean;
+  }> = [
+    // 2. Conflict-directed restart: place previously stuck subjects first
+    {
+      dayOrder: defaultDayOrder,
+      boostedTaskKeys: new Set(first.failedTaskKeys),
+    },
+    // 3. Reverse week (prioritize Friday/shorter days first)
+    {
+      dayOrder: ["viernes", "jueves", "miercoles", "martes", "lunes"],
+    },
+    // 4. Mid-week / early-start days first
+    {
+      dayOrder: ["martes", "miercoles", "jueves", "lunes", "viernes"],
+    },
+    // 5. Boost stuck tasks + reverse day order
+    {
+      dayOrder: ["viernes", "jueves", "miercoles", "martes", "lunes"],
+      boostedTaskKeys: new Set(accumulatedFailedKeys),
+    },
+    // 6. Tightest courses first
+    {
+      dayOrder: ["miercoles", "lunes", "jueves", "martes", "viernes"],
+      groupByTightestCourse: true,
+    },
+    // 7. Tightest teachers first
+    {
+      dayOrder: ["jueves", "martes", "viernes", "lunes", "miercoles"],
+      groupByTightestTeacher: true,
+    },
+    // 8. Final combined restart boosting every task that ever struggled
+    {
+      dayOrder: ["martes", "jueves", "lunes", "miercoles", "viernes"],
+      boostedTaskKeys: new Set(accumulatedFailedKeys),
+      groupByTightestCourse: true,
+    },
+  ];
+
+  let attempts = 1;
+  for (const strategy of strategies) {
+    if (Date.now() - startTime >= TIME_BUDGET_MS) break;
+    // Update boost set if strategy tracks accumulated failures
+    const boosted = strategy.boostedTaskKeys
+      ? new Set([...strategy.boostedTaskKeys, ...accumulatedFailedKeys])
+      : undefined;
+    const candidate = runSingleSchedulePass(data, {
+      keepExisting,
+      dayOrder: strategy.dayOrder,
+      boostedTaskKeys: boosted,
+      groupByTightestCourse: strategy.groupByTightestCourse,
+      groupByTightestTeacher: strategy.groupByTightestTeacher,
+    });
+    attempts++;
+    for (const k of candidate.failedTaskKeys) {
+      accumulatedFailedKeys.add(k);
+    }
+
+    if (
+      candidate.unplacedCount < best.unplacedCount ||
+      (candidate.unplacedCount === best.unplacedCount &&
+        candidate.placedCount > best.placedCount)
+    ) {
+      best = candidate;
+    }
+    if (best.unplacedCount === 0) break;
+  }
+
+  return {
+    entries: best.entries,
+    unplacedCount: best.unplacedCount,
+    placedCount: best.placedCount,
+    attempts,
+  };
+}
+
+function runSingleSchedulePass(
+  data: SchoolData,
+  options: {
+    keepExisting: boolean;
+    dayOrder: DayOfWeek[];
+    boostedTaskKeys?: Set<string>;
+    groupByTightestCourse?: boolean;
+    groupByTightestTeacher?: boolean;
+  }
+): {
+  entries: ScheduleEntry[];
+  unplacedCount: number;
+  placedCount: number;
+  failedTaskKeys: string[];
 } {
   const classBlocks = getClassBlocks(data.blocks);
   const blockHoursMap = new Map(
@@ -2225,17 +2349,21 @@ export function autoGenerateSchedule(
   const twoHourBlocks = classBlocks.filter((b) => b.pedagogicalHours === 2);
   const usesOnlyOneHourBlocks =
     oneHourBlocks.length > 0 && twoHourBlocks.length === 0;
-  const days = DAYS_OF_WEEK.map((d) => d.id);
+  const days = options.dayOrder;
   const hasAnyConsecutiveTwoHourPair = days.some(
     (d) => getConsecutiveClassBlockPairsForDay(data.blocks, d, 2).length > 0
   );
 
-  const workingEntries: ScheduleEntry[] = options?.keepExisting
+  const workingEntries: ScheduleEntry[] = options.keepExisting
     ? data.entries.map((e) => ({ ...e }))
     : [];
+  const lockedEntryIds = new Set<string>(
+    options.keepExisting ? data.entries.map((e) => e.id) : []
+  );
 
   let placedCount = 0;
   let unplacedCount = 0;
+  const failedTaskKeys: string[] = [];
 
   interface Task {
     courseId: string;
@@ -2501,7 +2629,42 @@ export function autoGenerateSchedule(
     }
   }
 
-  tasks.sort((a, b) => a.priority - b.priority);
+  const courseRequiredHours = new Map<string, number>();
+  for (const r of data.requirements) {
+    courseRequiredHours.set(
+      r.courseId,
+      (courseRequiredHours.get(r.courseId) ?? 0) + r.weeklyHours
+    );
+  }
+  const teacherLoadCount = new Map<string, number>();
+  for (const t of tasks) {
+    teacherLoadCount.set(
+      t.teacherId,
+      (teacherLoadCount.get(t.teacherId) ?? 0) + t.durationHours
+    );
+  }
+
+  tasks.sort((a, b) => {
+    const aKey = `${a.courseId}|${a.subjectId}`;
+    const bKey = `${b.courseId}|${b.subjectId}`;
+    const aBoost = options.boostedTaskKeys?.has(aKey) ? 0 : 1;
+    const bBoost = options.boostedTaskKeys?.has(bKey) ? 0 : 1;
+    if (aBoost !== bBoost) return aBoost - bBoost;
+
+    if (options.groupByTightestCourse) {
+      const aHrs = courseRequiredHours.get(a.courseId) ?? 0;
+      const bHrs = courseRequiredHours.get(b.courseId) ?? 0;
+      if (aHrs !== bHrs) return bHrs - aHrs;
+    }
+
+    if (options.groupByTightestTeacher) {
+      const aLoad = teacherLoadCount.get(a.teacherId) ?? 0;
+      const bLoad = teacherLoadCount.get(b.teacherId) ?? 0;
+      if (aLoad !== bLoad) return bLoad - aLoad;
+    }
+
+    return a.priority - b.priority;
+  });
 
   const pickSupportTeacherId = (
     task: Task,
@@ -2697,11 +2860,131 @@ export function autoGenerateSchedule(
       if (!placedPair) {
         placedPair = tryPlacePair(false);
       }
+      // If no clean recess-free pair fits yet, try moving 1 single non-protected blocker out of a pair
+      if (!placedPair && isOneHourPairTask) {
+        outerPairRepair: for (const day of rankedDays) {
+          const pairs = getConsecutiveClassBlockPairsForDay(
+            data.blocks,
+            day,
+            pairUnitHours
+          );
+          for (const [blockA, blockB] of pairs) {
+            const blockers = workingEntries
+              .map((e, idx) => ({ e, idx }))
+              .filter(
+                ({ e }) =>
+                  e.courseId === task.courseId &&
+                  e.day === day &&
+                  (e.blockId === blockA.id || e.blockId === blockB.id)
+              );
+            if (blockers.length !== 1) continue;
+            const { e: blocker, idx: blockerIdx } = blockers[0];
+            if (lockedEntryIds.has(blocker.id)) continue;
+            const blockerSubj = data.subjects.find(
+              (s) => s.id === blocker.subjectId
+            );
+            const blockerIsPaired = workingEntries.some(
+              (other, i) =>
+                i !== blockerIdx &&
+                other.courseId === blocker.courseId &&
+                other.day === blocker.day &&
+                other.subjectId === blocker.subjectId
+            );
+            if (blockerSubj?.consecutiveHours || blockerIsPaired) continue;
+
+            const withoutBlocker = workingEntries.filter(
+              (_, i) => i !== blockerIdx
+            );
+            const candA: ScheduleEntry = {
+              id: `ent-${task.courseId}-${day}-${blockA.id}`,
+              courseId: task.courseId,
+              day,
+              blockId: blockA.id,
+              subjectId: task.subjectId,
+              teacherId: task.teacherId,
+              ...(task.secondaryTeacherId
+                ? { secondaryTeacherId: task.secondaryTeacherId }
+                : {}),
+              supportTeacherId: null,
+              room: task.room,
+              ...(task.secondaryRoom ? { secondaryRoom: task.secondaryRoom } : {}),
+            };
+            if (
+              validateAssignment({ ...data, entries: withoutBlocker }, candA).some(
+                (v) => v.severity === "error"
+              )
+            ) {
+              continue;
+            }
+            const withA = [...withoutBlocker, candA];
+            const candB: ScheduleEntry = {
+              id: `ent-${task.courseId}-${day}-${blockB.id}`,
+              courseId: task.courseId,
+              day,
+              blockId: blockB.id,
+              subjectId: task.subjectId,
+              teacherId: task.teacherId,
+              ...(task.secondaryTeacherId
+                ? { secondaryTeacherId: task.secondaryTeacherId }
+                : {}),
+              supportTeacherId: null,
+              room: task.room,
+              ...(task.secondaryRoom ? { secondaryRoom: task.secondaryRoom } : {}),
+            };
+            if (
+              validateAssignment({ ...data, entries: withA }, candB).some(
+                (v) => v.severity === "error"
+              )
+            ) {
+              continue;
+            }
+            const withPair = [...withA, candB];
+            for (const altDay of days) {
+              for (const altBlock of oneHourBlocks) {
+                if (!isBlockEnabledOnDay(altBlock, altDay)) continue;
+                if (
+                  withPair.some(
+                    (e) =>
+                      e.courseId === blocker.courseId &&
+                      e.day === altDay &&
+                      e.blockId === altBlock.id
+                  )
+                ) {
+                  continue;
+                }
+                const movedBlocker: ScheduleEntry = {
+                  ...blocker,
+                  id: `ent-${blocker.courseId}-${altDay}-${altBlock.id}`,
+                  day: altDay,
+                  blockId: altBlock.id,
+                };
+                if (
+                  !validateAssignment(
+                    { ...data, entries: withPair },
+                    movedBlocker
+                  ).some((v) => v.severity === "error")
+                ) {
+                  workingEntries.splice(
+                    0,
+                    workingEntries.length,
+                    ...withPair,
+                    movedBlocker
+                  );
+                  placedCount += 2;
+                  placedPair = true;
+                  break outerPairRepair;
+                }
+              }
+            }
+          }
+        }
+      }
       if (placedPair) {
         continue;
       }
       if (task.durationHours === 4) {
         unplacedCount += 2;
+        failedTaskKeys.push(`${task.courseId}|${task.subjectId}`);
         continue;
       }
       // For 1-hour-block schools, fall through to place 2 individual 1-hour blocks if no consecutive pair fits
@@ -2748,15 +3031,18 @@ export function autoGenerateSchedule(
           }
           if (fallbackPlaced) break;
         }
-        if (!fallbackPlaced) unplacedCount++;
+        if (!fallbackPlaced) {
+          unplacedCount++;
+          failedTaskKeys.push(`${task.courseId}|${task.subjectId}`);
+        }
       }
       continue;
     }
 
     const eligibleBlocks = getEligibleBlocksForDuration(task.durationHours);
     const preferredDays: DayOfWeek[] = task.isJefatura
-      ? ["miercoles", "jueves", "martes", "viernes", "lunes"]
-      : ["lunes", "martes", "miercoles", "jueves", "viernes"];
+      ? ["miercoles", "jueves", ...days.filter((d) => d !== "miercoles" && d !== "jueves")]
+      : days;
 
     // Balance daily load per course while preferring days that don't yet have this subject
     const rankedDays = [...preferredDays].sort((dA, dB) => {
@@ -2887,6 +3173,7 @@ export function autoGenerateSchedule(
           );
           if (blockerIdx === -1) continue;
           const blocker = workingEntries[blockerIdx];
+          if (lockedEntryIds.has(blocker.id)) continue;
           const blockerSubject = data.subjects.find(
             (s) => s.id === blocker.subjectId
           );
@@ -2967,9 +3254,110 @@ export function autoGenerateSchedule(
     }
 
     if (!placed) {
+      // Teacher-blocker relocation: when course slot is open but teacher is busy in another course
+      outerTeacherRepair: for (const day of rankedDays) {
+        for (const block of eligibleBlocks) {
+          if (!isBlockEnabledOnDay(block, day)) continue;
+          const courseBusy = workingEntries.some(
+            (e) =>
+              e.courseId === task.courseId &&
+              e.day === day &&
+              e.blockId === block.id
+          );
+          if (courseBusy) continue;
+          const tBlockerIdx = workingEntries.findIndex(
+            (e) =>
+              e.day === day &&
+              e.blockId === block.id &&
+              (e.teacherId === task.teacherId ||
+                e.secondaryTeacherId === task.teacherId ||
+                (task.secondaryTeacherId &&
+                  (e.teacherId === task.secondaryTeacherId ||
+                    e.secondaryTeacherId === task.secondaryTeacherId)))
+          );
+          if (tBlockerIdx === -1) continue;
+          const tBlocker = workingEntries[tBlockerIdx];
+          if (lockedEntryIds.has(tBlocker.id)) continue;
+          const tSubj = data.subjects.find((s) => s.id === tBlocker.subjectId);
+          const tIsPaired =
+            usesOnlyOneHourBlocks &&
+            workingEntries.some(
+              (e, i) =>
+                i !== tBlockerIdx &&
+                e.courseId === tBlocker.courseId &&
+                e.day === tBlocker.day &&
+                e.subjectId === tBlocker.subjectId
+            );
+          if (tSubj?.consecutiveHours || tIsPaired) continue;
+
+          const withoutTBlocker = workingEntries.filter(
+            (_, i) => i !== tBlockerIdx
+          );
+          const candidate: ScheduleEntry = {
+            id: `ent-${task.courseId}-${day}-${block.id}`,
+            courseId: task.courseId,
+            day,
+            blockId: block.id,
+            subjectId: task.subjectId,
+            teacherId: task.teacherId,
+            ...(task.secondaryTeacherId
+              ? { secondaryTeacherId: task.secondaryTeacherId }
+              : {}),
+            supportTeacherId: null,
+            room: task.room,
+            ...(task.secondaryRoom ? { secondaryRoom: task.secondaryRoom } : {}),
+          };
+          if (
+            validateAssignment(
+              { ...data, entries: withoutTBlocker },
+              candidate
+            ).some((v) => v.severity === "error")
+          ) {
+            continue;
+          }
+          const withCand = [...withoutTBlocker, candidate];
+          const tDur = (blockHoursMap.get(tBlocker.blockId) ?? 2) as 1 | 2;
+          const tEligible = getEligibleBlocksForDuration(tDur);
+          for (const altDay of days) {
+            for (const altBlock of tEligible) {
+              if (!isBlockEnabledOnDay(altBlock, altDay)) continue;
+              if (
+                withCand.some(
+                  (e) =>
+                    e.courseId === tBlocker.courseId &&
+                    e.day === altDay &&
+                    e.blockId === altBlock.id
+                )
+              ) {
+                continue;
+              }
+              const movedT: ScheduleEntry = {
+                ...tBlocker,
+                id: `ent-${tBlocker.courseId}-${altDay}-${altBlock.id}`,
+                day: altDay,
+                blockId: altBlock.id,
+              };
+              if (
+                !validateAssignment({ ...data, entries: withCand }, movedT).some(
+                  (v) => v.severity === "error"
+                )
+              ) {
+                workingEntries.splice(tBlockerIdx, 1, candidate, movedT);
+                placedCount++;
+                placed = true;
+                break outerTeacherRepair;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!placed) {
       // 2-step swap/relocation pass (augmenting path for saturated 1h/2h blocks)
       const isProtectedEntry = (idx: number): boolean => {
         const entry = workingEntries[idx];
+        if (lockedEntryIds.has(entry.id)) return true;
         const subj = data.subjects.find((s) => s.id === entry.subjectId);
         if (subj?.consecutiveHours) return true;
         if (
@@ -3109,6 +3497,7 @@ export function autoGenerateSchedule(
 
     if (!placed) {
       unplacedCount++;
+      failedTaskKeys.push(`${task.courseId}|${task.subjectId}`);
     }
   }
 
@@ -3116,6 +3505,7 @@ export function autoGenerateSchedule(
     entries: workingEntries,
     unplacedCount,
     placedCount,
+    failedTaskKeys: Array.from(new Set(failedTaskKeys)),
   };
 }
 

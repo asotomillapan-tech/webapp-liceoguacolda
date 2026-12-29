@@ -1127,14 +1127,18 @@ export default function App() {
         keepExisting: mode === "fill",
       });
       if (res.unplacedCount === 0) {
+        const retrySuffix =
+          res.attempts && res.attempts > 1 ? ` tras ${res.attempts} intentos` : "";
         showNotice(
           mode === "rebuild"
-            ? `Horario reorganizado completamente (${res.entries.length} bloques sin conflictos).`
-            : `Se completaron ${res.placedCount} bloques pendientes sin conflictos.`
+            ? `Horario reorganizado completamente (${res.entries.length} bloques sin conflictos${retrySuffix}).`
+            : `Se completaron ${res.placedCount} bloques pendientes sin conflictos${retrySuffix}.`
         );
       } else {
         showNotice(
-          `Se asignaron ${res.placedCount} bloques. Quedaron ${res.unplacedCount} sin asignar; revisa el motivo y las sugerencias en Horarios.`
+          mode === "fill"
+            ? `Se asignaron ${res.placedCount} bloques. Quedaron ${res.unplacedCount} sin asignar; prueba Reorganizar o revisa el motivo y las sugerencias en Horarios.`
+            : `Se asignaron ${res.placedCount} bloques tras ${res.attempts ?? 1} intentos de reorganización. Quedaron ${res.unplacedCount} sin asignar; revisa el motivo y las sugerencias en Horarios.`
         );
       }
       return { ...prev, entries: res.entries };
