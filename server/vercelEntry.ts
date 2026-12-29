@@ -6,10 +6,13 @@ const app = createApiApp({ finalizeApi404: true });
 
 /**
  * Restores the original `/api/...` pathname and query string when Vercel
- * rewrites `/api/(.*)` to `/api/index?__api_path=$1`.
- * If `rawUrl` already contains the real `/api/...` route, it is returned unchanged.
+ * rewrites `/api/(.*)` -> `/api/index?__api_path=$1` (or passes the original
+ * URL directly / via proxy headers).
  */
-export function restoreVercelApiUrl(rawUrl: string | undefined): string {
+export function restoreVercelApiUrl(
+  rawUrl: string | undefined,
+  headers?: http.IncomingHttpHeaders
+): string {
   if (!rawUrl) return "/api";
   try {
     const parsed = new URL(rawUrl, "http://localhost");
@@ -24,6 +27,25 @@ export function restoreVercelApiUrl(rawUrl: string | undefined): string {
       const restoredPath = cleanSegment ? `/api/${cleanSegment}` : "/api";
       return query ? `${restoredPath}?${query}` : restoredPath;
     }
+
+    if (
+      (parsed.pathname === "/api/index" || parsed.pathname === "/api") &&
+      headers
+    ) {
+      const forwarded =
+        headers["x-vercel-original-url"] ||
+        headers["x-forwarded-uri"] ||
+        headers["x-original-url"];
+      const candidate = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+      if (
+        typeof candidate === "string" &&
+        candidate.startsWith("/api/") &&
+        candidate !== "/api/index"
+      ) {
+        return candidate;
+      }
+    }
+
     return rawUrl;
   } catch {
     return rawUrl;
@@ -35,7 +57,7 @@ export default function vercelApiHandler(
   res: http.ServerResponse
 ): void {
   try {
-    req.url = restoreVercelApiUrl(req.url);
+    req.url = restoreVercelApiUrl(req.url, req.headers);
     app(req as unknown as express.Request, res as unknown as express.Response);
   } catch (err) {
     if (!res.headersSent) {
