@@ -101,7 +101,10 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
-  const res = await fetch("/api/auth/status", { cache: "no-store" });
+  const res = await fetch("/api/auth/status", {
+    cache: "no-store",
+    credentials: "include",
+  });
   return parseJsonOrThrow<AuthStatusResponse>(res);
 }
 
