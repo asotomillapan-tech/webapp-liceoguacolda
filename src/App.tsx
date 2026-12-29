@@ -206,6 +206,7 @@ export default function App() {
   );
   const [snapshots, setSnapshots] = useState<LocalSnapshot[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const [isGeneratingSchedule, setIsGeneratingSchedule] = useState(false);
   const [adminSimulatedView, setAdminSimulatedView] = useState<ViewSimulationState>(() =>
     loadViewSimulation()
   );
@@ -1122,27 +1123,35 @@ export default function App() {
   };
 
   const handleAutoGenerate = (mode: "fill" | "rebuild") => {
-    setData((prev) => {
-      const res = autoGenerateSchedule(prev, {
-        keepExisting: mode === "fill",
-      });
-      if (res.unplacedCount === 0) {
-        const retrySuffix =
-          res.attempts && res.attempts > 1 ? ` tras ${res.attempts} intentos` : "";
-        showNotice(
-          mode === "rebuild"
-            ? `Horario reorganizado completamente (${res.entries.length} bloques sin conflictos${retrySuffix}).`
-            : `Se completaron ${res.placedCount} bloques pendientes sin conflictos${retrySuffix}.`
-        );
-      } else {
-        showNotice(
-          mode === "fill"
-            ? `Se asignaron ${res.placedCount} bloques. Quedaron ${res.unplacedCount} sin asignar; prueba Reorganizar o revisa el motivo y las sugerencias en Horarios.`
-            : `Se asignaron ${res.placedCount} bloques tras ${res.attempts ?? 1} intentos de reorganización. Quedaron ${res.unplacedCount} sin asignar; revisa el motivo y las sugerencias en Horarios.`
-        );
+    if (isGeneratingSchedule) return;
+    setIsGeneratingSchedule(true);
+    window.setTimeout(() => {
+      try {
+        const snapshot = dataRef.current;
+        const res = autoGenerateSchedule(snapshot, {
+          keepExisting: mode === "fill",
+        });
+        setData((prev) => ({ ...prev, entries: res.entries }));
+        const attemptsCount = res.attempts ?? 1;
+        if (res.unplacedCount === 0) {
+          const retrySuffix =
+            attemptsCount > 1 ? ` tras ${attemptsCount} intentos` : "";
+          showNotice(
+            mode === "rebuild"
+              ? `Horario reorganizado completamente (${res.entries.length} bloques sin conflictos${retrySuffix}).`
+              : `Se completaron ${res.placedCount} bloques pendientes sin conflictos${retrySuffix}.`
+          );
+        } else {
+          showNotice(
+            mode === "fill"
+              ? `Se asignaron ${res.placedCount} bloques tras ${attemptsCount} intentos. Quedaron ${res.unplacedCount} sin asignar; prueba Reorganizar o revisa el motivo y las sugerencias en Horarios.`
+              : `Se asignaron ${res.placedCount} bloques tras ${attemptsCount} intentos de reorganización. Quedaron ${res.unplacedCount} sin asignar; revisa el motivo y las sugerencias en Horarios.`
+          );
+        }
+      } finally {
+        setIsGeneratingSchedule(false);
       }
-      return { ...prev, entries: res.entries };
-    });
+    }, 20);
   };
 
   const handleClearCourse = (courseId: string) => {
@@ -1792,6 +1801,7 @@ export default function App() {
                     onSaveEntry={handleSaveEntry}
                     onDeleteEntry={handleDeleteEntry}
                     onAutoGenerate={handleAutoGenerate}
+                    isGenerating={isGeneratingSchedule}
                     onClearCourse={handleClearCourse}
                   />
                 }

@@ -53,6 +53,7 @@ interface TimetableViewProps {
   onSaveEntry: (entry: ScheduleEntry) => void;
   onDeleteEntry: (entryId: string) => void;
   onAutoGenerate: (mode: "fill" | "rebuild") => void;
+  isGenerating?: boolean;
   onClearCourse: (courseId: string) => void;
 }
 
@@ -64,6 +65,7 @@ export function TimetableView({
   onSaveEntry,
   onDeleteEntry,
   onAutoGenerate,
+  isGenerating = false,
   onClearCourse,
 }: TimetableViewProps) {
   const mode = activeView?.mode ?? "administrador";
@@ -789,19 +791,28 @@ export function TimetableView({
               <>
                 <button
                   type="button"
+                  disabled={isGenerating}
                   onClick={() => onAutoGenerate("fill")}
-                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 disabled:opacity-60 disabled:cursor-not-allowed text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Completar</span>
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isGenerating ? "animate-spin" : ""}`}
+                    aria-hidden="true"
+                  />
+                  <span>{isGenerating ? "Reorganizando…" : "Completar"}</span>
                 </button>
                 <button
                   type="button"
+                  disabled={isGenerating}
                   onClick={() => onAutoGenerate("rebuild")}
-                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl bg-white hover:bg-black/5 disabled:opacity-60 disabled:cursor-not-allowed text-xs font-semibold text-[#111318] border border-black/8 transition-colors whitespace-nowrap"
                 >
-                  <CalendarCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Reorganizar</span>
+                  {isGenerating ? (
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CalendarCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{isGenerating ? "Reorganizando…" : "Reorganizar"}</span>
                 </button>
               </>
             )}

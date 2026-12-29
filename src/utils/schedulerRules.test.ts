@@ -2288,4 +2288,120 @@ test("autoGenerateSchedule retries and reorganizes a tightly constrained 1h-bloc
   assert.equal(diagnoseMissingScheduleHours({ ...constrainedData, entries: result.entries }).length, 0);
 });
 
+test("autoGenerateSchedule multi-phase solver respects budgets, preserves locked entries, and solves tight 4-course schedules", () => {
+  const days = ["lunes", "martes", "miercoles", "jueves", "viernes"] as const;
+  const blocks = [
+    { id: "h1", order: 1, label: "H1", kind: "class" as const, startTime: "08:15", endTime: "08:55", pedagogicalHours: 1 },
+    { id: "h2", order: 2, label: "H2", kind: "class" as const, startTime: "08:55", endTime: "09:35", pedagogicalHours: 1 },
+    { id: "r1", order: 3, label: "Recreo", kind: "break" as const, startTime: "09:35", endTime: "09:50", pedagogicalHours: 0 },
+    { id: "h3", order: 4, label: "H3", kind: "class" as const, startTime: "09:50", endTime: "10:30", pedagogicalHours: 1 },
+    { id: "h4", order: 5, label: "H4", kind: "class" as const, startTime: "10:30", endTime: "11:10", pedagogicalHours: 1 },
+  ];
+  const fullAvail = Object.fromEntries(days.map((d) => [d, ["h1", "h2", "h3", "h4"]])) as Record<(typeof days)[number], string[]>;
+  const tightData = {
+    institutionName: "Test School",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks,
+    courses: [
+      { id: "1A", name: "1º Medio A", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+      { id: "1B", name: "1º Medio B", grade: 1 as const, section: "B", specialty: "plan_general" as const, room: "Sala 102" },
+      { id: "2A", name: "2º Medio A", grade: 2 as const, section: "A", specialty: "plan_general" as const, room: "Sala 201" },
+      { id: "2B", name: "2º Medio B", grade: 2 as const, section: "B", specialty: "plan_general" as const, room: "Sala 202" },
+    ],
+    subjects: [
+      { id: "sub-mat", name: "Matemática", code: "MAT", planTypes: ["plan_general" as const], accentColor: "#2563EB" },
+      { id: "sub-len", name: "Lenguaje", code: "LEN", planTypes: ["plan_general" as const], accentColor: "#7C3AED" },
+      { id: "sub-art", name: "Artes", code: "ART", planTypes: ["plan_general" as const], accentColor: "#BE123C", isDualDivision: true, divisionLabels: ["Artes Visuales", "Música"] as [string, string] },
+      { id: "sub-efi", name: "Educación Física", code: "EFI", planTypes: ["plan_general" as const], accentColor: "#0D9488" },
+      { id: "sub-ccu", name: "Consejo de curso", code: "CCU", planTypes: ["jefatura" as const], jefaturaKind: "consejo_curso" as const, accentColor: "#475569" },
+      { id: "sub-ori", name: "Orientación", code: "ORI", planTypes: ["jefatura" as const], jefaturaKind: "orientacion" as const, accentColor: "#64748B" },
+    ],
+    teachers: [
+      { id: "t-mat", name: "Prof. Mat", email: "m@t.cl", role: "asignatura" as const, subjectIds: ["sub-mat", "sub-ccu", "sub-ori"], courseIds: ["1A", "1B", "2A", "2B"], homeroomCourseId: "1A", chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+      { id: "t-len", name: "Prof. Len", email: "l@t.cl", role: "asignatura" as const, subjectIds: ["sub-len", "sub-ccu", "sub-ori"], courseIds: ["1A", "1B", "2A", "2B"], homeroomCourseId: "1B", chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+      { id: "t-vis", name: "Prof. Vis", email: "v@t.cl", role: "asignatura" as const, subjectIds: ["sub-art"], subjectDivisions: { "sub-art": 0 as const }, courseIds: ["1A", "1B", "2A", "2B"], homeroomCourseId: null, chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+      { id: "t-mus", name: "Prof. Mus", email: "u@t.cl", role: "asignatura" as const, subjectIds: ["sub-art"], subjectDivisions: { "sub-art": 1 as const }, courseIds: ["1A", "1B", "2A", "2B"], homeroomCourseId: null, chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+      { id: "t-efi", name: "Prof. EFI", email: "e@t.cl", role: "asignatura" as const, subjectIds: ["sub-efi", "sub-ccu", "sub-ori"], courseIds: ["1A", "1B", "2A", "2B"], homeroomCourseId: "2A", chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+      { id: "t-j2b", name: "Prof. J2B", email: "j@t.cl", role: "asignatura" as const, subjectIds: ["sub-ccu", "sub-ori"], courseIds: ["2B"], homeroomCourseId: "2B", chronologicalHours: 44, maxWeeklyBlocks: 30, availability: fullAvail },
+    ],
+    requirements: [
+      ...(["1A", "1B", "2A", "2B"] as const).flatMap((courseId) => [
+        { courseId, subjectId: "sub-mat", weeklyHours: 4, preferredTeacherId: "t-mat" },
+        { courseId, subjectId: "sub-len", weeklyHours: 4, preferredTeacherId: "t-len" },
+        { courseId, subjectId: "sub-art", weeklyHours: 2, preferredTeacherId: "t-vis", secondaryTeacherId: "t-mus", room: "Sala Artes", secondaryRoom: "Sala Música" },
+        { courseId, subjectId: "sub-efi", weeklyHours: 2, preferredTeacherId: "t-efi" },
+        {
+          courseId,
+          subjectId: "sub-ccu",
+          weeklyHours: 1,
+          preferredTeacherId:
+            courseId === "1A" ? "t-mat" : courseId === "1B" ? "t-len" : courseId === "2A" ? "t-efi" : "t-j2b",
+        },
+        {
+          courseId,
+          subjectId: "sub-ori",
+          weeklyHours: 1,
+          preferredTeacherId:
+            courseId === "1A" ? "t-mat" : courseId === "1B" ? "t-len" : courseId === "2A" ? "t-efi" : "t-j2b",
+        },
+      ]),
+    ],
+    entries: [],
+  };
 
+  // 1. Full rebuild succeeds with zero errors & zero missing hours
+  const rebuilt = autoGenerateSchedule(tightData, { timeBudgetMs: 4000, maxAttempts: 80 });
+  assert.equal(rebuilt.unplacedCount, 0, `Expected 0 unplaced, got ${rebuilt.unplacedCount}`);
+  assert.equal(
+    validateFullSchedule({ ...tightData, entries: rebuilt.entries }).filter((v) => v.severity === "error").length,
+    0
+  );
+
+  // 2. keepExisting preserves pre-existing locked entries verbatim
+  const lockedEntry = {
+    id: "ent-1A-lunes-h1",
+    courseId: "1A",
+    day: "lunes" as const,
+    blockId: "h1",
+    subjectId: "sub-efi",
+    teacherId: "t-efi",
+    supportTeacherId: null,
+    room: "Sala 101",
+  };
+  const filled = autoGenerateSchedule(
+    { ...tightData, entries: [lockedEntry] },
+    { keepExisting: true, timeBudgetMs: 3000, maxAttempts: 60 }
+  );
+  assert.ok(
+    filled.entries.some(
+      (e) =>
+        e.id === lockedEntry.id &&
+        e.day === lockedEntry.day &&
+        e.blockId === lockedEntry.blockId &&
+        e.subjectId === lockedEntry.subjectId &&
+        e.teacherId === lockedEntry.teacherId
+    ),
+    "Locked entry must stay untouched when keepExisting is true"
+  );
+
+  // 3. Infeasible case triggers multi-attempt search and honors maxAttempts / timeBudgetMs
+  const infeasibleData = {
+    ...tightData,
+    teachers: tightData.teachers.map((t) =>
+      t.id === "t-efi"
+        ? {
+            ...t,
+            availability: { lunes: ["h1"], martes: [], miercoles: [], jueves: [], viernes: [] },
+          }
+        : t
+    ),
+  };
+  const bounded = autoGenerateSchedule(infeasibleData, {
+    maxAttempts: 24,
+    timeBudgetMs: 1500,
+  });
+  assert.ok(bounded.unplacedCount > 0);
+  assert.ok((bounded.attempts ?? 0) > 8, `Expected multi-phase retries (>8), got ${bounded.attempts}`);
+  assert.ok((bounded.attempts ?? 0) <= 24, `Expected attempts <= 24, got ${bounded.attempts}`);
+});

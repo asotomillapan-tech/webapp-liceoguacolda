@@ -2209,9 +2209,34 @@ export function getCourseCoverageStats(data: SchoolData, courseId: string) {
  * - Homeroom teacher + Consejo de Curso / Orientación day separation
  * - Differential Education (PIE) co-teaching allocation within PIE max capacity
  */
+function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleWithRng<T>(items: readonly T[], rng: () => number): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
 export function autoGenerateSchedule(
   data: SchoolData,
-  options?: { keepExisting?: boolean }
+  options?: {
+    keepExisting?: boolean;
+    timeBudgetMs?: number;
+    maxAttempts?: number;
+  }
 ): {
   entries: ScheduleEntry[];
   unplacedCount: number;
@@ -2220,7 +2245,13 @@ export function autoGenerateSchedule(
 } {
   const keepExisting = Boolean(options?.keepExisting);
   const startTime = Date.now();
-  const TIME_BUDGET_MS = 1200;
+  const timeBudgetMs = Math.max(200, options?.timeBudgetMs ?? 6000);
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 120);
+  const deadlineMs = startTime + timeBudgetMs;
+
+  const initialLockedIds = new Set<string>(
+    keepExisting ? data.entries.map((e) => e.id) : []
+  );
 
   const defaultDayOrder: DayOfWeek[] = [
     "lunes",
@@ -2230,33 +2261,66 @@ export function autoGenerateSchedule(
     "viernes",
   ];
 
+  const isBetterResult = (
+    candidate: { unplacedCount: number; entries: ScheduleEntry[] },
+    baseline: { unplacedCount: number; entries: ScheduleEntry[] }
+  ): boolean =>
+    candidate.unplacedCount < baseline.unplacedCount ||
+    (candidate.unplacedCount === baseline.unplacedCount &&
+      candidate.entries.length > baseline.entries.length);
+
+  const formatOutput = (
+    winner: { unplacedCount: number; entries: ScheduleEntry[] },
+    totalAttempts: number
+  ) => ({
+    entries: winner.entries,
+    unplacedCount: winner.unplacedCount,
+    placedCount: Math.max(0, winner.entries.length - initialLockedIds.size),
+    attempts: totalAttempts,
+  });
+
   // Attempt 1: Standard priority & default weekday order
   const first = runSingleSchedulePass(data, {
     keepExisting,
     dayOrder: defaultDayOrder,
+    deadlineMs,
   });
-  if (first.unplacedCount === 0) {
-    return {
-      entries: first.entries,
-      unplacedCount: 0,
-      placedCount: first.placedCount,
-      attempts: 1,
-    };
+  if (first.unplacedCount === 0 || maxAttempts === 1) {
+    return formatOutput(first, 1);
   }
 
   let best = first;
-  const accumulatedFailedKeys = new Set<string>(first.failedTaskKeys);
+  const failureWeights = new Map<string, number>();
+  const accumulatedFailedKeys = new Set<string>();
+  const recordFailures = (keys: string[]) => {
+    for (const k of keys) {
+      accumulatedFailedKeys.add(k);
+      failureWeights.set(k, (failureWeights.get(k) ?? 0) + 10);
+    }
+  };
+  recordFailures(first.failedTaskKeys);
 
+  const classBlocks = getClassBlocks(data.blocks);
+  const blockHoursMap = new Map(
+    classBlocks.map((b) => [b.id, b.pedagogicalHours])
+  );
+  const oneHourBlocks = classBlocks.filter((b) => b.pedagogicalHours === 1);
+  const twoHourBlocks = classBlocks.filter((b) => b.pedagogicalHours === 2);
+  const usesOnlyOneHourBlocks =
+    oneHourBlocks.length > 0 && twoHourBlocks.length === 0;
+  const subjectById = new Map(data.subjects.map((s) => [s.id, s]));
+
+  // Phase 1: Strategic deterministic restarts
   const strategies: Array<{
     dayOrder: DayOfWeek[];
-    boostedTaskKeys?: Set<string>;
+    boostFailed?: boolean;
     groupByTightestCourse?: boolean;
     groupByTightestTeacher?: boolean;
   }> = [
     // 2. Conflict-directed restart: place previously stuck subjects first
     {
       dayOrder: defaultDayOrder,
-      boostedTaskKeys: new Set(first.failedTaskKeys),
+      boostFailed: true,
     },
     // 3. Reverse week (prioritize Friday/shorter days first)
     {
@@ -2269,7 +2333,7 @@ export function autoGenerateSchedule(
     // 5. Boost stuck tasks + reverse day order
     {
       dayOrder: ["viernes", "jueves", "miercoles", "martes", "lunes"],
-      boostedTaskKeys: new Set(accumulatedFailedKeys),
+      boostFailed: true,
     },
     // 6. Tightest courses first
     {
@@ -2281,49 +2345,294 @@ export function autoGenerateSchedule(
       dayOrder: ["jueves", "martes", "viernes", "lunes", "miercoles"],
       groupByTightestTeacher: true,
     },
-    // 8. Final combined restart boosting every task that ever struggled
+    // 8. Combined restart boosting every task that ever struggled
     {
       dayOrder: ["martes", "jueves", "lunes", "miercoles", "viernes"],
-      boostedTaskKeys: new Set(accumulatedFailedKeys),
+      boostFailed: true,
       groupByTightestCourse: true,
     },
   ];
 
   let attempts = 1;
   for (const strategy of strategies) {
-    if (Date.now() - startTime >= TIME_BUDGET_MS) break;
-    // Update boost set if strategy tracks accumulated failures
-    const boosted = strategy.boostedTaskKeys
-      ? new Set([...strategy.boostedTaskKeys, ...accumulatedFailedKeys])
-      : undefined;
+    if (attempts >= maxAttempts || Date.now() >= deadlineMs) break;
     const candidate = runSingleSchedulePass(data, {
       keepExisting,
       dayOrder: strategy.dayOrder,
-      boostedTaskKeys: boosted,
+      boostedTaskKeys: strategy.boostFailed
+        ? new Set(accumulatedFailedKeys)
+        : undefined,
+      failureWeights: strategy.boostFailed ? failureWeights : undefined,
       groupByTightestCourse: strategy.groupByTightestCourse,
       groupByTightestTeacher: strategy.groupByTightestTeacher,
+      deadlineMs,
     });
     attempts++;
-    for (const k of candidate.failedTaskKeys) {
-      accumulatedFailedKeys.add(k);
-    }
+    recordFailures(candidate.failedTaskKeys);
 
-    if (
-      candidate.unplacedCount < best.unplacedCount ||
-      (candidate.unplacedCount === best.unplacedCount &&
-        candidate.placedCount > best.placedCount)
-    ) {
+    if (isBetterResult(candidate, best)) {
       best = candidate;
     }
+    if (best.unplacedCount === 0) {
+      return formatOutput(best, attempts);
+    }
+  }
+
+  // Deterministic PRNG seeded by school shape (no Math.random())
+  const rng = createSeededRng(
+    0x5a7e1234 ^
+      Math.imul(data.courses.length + 1, 2654435761) ^
+      Math.imul(data.requirements.length + 1, 1597334677) ^
+      Math.imul(data.teachers.length + 1, 3812015801)
+  );
+
+  const buildPriorityJitter = (amplitude: number): Map<string, number> => {
+    const jitter = new Map<string, number>();
+    for (const req of data.requirements) {
+      const key = `${req.courseId}|${req.subjectId}`;
+      if (!jitter.has(key)) {
+        jitter.set(key, (rng() - 0.5) * 2 * amplitude);
+      }
+    }
+    return jitter;
+  };
+
+  // Phase 2: Adaptive failure-weighted seeded restarts
+  const phase2AttemptCap = Math.min(
+    maxAttempts,
+    attempts + Math.max(12, Math.floor(maxAttempts * 0.38))
+  );
+  const phase2TimeCap = startTime + Math.floor(timeBudgetMs * 0.45);
+  let phase2Idx = 0;
+
+  while (
+    attempts < phase2AttemptCap &&
+    Date.now() < phase2TimeCap &&
+    Date.now() < deadlineMs &&
+    best.unplacedCount > 0
+  ) {
+    phase2Idx++;
+    const dayOrder = shuffleWithRng(defaultDayOrder, rng);
+    const mode = phase2Idx % 4;
+    const jitterAmp = mode === 3 ? 28 : 12 + (phase2Idx % 5) * 4;
+    const priorityJitterByKey = buildPriorityJitter(jitterAmp);
+    const boostedTaskKeys =
+      mode === 0 || mode === 1 || rng() < 0.65
+        ? new Set(accumulatedFailedKeys)
+        : undefined;
+    // Skip heavy 2-step swap only on exploratory restarts when far from completion
+    const skipHeavySwap = phase2Idx % 3 !== 0 && best.unplacedCount > 4;
+
+    const candidate = runSingleSchedulePass(data, {
+      keepExisting,
+      dayOrder,
+      boostedTaskKeys,
+      failureWeights,
+      priorityJitterByKey,
+      groupByTightestCourse: mode === 1,
+      groupByTightestTeacher: mode === 2,
+      skipHeavySwap,
+      deadlineMs,
+    });
+    attempts++;
+    recordFailures(candidate.failedTaskKeys);
+
+    if (isBetterResult(candidate, best)) {
+      best = candidate;
+    }
+    if (best.unplacedCount === 0) {
+      return formatOutput(best, attempts);
+    }
+  }
+
+  // Helper: identify courses & teachers linked to missing hours in an entry list
+  const getMissingTargets = (entriesSnapshot: ScheduleEntry[]) => {
+    const missingCourseIds = new Set<string>();
+    const missingTeacherIds = new Set<string>();
+    const missingTaskKeys = new Set<string>();
+
+    for (const req of data.requirements) {
+      const subject = subjectById.get(req.subjectId);
+      const course = data.courses.find((c) => c.id === req.courseId);
+      if (!subject || !course) continue;
+      const assignedHours = entriesSnapshot
+        .filter(
+          (e) => e.courseId === req.courseId && e.subjectId === req.subjectId
+        )
+        .reduce((sum, e) => sum + (blockHoursMap.get(e.blockId) ?? 2), 0);
+      if (assignedHours >= req.weeklyHours) continue;
+
+      const key = `${req.courseId}|${req.subjectId}`;
+      missingTaskKeys.add(key);
+      missingCourseIds.add(req.courseId);
+
+      const primaryId =
+        req.preferredTeacherId ??
+        (isJefaturaSubject(subject)
+          ? getHomeroomTeacherForCourse(data.teachers, course.id)?.id
+          : data.teachers.find(
+              (t) =>
+                t.role === "asignatura" &&
+                t.subjectIds.includes(subject.id) &&
+                isTeacherAssignedToCourse(t, course.id)
+            )?.id);
+      if (primaryId) missingTeacherIds.add(primaryId);
+      if (req.secondaryTeacherId) missingTeacherIds.add(req.secondaryTeacherId);
+      const homeroom = getHomeroomTeacherForCourse(data.teachers, course.id);
+      if (homeroom) missingTeacherIds.add(homeroom.id);
+    }
+
+    return { missingCourseIds, missingTeacherIds, missingTaskKeys };
+  };
+
+  // Phase 3: Large Neighborhood Search (Ruin & Recreate) on best solution
+  let incumbent = best;
+  let stagnation = 0;
+
+  while (
+    attempts < maxAttempts &&
+    Date.now() < deadlineMs &&
+    best.unplacedCount > 0
+  ) {
+    const { missingCourseIds, missingTeacherIds, missingTaskKeys } =
+      getMissingTargets(incumbent.entries);
+    if (missingTaskKeys.size === 0) break;
+
+    // Group non-locked entries into atomic units so pairs/consecutive blocks stay whole
+    const unitsByKey = new Map<string, ScheduleEntry[]>();
+    for (const entry of incumbent.entries) {
+      if (initialLockedIds.has(entry.id)) continue;
+      const subj = subjectById.get(entry.subjectId);
+      const keepGrouped =
+        usesOnlyOneHourBlocks || Boolean(subj?.consecutiveHours);
+      const unitKey = keepGrouped
+        ? `${entry.courseId}|${entry.day}|${entry.subjectId}`
+        : `single|${entry.id}`;
+      const existingUnit = unitsByKey.get(unitKey);
+      if (existingUnit) {
+        existingUnit.push(entry);
+      } else {
+        unitsByKey.set(unitKey, [entry]);
+      }
+    }
+
+    const allUnits = Array.from(unitsByKey.values());
+    if (allUnits.length === 0) break;
+
+    const courseUnits: ScheduleEntry[][] = [];
+    const teacherUnits: ScheduleEntry[][] = [];
+    const otherUnits: ScheduleEntry[][] = [];
+
+    for (const unit of allUnits) {
+      const sample = unit[0];
+      if (missingCourseIds.has(sample.courseId)) {
+        courseUnits.push(unit);
+      } else if (
+        missingTeacherIds.has(sample.teacherId) ||
+        (sample.secondaryTeacherId &&
+          missingTeacherIds.has(sample.secondaryTeacherId))
+      ) {
+        teacherUnits.push(unit);
+      } else {
+        otherUnits.push(unit);
+      }
+    }
+
+    const ruinScale = Math.min(0.6, 0.16 + stagnation * 0.045);
+    const ruinCount = Math.max(
+      3,
+      Math.min(allUnits.length, Math.round(allUnits.length * ruinScale))
+    );
+
+    const shuffledCourseUnits = shuffleWithRng(courseUnits, rng);
+    const shuffledTeacherUnits = shuffleWithRng(teacherUnits, rng);
+    const shuffledOtherUnits = shuffleWithRng(otherUnits, rng);
+
+    // Prioritize ruining units in affected courses & teachers, plus a small random sample
+    const courseQuota = Math.min(
+      shuffledCourseUnits.length,
+      Math.max(1, Math.ceil(ruinCount * 0.5))
+    );
+    const teacherQuota = Math.min(
+      shuffledTeacherUnits.length,
+      Math.max(1, Math.ceil(ruinCount * 0.35))
+    );
+
+    const removedIds = new Set<string>();
+    const markUnitRemoved = (unit: ScheduleEntry[]) => {
+      for (const e of unit) removedIds.add(e.id);
+    };
+    let unitsRemoved = 0;
+
+    for (let i = 0; i < courseQuota && unitsRemoved < ruinCount; i++) {
+      markUnitRemoved(shuffledCourseUnits[i]);
+      unitsRemoved++;
+    }
+    for (let i = 0; i < teacherQuota && unitsRemoved < ruinCount; i++) {
+      markUnitRemoved(shuffledTeacherUnits[i]);
+      unitsRemoved++;
+    }
+
+    const leftovers = shuffleWithRng(
+      [
+        ...shuffledCourseUnits.slice(courseQuota),
+        ...shuffledTeacherUnits.slice(teacherQuota),
+        ...shuffledOtherUnits,
+      ],
+      rng
+    );
+    for (let i = 0; i < leftovers.length && unitsRemoved < ruinCount; i++) {
+      markUnitRemoved(leftovers[i]);
+      unitsRemoved++;
+    }
+
+    if (removedIds.size === 0) break;
+
+    const survivingEntries = incumbent.entries.filter(
+      (e) => !removedIds.has(e.id)
+    );
+    const ruinedData: SchoolData = { ...data, entries: survivingEntries };
+    const boosted = new Set<string>([...missingTaskKeys]);
+    if (stagnation >= 4) {
+      for (const k of accumulatedFailedKeys) boosted.add(k);
+    }
+
+    const candidate = runSingleSchedulePass(ruinedData, {
+      keepExisting: true,
+      dayOrder: shuffleWithRng(defaultDayOrder, rng),
+      boostedTaskKeys: boosted,
+      failureWeights,
+      priorityJitterByKey: buildPriorityJitter(10 + Math.min(20, stagnation * 2)),
+      deadlineMs,
+      skipHeavySwap: false,
+    });
+    attempts++;
+    recordFailures(candidate.failedTaskKeys);
+
+    if (isBetterResult(candidate, best)) {
+      best = candidate;
+      incumbent = candidate;
+      stagnation = 0;
+    } else if (
+      candidate.unplacedCount < incumbent.unplacedCount ||
+      (candidate.unplacedCount === incumbent.unplacedCount &&
+        candidate.entries.length >= incumbent.entries.length)
+    ) {
+      incumbent = candidate;
+      stagnation++;
+    } else {
+      stagnation++;
+      // After sustained stagnation, restart incumbent from best to intensify around global best
+      if (stagnation >= 10) {
+        incumbent = best;
+        stagnation = 2;
+      }
+    }
+
     if (best.unplacedCount === 0) break;
   }
 
-  return {
-    entries: best.entries,
-    unplacedCount: best.unplacedCount,
-    placedCount: best.placedCount,
-    attempts,
-  };
+  return formatOutput(best, attempts);
 }
 
 function runSingleSchedulePass(
@@ -2332,8 +2641,12 @@ function runSingleSchedulePass(
     keepExisting: boolean;
     dayOrder: DayOfWeek[];
     boostedTaskKeys?: Set<string>;
+    failureWeights?: Map<string, number>;
+    priorityJitterByKey?: Map<string, number>;
     groupByTightestCourse?: boolean;
     groupByTightestTeacher?: boolean;
+    skipHeavySwap?: boolean;
+    deadlineMs?: number;
   }
 ): {
   entries: ScheduleEntry[];
@@ -2651,6 +2964,12 @@ function runSingleSchedulePass(
     const bBoost = options.boostedTaskKeys?.has(bKey) ? 0 : 1;
     if (aBoost !== bBoost) return aBoost - bBoost;
 
+    if (aBoost === 0 && bBoost === 0 && options.failureWeights) {
+      const aWeight = options.failureWeights.get(aKey) ?? 0;
+      const bWeight = options.failureWeights.get(bKey) ?? 0;
+      if (aWeight !== bWeight) return bWeight - aWeight;
+    }
+
     if (options.groupByTightestCourse) {
       const aHrs = courseRequiredHours.get(a.courseId) ?? 0;
       const bHrs = courseRequiredHours.get(b.courseId) ?? 0;
@@ -2663,7 +2982,11 @@ function runSingleSchedulePass(
       if (aLoad !== bLoad) return bLoad - aLoad;
     }
 
-    return a.priority - b.priority;
+    const aPrio =
+      a.priority + (options.priorityJitterByKey?.get(aKey) ?? 0);
+    const bPrio =
+      b.priority + (options.priorityJitterByKey?.get(bKey) ?? 0);
+    return aPrio - bPrio;
   });
 
   const pickSupportTeacherId = (
@@ -3353,7 +3676,11 @@ function runSingleSchedulePass(
       }
     }
 
-    if (!placed) {
+    if (
+      !placed &&
+      !options.skipHeavySwap &&
+      (!options.deadlineMs || Date.now() < options.deadlineMs)
+    ) {
       // 2-step swap/relocation pass (augmenting path for saturated 1h/2h blocks)
       const isProtectedEntry = (idx: number): boolean => {
         const entry = workingEntries[idx];
@@ -3379,6 +3706,9 @@ function runSingleSchedulePass(
         (blockHoursMap.get(entry.blockId) ?? 2) === targetBlock.pedagogicalHours;
 
       outerRepair2: for (const day of rankedDays) {
+        if (options.deadlineMs && Date.now() >= options.deadlineMs) {
+          break outerRepair2;
+        }
         for (const block of eligibleBlocks) {
           if (!isBlockEnabledOnDay(block, day)) continue;
           const b1Idx = workingEntries.findIndex(
