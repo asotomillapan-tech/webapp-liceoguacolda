@@ -1134,7 +1134,7 @@ export default function App() {
         );
       } else {
         showNotice(
-          `Se asignaron ${res.placedCount} bloques. Quedaron ${res.unplacedCount} sin asignar por disponibilidad.`
+          `Se asignaron ${res.placedCount} bloques. Quedaron ${res.unplacedCount} sin asignar; revisa el motivo y las sugerencias en Horarios.`
         );
       }
       return { ...prev, entries: res.entries };

@@ -10,6 +10,7 @@ import {
   calculateMineducTeacherHoursBreakdown,
   calculateTeacherHoursBreakdown,
   deleteCourseFromSchoolData,
+  diagnoseMissingScheduleHours,
   formatHoursDecimalEs,
   formatMinutesAsHoursMinutes,
   getBlockOrderForDay,
@@ -2180,6 +2181,54 @@ test("legacy sub-cco (Consejo de curso/Orientación) migrates cleanly into separ
     sameDayJef.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT" && /días separados/i.test(v.message)),
     "Should reject scheduling Consejo de curso and Orientación on the same day"
   );
+});
+
+test("diagnoseMissingScheduleHours identifies why hours remain unplaced and returns concrete Spanish suggestions", () => {
+  const mondayBlocks = [
+    { id: "h1", order: 1, label: "H1", kind: "class" as const, startTime: "09:55", endTime: "10:35", pedagogicalHours: 1 },
+    { id: "h2", order: 2, label: "H2", kind: "class" as const, startTime: "10:35", endTime: "11:15", pedagogicalHours: 1 },
+    { id: "r1", order: 3, label: "Recreo", kind: "break" as const, startTime: "11:15", endTime: "11:25", pedagogicalHours: 0 },
+    { id: "h3", order: 4, label: "H3", kind: "class" as const, startTime: "11:25", endTime: "12:05", pedagogicalHours: 1 },
+    { id: "h4", order: 5, label: "H4", kind: "class" as const, startTime: "12:05", endTime: "12:45", pedagogicalHours: 1 },
+  ];
+  const mondayAvail = { lunes: ["h1", "h2", "h3", "h4"], martes: [], miercoles: [], jueves: [], viernes: [] };
+  const base = {
+    institutionName: "Test",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks: mondayBlocks,
+    courses: [
+      { id: "1A", name: "1º Medio A", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+    ],
+    subjects: [
+      { id: "sub-ccu", name: "Consejo de curso", code: "CCU", planTypes: ["jefatura" as const], jefaturaKind: "consejo_curso" as const, accentColor: "#475569" },
+      { id: "sub-ori", name: "Orientación", code: "ORI", planTypes: ["jefatura" as const], jefaturaKind: "orientacion" as const, accentColor: "#64748B" },
+      { id: "sub-mus", name: "Música", code: "MUS", planTypes: ["plan_general" as const], accentColor: "#7C3AED" },
+    ],
+    teachers: [
+      { id: "t-jefe", name: "Prof. Jefe", email: "j@test.cl", role: "asignatura" as const, subjectIds: ["sub-ccu", "sub-ori"], courseIds: ["1A"], homeroomCourseId: "1A", chronologicalHours: 44, maxWeeklyBlocks: 20, availability: mondayAvail },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-ccu", weeklyHours: 1, preferredTeacherId: "t-jefe" },
+      { courseId: "1A", subjectId: "sub-ori", weeklyHours: 1, preferredTeacherId: "t-jefe" },
+      { courseId: "1A", subjectId: "sub-mus", weeklyHours: 1 },
+    ],
+    entries: [
+      { id: "e-ccu", courseId: "1A", day: "lunes" as const, blockId: "h1", subjectId: "sub-ccu", teacherId: "t-jefe" },
+    ],
+  };
+
+  const diag = diagnoseMissingScheduleHours(base);
+  const oriDiag = diag.find((d) => d.subjectId === "sub-ori");
+  assert.ok(oriDiag, "Expected Orientación diagnostic");
+  assert.equal(oriDiag.missingHours, 1);
+  assert.ok(oriDiag.reasons.some((r) => /jefatura|días separados/i.test(r)));
+  assert.ok(oriDiag.suggestions.length > 0);
+
+  const musDiag = diag.find((d) => d.subjectId === "sub-mus");
+  assert.ok(musDiag, "Expected missing-teacher diagnostic for Música");
+  assert.ok(musDiag.reasons.some((r) => /docente/i.test(r)));
+  assert.ok(musDiag.suggestions.some((s) => /Asignaturas|profesor/i.test(s)));
 });
 
 

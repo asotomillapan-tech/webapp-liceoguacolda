@@ -27,6 +27,7 @@ import {
   isDualDivisionSubject,
 } from "../types/schedule";
 import {
+  diagnoseMissingScheduleHours,
   getClassBlocksForDay,
   getCourseCoverageStats,
   getHomeroomTeacherForCourse,
@@ -157,6 +158,28 @@ export function TimetableView({
     existingEntry?: ScheduleEntry;
   } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [showAllMissingCourses, setShowAllMissingCourses] = useState(false);
+  const [expandAllMissing, setExpandAllMissing] = useState(false);
+
+  const missingDiagnostics = useMemo(
+    () => (isAdmin ? diagnoseMissingScheduleHours(data) : []),
+    [isAdmin, data]
+  );
+
+  const totalMissingHours = useMemo(
+    () => missingDiagnostics.reduce((sum, item) => sum + item.missingHours, 0),
+    [missingDiagnostics]
+  );
+
+  const visibleMissingDiagnostics = useMemo(() => {
+    if (showAllMissingCourses || viewMode !== "course" || !selectedCourseId) {
+      return missingDiagnostics;
+    }
+    const forCourse = missingDiagnostics.filter(
+      (item) => item.courseId === selectedCourseId
+    );
+    return forCourse.length > 0 ? forCourse : missingDiagnostics;
+  }, [missingDiagnostics, showAllMissingCourses, viewMode, selectedCourseId]);
 
   const allowedCoursesRef = useRef(allowedCourses);
   allowedCoursesRef.current = allowedCourses;
@@ -871,6 +894,127 @@ export function TimetableView({
             ))}
           </ul>
         </div>
+      )}
+
+      {/* Missing Hours Diagnostic Panel (Admin only) */}
+      {isAdmin && missingDiagnostics.length > 0 && (
+        <section
+          aria-label="Diagnóstico de horas sin asignar"
+          className="rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <p className="flex items-center gap-1.5 text-xs font-bold text-[#92400E]">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Horas pendientes por asignar ({totalMissingHours} h en{" "}
+                  {missingDiagnostics.length}{" "}
+                  {missingDiagnostics.length === 1 ? "asignatura" : "asignaturas"})
+                </span>
+              </p>
+              <p className="text-[11px] text-[#78350F]">
+                Motivo por el que no se completó el horario y sugerencias para ubicarlas cumpliendo las reglas actuales.
+              </p>
+            </div>
+            {viewMode === "course" &&
+              selectedCourseId &&
+              missingDiagnostics.some((d) => d.courseId === selectedCourseId) &&
+              missingDiagnostics.some((d) => d.courseId !== selectedCourseId) && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllMissingCourses((v) => !v)}
+                  className="text-[11px] font-semibold text-[#92400E] hover:underline whitespace-nowrap"
+                >
+                  {showAllMissingCourses
+                    ? "Ver solo este curso"
+                    : `Ver todos (${missingDiagnostics.length})`}
+                </button>
+              )}
+          </div>
+
+          <div className="space-y-2.5">
+            {(expandAllMissing
+              ? visibleMissingDiagnostics
+              : visibleMissingDiagnostics.slice(0, 4)
+            ).map((item) => {
+              const isCurrentCourse =
+                viewMode === "course" && selectedCourseId === item.courseId;
+              return (
+                <div
+                  key={`${item.courseId}|${item.subjectId}`}
+                  className="rounded-xl bg-white/85 border border-[#FCD34D]/60 p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-xs font-bold text-[#111318]">
+                        {item.courseName} · {item.subjectName}
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold text-[#B45309] tabular-nums">
+                        {item.assignedHours}/{item.requiredHours} h (faltan{" "}
+                        {item.missingHours} h)
+                      </span>
+                      {item.teacherName && (
+                        <span className="text-[11px] text-[#6B7280]">
+                          {item.teacherName}
+                          {item.secondaryTeacherName
+                            ? ` / ${item.secondaryTeacherName}`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
+                    {!isCurrentCourse && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setViewMode("course");
+                          setSelectedCourseId(item.courseId);
+                        }}
+                        className="text-[11px] font-semibold text-[#0E4D64] hover:underline whitespace-nowrap"
+                      >
+                        Ir al curso
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <div className="space-y-0.5">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-[#92400E]">
+                        Por qué no se asignó
+                      </p>
+                      <ul className="space-y-0.5 text-[11px] text-[#78350F] list-disc pl-4">
+                        {item.reasons.map((reason, idx) => (
+                          <li key={idx}>{reason}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="space-y-0.5">
+                      <p className="text-[10px] font-semibold uppercase tracking-wide text-[#0E4D64]">
+                        Sugerencia
+                      </p>
+                      <ul className="space-y-0.5 text-[11px] text-[#1F2937] list-disc pl-4">
+                        {item.suggestions.map((tip, idx) => (
+                          <li key={idx}>{tip}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {visibleMissingDiagnostics.length > 4 && (
+            <button
+              type="button"
+              onClick={() => setExpandAllMissing((v) => !v)}
+              className="text-[11px] font-semibold text-[#92400E] hover:underline"
+            >
+              {expandAllMissing
+                ? "Mostrar menos"
+                : `Ver ${visibleMissingDiagnostics.length - 4} pendientes más`}
+            </button>
+          )}
+        </section>
       )}
 
       {/* Unlinked Teacher Empty State */}

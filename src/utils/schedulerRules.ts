@@ -1275,6 +1275,469 @@ export function validateFullSchedule(data: SchoolData): RuleViolation[] {
   return allViolations;
 }
 
+export interface MissingScheduleHourDiagnosis {
+  courseId: string;
+  courseName: string;
+  subjectId: string;
+  subjectName: string;
+  requiredHours: number;
+  assignedHours: number;
+  missingHours: number;
+  teacherId?: string;
+  teacherName?: string;
+  secondaryTeacherId?: string;
+  secondaryTeacherName?: string;
+  reasons: string[];
+  suggestions: string[];
+}
+
+/**
+ * Inspects all unmet course/subject requirements against the current schedule,
+ * tests every empty enabled slot with `validateAssignment`, and returns human-readable
+ * Spanish explanations of why those hours could not be placed along with concrete
+ * suggestions for the administrator.
+ */
+export function diagnoseMissingScheduleHours(
+  data: SchoolData
+): MissingScheduleHourDiagnosis[] {
+  const results: MissingScheduleHourDiagnosis[] = [];
+  const blockHoursMap = new Map(
+    data.blocks.map((b) => [b.id, b.pedagogicalHours])
+  );
+  const courseMap = new Map(data.courses.map((c) => [c.id, c]));
+  const subjectMap = new Map(data.subjects.map((s) => [s.id, s]));
+  const teacherMap = new Map(data.teachers.map((t) => [t.id, t]));
+  const classBlocks = data.blocks.filter((b) => b.kind === "class");
+  const usesOnlyOneHourBlocks =
+    classBlocks.some((b) => b.pedagogicalHours === 1) &&
+    !classBlocks.some((b) => b.pedagogicalHours >= 2);
+  const hasTwoHourBlocks = classBlocks.some((b) => b.pedagogicalHours === 2);
+
+  const dayLabel = (day: DayOfWeek): string =>
+    DAYS_OF_WEEK.find((d) => d.id === day)?.label ?? day;
+
+  const formatSlot = (day: DayOfWeek, block: TimeBlock): string => {
+    const sched = getBlockScheduleForDay(block, day);
+    return `${dayLabel(day)} ${sched.startTime}–${sched.endTime}`;
+  };
+
+  for (const req of data.requirements) {
+    const course = courseMap.get(req.courseId);
+    const subject = subjectMap.get(req.subjectId);
+    if (!course || !subject) continue;
+
+    const assignedHours = data.entries
+      .filter((e) => e.courseId === req.courseId && e.subjectId === req.subjectId)
+      .reduce((sum, e) => sum + (blockHoursMap.get(e.blockId) ?? 2), 0);
+
+    const missingHours = req.weeklyHours - assignedHours;
+    if (missingHours <= 0) continue;
+
+    const isDual = isDualDivisionSubject(subject);
+    let teacherId = req.preferredTeacherId;
+    if (!teacherId) {
+      if (isJefaturaSubject(subject)) {
+        teacherId = getHomeroomTeacherForCourse(data.teachers, course.id)?.id;
+      } else {
+        if (isDual) {
+          teacherId =
+            data.teachers.find((t) => {
+              if (t.role !== "asignatura" || !t.subjectIds.includes(subject.id)) {
+                return false;
+              }
+              const div = getTeacherSubjectDivision(t, subject.id);
+              return (
+                (div === 0 || div === "both") &&
+                isTeacherAssignedToCourse(t, course.id)
+              );
+            })?.id ??
+            data.teachers.find((t) => {
+              if (t.role !== "asignatura" || !t.subjectIds.includes(subject.id)) {
+                return false;
+              }
+              const div = getTeacherSubjectDivision(t, subject.id);
+              return div === 0 || div === "both";
+            })?.id;
+        }
+        if (!teacherId) {
+          teacherId =
+            data.teachers.find(
+              (t) =>
+                t.role === "asignatura" &&
+                t.subjectIds.includes(subject.id) &&
+                isTeacherAssignedToCourse(t, course.id)
+            )?.id ??
+            data.teachers.find(
+              (t) => t.role === "asignatura" && t.subjectIds.includes(subject.id)
+            )?.id;
+        }
+      }
+    }
+
+    const secondaryTeacherId = isDual
+      ? req.secondaryTeacherId ??
+        data.teachers.find((t) => {
+          if (t.role !== "asignatura" || t.id === teacherId) return false;
+          if (!t.subjectIds.includes(subject.id)) return false;
+          const div = getTeacherSubjectDivision(t, subject.id);
+          return (
+            (div === 1 || div === "both") &&
+            isTeacherAssignedToCourse(t, course.id)
+          );
+        })?.id ??
+        data.teachers.find((t) => {
+          if (t.role !== "asignatura" || t.id === teacherId) return false;
+          if (!t.subjectIds.includes(subject.id)) return false;
+          const div = getTeacherSubjectDivision(t, subject.id);
+          return div === 1 || div === "both";
+        })?.id
+      : undefined;
+
+    const teacher = teacherId ? teacherMap.get(teacherId) : undefined;
+    const secondaryTeacher = secondaryTeacherId
+      ? teacherMap.get(secondaryTeacherId)
+      : undefined;
+
+    const reasons: string[] = [];
+    const suggestions: string[] = [];
+
+    if (!teacher) {
+      reasons.push(
+        isJefaturaSubject(subject)
+          ? `El curso ${course.name} no tiene Profesor Jefe asignado.`
+          : "No hay ningún docente asignado ni habilitado para esta asignatura."
+      );
+      suggestions.push(
+        isJefaturaSubject(subject)
+          ? `Asigna un Profesor Jefe para ${course.name} en la sección Profesores.`
+          : "Asigna un docente en la sección Asignaturas o marca esta asignatura en el perfil de un profesor."
+      );
+      results.push({
+        courseId: course.id,
+        courseName: course.name,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        requiredHours: req.weeklyHours,
+        assignedHours,
+        missingHours,
+        reasons,
+        suggestions,
+      });
+      continue;
+    }
+
+    if (isDual && !secondaryTeacher) {
+      reasons.push(
+        "Falta el segundo docente requerido para las dos divisiones simultáneas."
+      );
+      suggestions.push(
+        "Asigna el profesor de la segunda división (ej. Artes Visuales y Música) en Asignaturas o en Profesores."
+      );
+    }
+
+    const occupiedSet = new Set(
+      data.entries
+        .filter((e) => e.courseId === course.id)
+        .map((e) => `${e.day}|${e.blockId}`)
+    );
+
+    const emptySlots: Array<{ day: DayOfWeek; block: TimeBlock }> = [];
+    for (const d of DAYS_OF_WEEK) {
+      const dayBlocks = getSortedBlocksForDay(data.blocks, d.id).filter(
+        (b) => b.kind === "class"
+      );
+      for (const block of dayBlocks) {
+        if (!occupiedSet.has(`${d.id}|${block.id}`)) {
+          emptySlots.push({ day: d.id, block });
+        }
+      }
+    }
+
+    const totalEmptyHours = emptySlots.reduce(
+      (sum, s) => sum + s.block.pedagogicalHours,
+      0
+    );
+
+    if (emptySlots.length === 0) {
+      reasons.push(
+        `${course.name} ya no tiene bloques vacíos disponibles en su jornada semanal.`
+      );
+      suggestions.push(
+        `Revisa las horas exigidas del curso o habilita más bloques en Jornada Escolar para completar las ${missingHours}h faltantes.`
+      );
+      results.push({
+        courseId: course.id,
+        courseName: course.name,
+        subjectId: subject.id,
+        subjectName: subject.name,
+        requiredHours: req.weeklyHours,
+        assignedHours,
+        missingHours,
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        secondaryTeacherId: secondaryTeacher?.id,
+        secondaryTeacherName: secondaryTeacher?.name,
+        reasons,
+        suggestions,
+      });
+      continue;
+    }
+
+    if (missingHours > totalEmptyHours) {
+      reasons.push(
+        `Faltan ${missingHours}h, pero el curso solo tiene ${totalEmptyHours}h libres en toda la semana.`
+      );
+      suggestions.push(
+        "Ajusta la carga horaria semanal o habilita bloques adicionales en Jornada Escolar."
+      );
+    }
+
+    const room =
+      req.room?.trim() || getDefaultRoomForSubject(subject, course);
+    const secondaryRoom = isDual
+      ? req.secondaryRoom?.trim() ||
+        (room.toLowerCase().includes("música") ||
+        room.toLowerCase().includes("musica")
+          ? "Sala de Artes Visuales"
+          : "Sala de Música")
+      : undefined;
+
+    const codeCounts = new Map<string, number>();
+    const codeSamples = new Map<string, string[]>();
+    const validSlots: string[] = [];
+    let recessSplitSample: string | null = null;
+    let homeroomSample: string | null = null;
+    let clashDetailSample: string | null = null;
+    let mismatchedDurationCount = 0;
+
+    for (const slot of emptySlots) {
+      if (
+        missingHours === 1 &&
+        !usesOnlyOneHourBlocks &&
+        slot.block.pedagogicalHours >= 2 &&
+        hasTwoHourBlocks
+      ) {
+        mismatchedDurationCount++;
+        continue;
+      }
+      const candidate = {
+        courseId: course.id,
+        day: slot.day,
+        blockId: slot.block.id,
+        subjectId: subject.id,
+        teacherId: teacher.id,
+        ...(secondaryTeacher ? { secondaryTeacherId: secondaryTeacher.id } : {}),
+        room,
+        ...(secondaryRoom ? { secondaryRoom } : {}),
+      };
+      const errors = validateAssignment(data, candidate).filter(
+        (v) => v.severity === "error"
+      );
+      const slotText = formatSlot(slot.day, slot.block);
+      if (errors.length === 0) {
+        validSlots.push(slotText);
+        continue;
+      }
+      for (const err of errors) {
+        codeCounts.set(err.code, (codeCounts.get(err.code) ?? 0) + 1);
+        const list = codeSamples.get(err.code) ?? [];
+        if (list.length < 2 && !list.includes(slotText)) {
+          list.push(slotText);
+          codeSamples.set(err.code, list);
+        }
+        if (
+          (err.code === "SAME_SUBJECT_SAME_DAY" ||
+            err.code === "CONSECUTIVE_HOURS_SPLIT") &&
+          /recreo/i.test(err.message) &&
+          !recessSplitSample
+        ) {
+          recessSplitSample = slotText;
+        }
+        if (err.code === "HOMEROOM_CONSEJO_CONFLICT" && !homeroomSample) {
+          homeroomSample = `${slotText}: ${err.message}`;
+        }
+        if (
+          (err.code === "TEACHER_CLASH" ||
+            err.code === "SECONDARY_TEACHER_CLASH") &&
+          !clashDetailSample
+        ) {
+          clashDetailSample = `${slotText}`;
+        }
+      }
+    }
+
+    if (
+      missingHours === 1 &&
+      validSlots.length === 0 &&
+      mismatchedDurationCount > 0 &&
+      mismatchedDurationCount === emptySlots.length
+    ) {
+      reasons.push(
+        `Solo quedan bloques de 2 horas vacíos (${emptySlots
+          .slice(0, 2)
+          .map((s) => formatSlot(s.day, s.block))
+          .join(", ")}) y falta 1 hora suelta.`
+      );
+      suggestions.push(
+        "Intercambia una clase de 1 hora o habilita un bloque de 1 hora en Jornada Escolar para completar este saldo impar."
+      );
+    }
+
+    const sortedCodes = [...codeCounts.entries()].sort((a, b) => b[1] - a[1]);
+    for (const [code, count] of sortedCodes.slice(0, 4)) {
+      const sampleText = (codeSamples.get(code) ?? []).join(", ");
+      const slotHint = sampleText ? ` (ej. ${sampleText})` : "";
+
+      switch (code) {
+        case "TEACHER_UNAVAILABLE":
+          reasons.push(
+            `${teacher.name} no tiene disponibilidad en ${count} bloque(s) libre(s)${slotHint}.`
+          );
+          suggestions.push(
+            `Amplía la disponibilidad de ${teacher.name} en Profesores (bloques libres: ${sampleText || "revisa la semana"}).`
+          );
+          break;
+        case "SECONDARY_TEACHER_UNAVAILABLE":
+          reasons.push(
+            `${secondaryTeacher?.name ?? "El segundo docente"} no tiene disponibilidad en ${count} bloque(s) libre(s)${slotHint}.`
+          );
+          suggestions.push(
+            `Amplía la disponibilidad de ${secondaryTeacher?.name ?? "el segundo docente"} en Profesores.`
+          );
+          break;
+        case "TEACHER_CLASH":
+          reasons.push(
+            `${teacher.name} ya tiene clases en otro curso en ${count} bloque(s) libre(s)${clashDetailSample ? ` (ej. ${clashDetailSample})` : ""}.`
+          );
+          suggestions.push(
+            `Reubica la clase paralela de ${teacher.name} en otro día/hora o asigna otro profesor con disponibilidad.`
+          );
+          break;
+        case "SECONDARY_TEACHER_CLASH":
+          reasons.push(
+            `${secondaryTeacher?.name ?? "El segundo docente"} choca con otro curso en ${count} bloque(s) libre(s)${slotHint}.`
+          );
+          suggestions.push(
+            `Reubica la clase paralela de ${secondaryTeacher?.name ?? "el segundo docente"} o elige otro profesor para esa división.`
+          );
+          break;
+        case "TEACHER_NOT_ASSIGNED_TO_COURSE":
+          reasons.push(
+            `${teacher.name} no está habilitado para dictar clases en ${course.name}.`
+          );
+          suggestions.push(
+            `Agrega ${course.name} a los cursos asignados de ${teacher.name} en la sección Profesores.`
+          );
+          break;
+        case "SECONDARY_TEACHER_NOT_ASSIGNED_TO_COURSE":
+          reasons.push(
+            `${secondaryTeacher?.name ?? "El segundo docente"} no está habilitado para ${course.name}.`
+          );
+          suggestions.push(
+            `Agrega ${course.name} a los cursos asignados de ${secondaryTeacher?.name ?? "ese docente"} en Profesores.`
+          );
+          break;
+        case "HOMEROOM_CONSEJO_CONFLICT":
+          reasons.push(
+            homeroomSample
+              ? `Regla de jefatura en ${homeroomSample}`
+              : `Regla de jefatura: coincide con Consejo de curso, Orientación o la asignatura del Profesor Jefe en ${count} bloque(s)${slotHint}.`
+          );
+          suggestions.push(
+            "Deja días separados para Consejo de curso, Orientación y las clases regulares del Profesor Jefe moviendo alguna de ellas a otro día disponible."
+          );
+          break;
+        case "SAME_SUBJECT_SAME_DAY":
+          reasons.push(
+            recessSplitSample
+              ? `No se pudo agrupar sin dividirla por un recreo en ${recessSplitSample}.`
+              : `En los bloques libres ya hay clases de ${subject.name} ese día o se supera el máximo de 2 horas seguidas${slotHint}.`
+          );
+          suggestions.push(
+            recessSplitSample
+              ? "Intercambia una clase de 1 hora en la mañana/tarde para liberar 2 bloques seguidos antes o después del recreo."
+              : "Mueve una sesión de otra asignatura a otro día para distribuir esta asignatura en días distintos."
+          );
+          break;
+        case "CONSECUTIVE_HOURS_SPLIT":
+          reasons.push(
+            `Requiere bloques consecutivos sin cortes y los espacios libres están separados${slotHint}.`
+          );
+          suggestions.push(
+            "Libera un par de bloques contiguos antes o después del recreo/almuerzo intercambiando una clase individual."
+          );
+          break;
+        case "WORKSHOP_CLASH":
+        case "GASTRONOMIA_WORKSHOP_SAME_DAY":
+          reasons.push(
+            `Choque en el taller de especialidad con otro curso en ${count} bloque(s)${slotHint}.`
+          );
+          suggestions.push(
+            "Reubica el taller práctico del otro curso a un día/bloque distinto para liberar el taller."
+          );
+          break;
+        case "DUAL_DIVISION_SAME_TEACHER":
+        case "DUAL_DIVISION_SAME_ROOM":
+          reasons.push(
+            "Las dos divisiones simultáneas requieren profesores y salas diferentes."
+          );
+          suggestions.push(
+            "Asigna dos docentes distintos y dos salas diferentes en la sección Asignaturas."
+          );
+          break;
+        case "WRONG_JEFATURA_GRADE":
+          reasons.push(
+            `${subject.name} no corresponde al nivel de ${course.name}.`
+          );
+          suggestions.push(
+            "Quita este requisito de un curso de 3º/4º Medio (Orientación aplica solo a 1º y 2º Medio)."
+          );
+          break;
+        default:
+          reasons.push(`Bloqueo por regla (${code}) en ${count} bloque(s)${slotHint}.`);
+          break;
+      }
+    }
+
+    if (validSlots.length > 0) {
+      reasons.unshift(
+        `Hay ${validSlots.length} bloque(s) libre(s) válido(s) ahora mismo (ej. ${validSlots.slice(0, 2).join(", ")}).`
+      );
+      suggestions.unshift(
+        `Haz clic en "${course.name}" y ubica la hora en ${validSlots[0]} o presiona Completar.`
+      );
+    } else if (reasons.length === 0) {
+      reasons.push(
+        "No se encontró un bloque disponible que cumpla todas las reglas simultáneamente."
+      );
+      suggestions.push(
+        "Revisa disponibilidad docente y carga por día o ajusta manualmente una clase en la grilla."
+      );
+    }
+
+    results.push({
+      courseId: course.id,
+      courseName: course.name,
+      subjectId: subject.id,
+      subjectName: subject.name,
+      requiredHours: req.weeklyHours,
+      assignedHours,
+      missingHours,
+      teacherId: teacher.id,
+      teacherName: teacher.name,
+      secondaryTeacherId: secondaryTeacher?.id,
+      secondaryTeacherName: secondaryTeacher?.name,
+      reasons: Array.from(new Set(reasons)),
+      suggestions: Array.from(new Set(suggestions)),
+    });
+  }
+
+  return results.sort((a, b) => {
+    if (b.missingHours !== a.missingHours) return b.missingHours - a.missingHours;
+    return a.courseName.localeCompare(b.courseName, "es");
+  });
+}
+
 export interface TeacherHoursBreakdown {
   chronologicalHours: number;
   roundingPriority: HoursRoundingPriority;
