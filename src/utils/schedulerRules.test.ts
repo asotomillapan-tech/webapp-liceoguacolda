@@ -2776,3 +2776,92 @@ test("configurable schedulingRules toggle/modify behavior, persist cleanly, and 
   assert.equal(normalized!.schedulingRules!.maxSameSubjectHoursPerDay, 4);
   assert.equal(normalized!.schedulingRules!.preventRecessSplit, false);
 });
+
+test("diagnoseMissingScheduleHours finds a verified conflict-free swap inside a 100%-full other course for teacher clashes", () => {
+  // Monday has h1 and h2 (1h each).
+  // 1A is 100% FULL: h1 = Carmen (Mapuche), h2 = Ana (Historia).
+  // 1B has h2 = Pedro (Matemática, ONLY available on h2!), h1 = EMPTY.
+  // 1B needs Carmen (Mapuche). Relocating Pedro inside 1B is impossible, and 1A has 0 empty slots.
+  // Only swapping Carmen <-> Ana inside 1A frees h1 for Carmen in 1B with zero conflicts!
+  const blocks = [
+    { id: "h1", label: "H1", startTime: "08:00", endTime: "08:40", order: 1, kind: "class" as const, pedagogicalHours: 1 },
+    { id: "h2", label: "H2", startTime: "08:40", endTime: "09:20", order: 2, kind: "class" as const, pedagogicalHours: 1 },
+  ];
+  const fullMon = { lunes: ["h1", "h2"], martes: [], miercoles: [], jueves: [], viernes: [] };
+  const onlyH2 = { lunes: ["h2"], martes: [], miercoles: [], jueves: [], viernes: [] };
+  const data = {
+    institutionName: "Liceo Test",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks,
+    courses: [
+      { id: "1A", name: "1º Medio A", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+      { id: "1B", name: "1º Medio B", grade: 1 as const, section: "B", specialty: "plan_general" as const, room: "Sala 102" },
+    ],
+    subjects: [
+      { id: "sub-map", name: "Lengua Mapuche", code: "MAP", planTypes: ["plan_general" as const], accentColor: "#0E4D64" },
+      { id: "sub-his", name: "Historia", code: "HIS", planTypes: ["plan_general" as const], accentColor: "#B45309" },
+      { id: "sub-mat", name: "Matemática", code: "MAT", planTypes: ["plan_general" as const], accentColor: "#1D4ED8" },
+    ],
+    teachers: [
+      {
+        id: "t-carmen",
+        name: "Carmen Sanvodal",
+        email: "carmen@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-map"],
+        courseIds: ["1A", "1B"],
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 10,
+        availability: fullMon,
+        homeroomCourseId: null,
+      },
+      {
+        id: "t-ana",
+        name: "Ana Torres",
+        email: "ana@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-his"],
+        courseIds: ["1A"],
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 10,
+        availability: fullMon,
+        homeroomCourseId: null,
+      },
+      {
+        id: "t-pedro",
+        name: "Pedro Soto",
+        email: "pedro@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-mat"],
+        courseIds: ["1B"],
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 10,
+        availability: onlyH2,
+        homeroomCourseId: null,
+      },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-map", weeklyHours: 1, preferredTeacherId: "t-carmen" },
+      { courseId: "1A", subjectId: "sub-his", weeklyHours: 1, preferredTeacherId: "t-ana" },
+      { courseId: "1B", subjectId: "sub-map", weeklyHours: 1, preferredTeacherId: "t-carmen" },
+      { courseId: "1B", subjectId: "sub-mat", weeklyHours: 1, preferredTeacherId: "t-pedro" },
+    ],
+    entries: [
+      { id: "a-h1", courseId: "1A", day: "lunes" as const, blockId: "h1", subjectId: "sub-map", teacherId: "t-carmen" },
+      { id: "a-h2", courseId: "1A", day: "lunes" as const, blockId: "h2", subjectId: "sub-his", teacherId: "t-ana" },
+      { id: "b-h2", courseId: "1B", day: "lunes" as const, blockId: "h2", subjectId: "sub-mat", teacherId: "t-pedro" },
+    ],
+  };
+
+  const diags = diagnoseMissingScheduleHours(data);
+  const target = diags.find((d) => d.courseId === "1B" && d.subjectId === "sub-map");
+  assert.ok(target, "Expected missing hour diagnostic for 1º Medio B · Lengua Mapuche");
+  assert.ok(target!.recommendedFix, "Expected verified conflict-free swap_and_place fix even when 1A is full");
+  assert.equal(target!.recommendedFix!.kind, "swap_and_place");
+
+  const next = applyMissingHourFix(data, target!.recommendedFix!);
+  assert.equal(next.entries.length, 4);
+  assert.equal(validateFullSchedule(next).filter((v) => v.severity === "error").length, 0);
+  assert.equal(diagnoseMissingScheduleHours(next).length, 0);
+});

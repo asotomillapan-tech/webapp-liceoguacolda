@@ -1471,6 +1471,7 @@ export interface MissingHourFixAction {
     | "place_entry"
     | "relocate_and_place"
     | "swap_and_place"
+    | "reorganize_and_place"
     | "grant_availability_and_place"
     | "assign_course_and_place";
   courseId: string;
@@ -1602,6 +1603,23 @@ export function diagnoseMissingScheduleHours(
   );
   const baselineErrorCount = baselineErrors.length;
   const baselineErrorSigs = new Set(baselineErrors.map(errorSignature));
+  const baselineTotalAssigned = data.entries.reduce(
+    (sum, e) => sum + (blockHoursMap.get(e.blockId) ?? 2),
+    0
+  );
+
+  // Lazy single-run cached mini-reorganizer shared across all unmet items
+  let cachedReorgEntries: ScheduleEntry[] | null | undefined;
+  const getCachedReorgEntries = (): ScheduleEntry[] | null => {
+    if (cachedReorgEntries !== undefined) return cachedReorgEntries;
+    const attempt = autoGenerateSchedule(data, {
+      keepExisting: false,
+      timeBudgetMs: 250,
+      maxAttempts: 24,
+    });
+    cachedReorgEntries = attempt.entries;
+    return cachedReorgEntries;
+  };
 
   const verifyFix = (
     action: MissingHourFixAction,
@@ -1617,6 +1635,12 @@ export function diagnoseMissingScheduleHours(
       )
       .reduce((sum, e) => sum + (blockHoursMap.get(e.blockId) ?? 2), 0);
     if (nextAssigned <= currentAssignedHours) return false;
+
+    const nextTotalAssigned = nextData.entries.reduce(
+      (sum, e) => sum + (blockHoursMap.get(e.blockId) ?? 2),
+      0
+    );
+    if (nextTotalAssigned <= baselineTotalAssigned) return false;
 
     const nextErrors = validateFullSchedule(nextData).filter(
       (v) => v.severity === "error"
@@ -1692,6 +1716,62 @@ export function diagnoseMissingScheduleHours(
       return true;
     }
     return false;
+  };
+
+  // Returns an atomic group of 1 or 2 consecutive same-day/same-subject entries
+  // so 2x1h pairs in 1-hour-block schools can be moved or swapped intact.
+  const getAtomicGroupIndices = (idx: number): number[] | null => {
+    const entry = data.entries[idx];
+    const subj = subjectMap.get(entry.subjectId);
+    if (subj?.consecutiveHours) return null;
+    if (!usesOnlyOneHourBlocks) return [idx];
+    const sameDayIndices: number[] = [];
+    for (let i = 0; i < data.entries.length; i++) {
+      const e = data.entries[i];
+      if (
+        e.courseId === entry.courseId &&
+        e.day === entry.day &&
+        e.subjectId === entry.subjectId
+      ) {
+        sameDayIndices.push(i);
+      }
+    }
+    if (sameDayIndices.length === 1) return sameDayIndices;
+    if (sameDayIndices.length === 2) {
+      const [i0, i1] = sameDayIndices;
+      const e0 = data.entries[i0];
+      const e1 = data.entries[i1];
+      if (
+        e0.teacherId === e1.teacherId &&
+        (e0.secondaryTeacherId ?? null) === (e1.secondaryTeacherId ?? null) &&
+        areBlocksConsecutiveOnDay(
+          data.blocks,
+          entry.day,
+          [e0.blockId, e1.blockId],
+          { breakOnRecess: true }
+        )
+      ) {
+        const b0 = data.blocks.find((b) => b.id === e0.blockId);
+        const b1 = data.blocks.find((b) => b.id === e1.blockId);
+        const order0 = b0 ? getBlockOrderForDay(b0, entry.day) : 0;
+        const order1 = b1 ? getBlockOrderForDay(b1, entry.day) : 0;
+        return order0 <= order1 ? [i0, i1] : [i1, i0];
+      }
+    }
+    return null;
+  };
+
+  const getConsecutivePairsOnDay = (day: DayOfWeek): Array<[TimeBlock, TimeBlock]> => {
+    const sorted = getSortedBlocksForDay(data.blocks, day);
+    const pairs: Array<[TimeBlock, TimeBlock]> = [];
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const b0 = sorted[i];
+      const b1 = sorted[i + 1];
+      if (b0.kind === "class" && b1.kind === "class") {
+        pairs.push([b0, b1]);
+      }
+    }
+    return pairs;
   };
 
   const findEligibleFreeBlocks = (durationHours: number): TimeBlock[] => {
@@ -2040,6 +2120,7 @@ export function diagnoseMissingScheduleHours(
       const searchDeadline = Date.now() + 35;
 
       // 2a. Teacher / secondary teacher blocker sitting on an empty slot of this course
+      // (supports moving either a single entry OR an intact 2x1h pair to free slots)
       outerTeacherFix: for (const slot of emptySlots) {
         if (Date.now() >= searchDeadline) break;
         if (!isSlotCompatible(slot.block)) continue;
@@ -2053,11 +2134,14 @@ export function diagnoseMissingScheduleHours(
                 (e.teacherId === secondaryTeacher.id ||
                   e.secondaryTeacherId === secondaryTeacher.id)))
         );
-        if (blockerIdx === -1 || isProtectedForRelocation(blockerIdx)) continue;
+        if (blockerIdx === -1) continue;
+        const groupIndices = getAtomicGroupIndices(blockerIdx);
+        if (!groupIndices) continue;
+        const groupSet = new Set(groupIndices);
         const blocker = data.entries[blockerIdx];
         const blockerSubj = subjectMap.get(blocker.subjectId);
         const blockerCourse = courseMap.get(blocker.courseId);
-        const withoutBlocker = data.entries.filter((_, i) => i !== blockerIdx);
+        const withoutBlocker = data.entries.filter((_, i) => !groupSet.has(i));
         const candidate = buildEntry(slot.day, slot.block.id);
         if (
           validateAssignment({ ...data, entries: withoutBlocker }, candidate).some(
@@ -2067,47 +2151,107 @@ export function diagnoseMissingScheduleHours(
           continue;
         }
         const withCand = [...withoutBlocker, candidate];
-        const blockerDur = blockHoursMap.get(blocker.blockId) ?? 2;
-        const blockerEligible = findEligibleFreeBlocks(blockerDur);
 
-        for (const d of DAYS_OF_WEEK) {
-          for (const altBlock of blockerEligible) {
-            if (!isBlockEnabledOnDay(altBlock, d.id)) continue;
-            if (
-              withCand.some(
-                (e) =>
-                  e.courseId === blocker.courseId &&
-                  e.day === d.id &&
-                  e.blockId === altBlock.id
-              )
-            ) {
-              continue;
+        if (groupIndices.length === 1) {
+          const blockerDur = blockHoursMap.get(blocker.blockId) ?? 2;
+          const blockerEligible = findEligibleFreeBlocks(blockerDur);
+          for (const d of DAYS_OF_WEEK) {
+            for (const altBlock of blockerEligible) {
+              if (!isBlockEnabledOnDay(altBlock, d.id)) continue;
+              if (
+                withCand.some(
+                  (e) =>
+                    e.courseId === blocker.courseId &&
+                    e.day === d.id &&
+                    e.blockId === altBlock.id
+                )
+              ) {
+                continue;
+              }
+              const moved: ScheduleEntry = {
+                ...blocker,
+                id: `ent-${blocker.courseId}-${d.id}-${altBlock.id}`,
+                day: d.id,
+                blockId: altBlock.id,
+              };
+              if (
+                validateAssignment({ ...data, entries: withCand }, moved).some(
+                  (v) => v.severity === "error"
+                )
+              ) {
+                continue;
+              }
+              const fix: MissingHourFixAction = {
+                id: `fix-treloc-${course.id}-${subject.id}-${blocker.id}-${d.id}-${altBlock.id}`,
+                label: `Mover ${blockerSubj?.name ?? "clase"} (${blockerCourse?.name ?? blocker.courseId}) y ubicar`,
+                description: `Mueve ${blockerSubj?.name ?? "la clase"} de ${blockerCourse?.name ?? blocker.courseId} a ${formatSlot(d.id, altBlock)} y ubica ${subject.name} en ${formatSlot(slot.day, slot.block)} sin conflictos.`,
+                kind: "relocate_and_place",
+                courseId: course.id,
+                subjectId: subject.id,
+                nextEntries: [...withCand, moved],
+              };
+              if (verifyFix(fix, course.id, subject.id, assignedHours)) {
+                recommendedFix = fix;
+                break outerTeacherFix;
+              }
             }
-            const moved: ScheduleEntry = {
-              ...blocker,
-              id: `ent-${blocker.courseId}-${d.id}-${altBlock.id}`,
-              day: d.id,
-              blockId: altBlock.id,
-            };
-            if (
-              validateAssignment({ ...data, entries: withCand }, moved).some(
-                (v) => v.severity === "error"
-              )
-            ) {
-              continue;
-            }
-            const fix: MissingHourFixAction = {
-              id: `fix-treloc-${course.id}-${subject.id}-${blocker.id}-${d.id}-${altBlock.id}`,
-              label: `Mover ${blockerSubj?.name ?? "clase"} (${blockerCourse?.name ?? blocker.courseId}) y ubicar`,
-              description: `Mueve ${blockerSubj?.name ?? "la clase"} de ${blockerCourse?.name ?? blocker.courseId} a ${formatSlot(d.id, altBlock)} y ubica ${subject.name} en ${formatSlot(slot.day, slot.block)} sin conflictos.`,
-              kind: "relocate_and_place",
-              courseId: course.id,
-              subjectId: subject.id,
-              nextEntries: [...withCand, moved],
-            };
-            if (verifyFix(fix, course.id, subject.id, assignedHours)) {
-              recommendedFix = fix;
-              break outerTeacherFix;
+          }
+        } else if (groupIndices.length === 2) {
+          const [g0, g1] = groupIndices;
+          const e0 = data.entries[g0];
+          const e1 = data.entries[g1];
+          for (const d of DAYS_OF_WEEK) {
+            for (const [b0, b1] of getConsecutivePairsOnDay(d.id)) {
+              if (
+                withCand.some(
+                  (e) =>
+                    e.courseId === blocker.courseId &&
+                    e.day === d.id &&
+                    (e.blockId === b0.id || e.blockId === b1.id)
+                )
+              ) {
+                continue;
+              }
+              const m0: ScheduleEntry = {
+                ...e0,
+                id: `ent-${e0.courseId}-${d.id}-${b0.id}`,
+                day: d.id,
+                blockId: b0.id,
+              };
+              const m1: ScheduleEntry = {
+                ...e1,
+                id: `ent-${e1.courseId}-${d.id}-${b1.id}`,
+                day: d.id,
+                blockId: b1.id,
+              };
+              if (
+                validateAssignment({ ...data, entries: withCand }, m0).some(
+                  (v) => v.severity === "error"
+                )
+              ) {
+                continue;
+              }
+              const withM0 = [...withCand, m0];
+              if (
+                validateAssignment({ ...data, entries: withM0 }, m1).some(
+                  (v) => v.severity === "error"
+                )
+              ) {
+                continue;
+              }
+              const fix: MissingHourFixAction = {
+                id: `fix-tpair-${course.id}-${subject.id}-${e0.id}-${d.id}-${b0.id}`,
+                label: `Mover bloque de ${blockerSubj?.name ?? "clase"} (${blockerCourse?.name ?? blocker.courseId}) y ubicar`,
+                description: `Mueve el bloque doble de ${blockerSubj?.name ?? "la clase"} de ${blockerCourse?.name ?? blocker.courseId} a ${formatSlot(d.id, b0)} y ubica ${subject.name} en ${formatSlot(slot.day, slot.block)} sin conflictos.`,
+                kind: "relocate_and_place",
+                courseId: course.id,
+                subjectId: subject.id,
+                nextEntries: [...withM0, m1],
+              };
+              if (verifyFix(fix, course.id, subject.id, assignedHours)) {
+                recommendedFix = fix;
+                break outerTeacherFix;
+              }
             }
           }
         }
@@ -2181,9 +2325,131 @@ export function diagnoseMissingScheduleHours(
         }
       }
 
+      // 2c. Teacher-blocker SWAP inside the other course (works even when the other course is 100% full!)
+      if (!recommendedFix) {
+        const tSwapDeadline = Date.now() + 60;
+        outerTeacherSwap: for (const slot of emptySlots) {
+          if (Date.now() >= tSwapDeadline) break;
+          if (!isSlotCompatible(slot.block)) continue;
+          const blockerIdx = data.entries.findIndex(
+            (e) =>
+              e.day === slot.day &&
+              e.blockId === slot.block.id &&
+              (e.teacherId === teacher.id ||
+                e.secondaryTeacherId === teacher.id ||
+                (secondaryTeacher &&
+                  (e.teacherId === secondaryTeacher.id ||
+                    e.secondaryTeacherId === secondaryTeacher.id)))
+          );
+          if (blockerIdx === -1) continue;
+          const bGroup = getAtomicGroupIndices(blockerIdx);
+          if (!bGroup) continue;
+          const bSet = new Set(bGroup);
+          const blocker = data.entries[blockerIdx];
+          const blockerCourse = courseMap.get(blocker.courseId);
+          const blockerSubj = subjectMap.get(blocker.subjectId);
+          const seenOtherKeys = new Set<string>();
+
+          for (let oIdx = 0; oIdx < data.entries.length; oIdx++) {
+            if (Date.now() >= tSwapDeadline) break outerTeacherSwap;
+            if (bSet.has(oIdx)) continue;
+            const other = data.entries[oIdx];
+            if (other.courseId !== blocker.courseId) continue;
+            const oGroup = getAtomicGroupIndices(oIdx);
+            if (!oGroup || oGroup.length !== bGroup.length) continue;
+            const groupKey = oGroup.join(",");
+            if (seenOtherKeys.has(groupKey)) continue;
+            seenOtherKeys.add(groupKey);
+            if (oGroup.some((idx) => bSet.has(idx))) continue;
+
+            // Check matching block durations
+            const dursMatch = bGroup.every(
+              (bi, k) =>
+                (blockHoursMap.get(data.entries[bi].blockId) ?? 2) ===
+                (blockHoursMap.get(data.entries[oGroup[k]].blockId) ?? 2)
+            );
+            if (!dursMatch) continue;
+
+            const removedSet = new Set([...bGroup, ...oGroup]);
+            const base = data.entries.filter((_, i) => !removedSet.has(i));
+            const candidate = buildEntry(slot.day, slot.block.id);
+            if (
+              validateAssignment({ ...data, entries: base }, candidate).some(
+                (v) => v.severity === "error"
+              )
+            ) {
+              continue;
+            }
+            let working = [...base, candidate];
+            let validSwap = true;
+
+            for (let k = 0; k < bGroup.length; k++) {
+              const origB = data.entries[bGroup[k]];
+              const targetO = data.entries[oGroup[k]];
+              const movedB: ScheduleEntry = {
+                ...origB,
+                id: `ent-${origB.courseId}-${targetO.day}-${targetO.blockId}`,
+                day: targetO.day,
+                blockId: targetO.blockId,
+              };
+              if (
+                validateAssignment({ ...data, entries: working }, movedB).some(
+                  (v) => v.severity === "error"
+                )
+              ) {
+                validSwap = false;
+                break;
+              }
+              working = [...working, movedB];
+            }
+            if (!validSwap) continue;
+
+            for (let k = 0; k < oGroup.length; k++) {
+              const origO = data.entries[oGroup[k]];
+              const targetB = data.entries[bGroup[k]];
+              const movedO: ScheduleEntry = {
+                ...origO,
+                id: `ent-${origO.courseId}-${targetB.day}-${targetB.blockId}`,
+                day: targetB.day,
+                blockId: targetB.blockId,
+              };
+              if (
+                validateAssignment({ ...data, entries: working }, movedO).some(
+                  (v) => v.severity === "error"
+                )
+              ) {
+                validSwap = false;
+                break;
+              }
+              working = [...working, movedO];
+            }
+            if (!validSwap) continue;
+
+            const otherSubj = subjectMap.get(other.subjectId);
+            const otherBlock = data.blocks.find((b) => b.id === other.blockId);
+            const otherSlotLabel = otherBlock
+              ? formatSlot(other.day, otherBlock)
+              : `${dayLabel(other.day)}`;
+            const fix: MissingHourFixAction = {
+              id: `fix-tswap-${course.id}-${subject.id}-${blocker.id}-${other.id}`,
+              label: `Intercambiar en ${blockerCourse?.name ?? blocker.courseId} y ubicar`,
+              description: `En ${blockerCourse?.name ?? blocker.courseId}, intercambia ${blockerSubj?.name ?? "la clase"} con ${otherSubj?.name ?? "otra clase"} (${otherSlotLabel}) y ubica ${subject.name} en ${formatSlot(slot.day, slot.block)} sin conflictos.`,
+              kind: "swap_and_place",
+              courseId: course.id,
+              subjectId: subject.id,
+              nextEntries: working,
+            };
+            if (verifyFix(fix, course.id, subject.id, assignedHours)) {
+              recommendedFix = fix;
+              break outerTeacherSwap;
+            }
+          }
+        }
+      }
+
       // 3. Two-step swap (b1 -> b2's slot, b2 -> free slot, missing -> b1's slot)
       if (!recommendedFix) {
-        const swapDeadline = Date.now() + 30;
+        const swapDeadline = Date.now() + 50;
         outerSwapFix: for (const d of DAYS_OF_WEEK) {
           if (Date.now() >= swapDeadline) break;
           for (const block of desiredBlocks) {
@@ -2335,6 +2601,25 @@ export function diagnoseMissingScheduleHours(
         if (verifyFix(fix, course.id, subject.id, assignedHours, capIds)) {
           recommendedFix = fix;
           break;
+        }
+      }
+    }
+
+    // 6. Cached targeted reorganization fallback (ONLY if strictly more hours & zero new conflicts)
+    if (!recommendedFix && emptySlots.length > 0 && (!isDual || secondaryTeacher)) {
+      const reorgEntries = getCachedReorgEntries();
+      if (reorgEntries) {
+        const fix: MissingHourFixAction = {
+          id: `fix-reorg-${course.id}-${subject.id}`,
+          label: "Reorganizar automáticamente sin conflictos",
+          description: `Reorganiza el horario para ubicar ${subject.name} en ${course.name} sin perder horas en otros cursos ni generar conflictos.`,
+          kind: "reorganize_and_place",
+          courseId: course.id,
+          subjectId: subject.id,
+          nextEntries: reorgEntries,
+        };
+        if (verifyFix(fix, course.id, subject.id, assignedHours)) {
+          recommendedFix = fix;
         }
       }
     }

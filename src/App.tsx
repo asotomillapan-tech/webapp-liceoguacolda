@@ -1169,11 +1169,25 @@ export default function App() {
 
     let applied = false;
     setData((prev) => {
+      const blockHours = new Map(
+        prev.blocks.map((b) => [b.id, b.pedagogicalHours])
+      );
+      const baselineTotal = prev.entries.reduce(
+        (sum, e) => sum + (blockHours.get(e.blockId) ?? 2),
+        0
+      );
       const baselineErrors = validateFullSchedule(prev).filter(
         (v) => v.severity === "error"
       );
       const baselineSigs = new Set(baselineErrors.map(errorSignature));
       const nextData = applyMissingHourFix(prev, action);
+      const nextTotal = nextData.entries.reduce(
+        (sum, e) => sum + (blockHours.get(e.blockId) ?? 2),
+        0
+      );
+      if (nextTotal <= baselineTotal) {
+        return prev;
+      }
       const nextErrors = validateFullSchedule(nextData).filter(
         (v) => v.severity === "error"
       );

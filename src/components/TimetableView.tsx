@@ -1060,7 +1060,7 @@ export function TimetableView({
                           Ir al curso
                         </button>
                       )}
-                      {item.recommendedFix && onApplyMissingHourFix && (
+                      {item.recommendedFix && onApplyMissingHourFix ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -1074,6 +1074,19 @@ export function TimetableView({
                             aria-hidden="true"
                           />
                           <span>Aplicar cambio sugerido</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isGenerating}
+                          onClick={() => onAutoGenerate("rebuild")}
+                          className="inline-flex items-center gap-1.5 min-h-[30px] px-2.5 py-1 rounded-lg bg-white hover:bg-[#FEF3C7] disabled:opacity-60 border border-[#F59E0B]/50 text-[#92400E] text-[11px] font-semibold transition-colors whitespace-nowrap"
+                        >
+                          <RefreshCw
+                            className={`h-3 w-3 shrink-0 ${isGenerating ? "animate-spin" : ""}`}
+                            aria-hidden="true"
+                          />
+                          <span>Reorganizar horario</span>
                         </button>
                       )}
                     </div>
@@ -1091,8 +1104,16 @@ export function TimetableView({
                       </ul>
                     </div>
                     <div className="space-y-0.5">
-                      <p className="text-[10px] font-semibold uppercase tracking-wide text-[#0E4D64]">
-                        Sugerencia sin conflictos
+                      <p
+                        className={`text-[10px] font-semibold uppercase tracking-wide ${
+                          item.recommendedFix
+                            ? "text-[#0E4D64]"
+                            : "text-[#6B7280]"
+                        }`}
+                      >
+                        {item.recommendedFix
+                          ? "Sugerencia aplicable sin conflictos"
+                          : "Sin cambio automático posible (requiere ajuste manual)"}
                       </p>
                       <ul className="space-y-0.5 text-[11px] text-[#1F2937] list-disc pl-4">
                         {item.suggestions.map((tip, idx) => (
