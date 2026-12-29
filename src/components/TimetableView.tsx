@@ -172,7 +172,9 @@ export function TimetableView({
   } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [expandAllMissing, setExpandAllMissing] = useState(false);
-  const [showRulesPanel, setShowRulesPanel] = useState(false);
+  const [showRulesPanel, setShowRulesPanel] = useState(
+    () => searchParams.get("panel") === "reglas"
+  );
 
   const effectiveRules = useMemo(
     () => getEffectiveSchedulingRules(data.schedulingRules),
@@ -266,6 +268,10 @@ export function TimetableView({
     }
     const paramCourse = searchParams.get("course");
     const paramTeacher = searchParams.get("teacher");
+    const paramPanel = searchParams.get("panel");
+    if (paramPanel === "reglas") {
+      setShowRulesPanel(true);
+    }
     if (
       paramTeacher &&
       teachersRef.current.some((t) => t.id === paramTeacher)
@@ -683,8 +689,30 @@ export function TimetableView({
             )}
           </div>
 
-          {/* Right: Primary jet-black CTA */}
+          {/* Right: Primary CTAs */}
           <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && onUpdateSchedulingRules && (
+              <button
+                type="button"
+                aria-expanded={showRulesPanel}
+                onClick={() => setShowRulesPanel((v) => !v)}
+                className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition-colors whitespace-nowrap ${
+                  showRulesPanel
+                    ? "bg-[#0E4D64] text-white border-[#0E4D64]"
+                    : conflictingRulesCount > 0
+                      ? "bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#92400E] border-[#FCD34D]"
+                      : "bg-white hover:bg-[#F6F7F9] text-[#111318] border-black/12"
+                }`}
+              >
+                <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                <span>
+                  Reglas de horario
+                  {conflictingRulesCount > 0
+                    ? ` (${conflictingRulesCount})`
+                    : ""}
+                </span>
+              </button>
+            )}
             {viewMode === "course" && isAdmin ? (
               <button
                 type="button"
@@ -856,28 +884,6 @@ export function TimetableView({
                   )}
                   <span>{isGenerating ? "Reorganizando…" : "Reorganizar"}</span>
                 </button>
-                {onUpdateSchedulingRules && (
-                  <button
-                    type="button"
-                    aria-expanded={showRulesPanel}
-                    onClick={() => setShowRulesPanel((v) => !v)}
-                    className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
-                      showRulesPanel
-                        ? "bg-[#0E4D64] text-white border-[#0E4D64]"
-                        : conflictingRulesCount > 0
-                          ? "bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#92400E] border-[#FCD34D]"
-                          : "bg-white hover:bg-black/5 text-[#111318] border-black/8"
-                    }`}
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      Reglas
-                      {conflictingRulesCount > 0
-                        ? ` (${conflictingRulesCount})`
-                        : ""}
-                    </span>
-                  </button>
-                )}
               </>
             )}
 

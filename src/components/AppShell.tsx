@@ -68,6 +68,7 @@ const MANAGEMENT_ROUTES = [
   { path: "/profesores", label: "Profesores", icon: Users },
   { path: "/asignaturas", label: "Asignaturas", icon: BookOpen },
   { path: "/jornada", label: "Jornada", icon: Clock },
+  { path: "/horarios?panel=reglas", label: "Reglas", icon: SlidersHorizontal },
   { path: "/notificaciones", label: "Notificaciones", icon: Bell },
   { path: "/configuracion", label: "Cuentas y Vista", icon: SlidersHorizontal },
 ] as const;
@@ -577,6 +578,14 @@ export function AppShell({
                       {showAdminTechStatus && (
                         <>
                           <Link
+                            to="/horarios?panel=reglas"
+                            role="menuitem"
+                            className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
+                          >
+                            <SlidersHorizontal className="h-4 w-4 text-[#0E4D64]" aria-hidden="true" />
+                            <span>Reglas de Horario</span>
+                          </Link>
+                          <Link
                             to="/notificaciones"
                             role="menuitem"
                             className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-[#111318] hover:bg-[#F3F4F6] transition-colors"
@@ -763,7 +772,9 @@ export function AppShell({
             >
               {MANAGEMENT_ROUTES.map((item) => {
                 const Icon = item.icon;
-                const active = location.pathname.startsWith(item.path);
+                const active = item.path.includes("?")
+                  ? `${location.pathname}${location.search}` === item.path
+                  : location.pathname.startsWith(item.path);
                 return (
                   <Link
                     key={item.path}
