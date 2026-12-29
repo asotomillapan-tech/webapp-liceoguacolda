@@ -6,10 +6,10 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "build:api": "esbuild server/vercelEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.js",
-    "build": "npm run build:api && vite build",
+    "build:vercel": "node scripts/build-vercel.mjs",
+    "build": "vite build && npm run build:vercel",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js api/index.js",
+    "clean": "rm -rf dist server.js .vercel/output",
     "lint": "tsc --noEmit",
     "cf:dev": "npm run build && wrangler dev",
     "cf:check": "npm run build && wrangler deploy --dry-run",
