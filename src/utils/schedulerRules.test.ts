@@ -852,26 +852,53 @@ test("Gastronomía 4h/6h practical workshops are scheduled in consecutive aftern
     const entries = data.entries.filter(
       (e) => e.courseId === courseId && e.subjectId === subjectId
     );
-    const afternoonEntries = entries.filter((e) =>
-      isAfternoonBlock(data.blocks, e.blockId, e.day)
+    const uniqueDays = new Set(entries.map((e) => e.day));
+    assert.equal(
+      uniqueDays.size,
+      1,
+      `Expected ${courseId} ${subjectId} to place all continuous hours on a single day, got ${Array.from(uniqueDays).join(",")}`
     );
-    const afternoonHours = afternoonEntries.reduce(
-      (sum, e) => sum + (blockHours.get(e.blockId) ?? 0),
-      0
-    );
-    assert.ok(
-      afternoonHours >= 4,
-      `Expected ${courseId} ${subjectId} to have >= 4 afternoon workshop hours, got ${afternoonHours}`
-    );
+    const day = entries[0].day;
+    const blockIds = entries.map((e) => e.blockId);
 
-    // Every day with multiple entries of this consecutive subject must be contiguous
-    const byDay = new Map<string, string[]>();
-    for (const e of entries) {
-      byDay.set(e.day, [...(byDay.get(e.day) ?? []), e.blockId]);
-    }
-    for (const [day, blockIds] of byDay.entries()) {
+    if (subjectId === "sub-g3-baj") {
+      // Morning-only continuous rule
+      assert.ok(
+        entries.every((e) => !isAfternoonBlock(data.blocks, e.blockId, e.day)),
+        "Expected 3A sub-g3-baj to be scheduled exclusively in the morning"
+      );
       assert.equal(
-        areBlocksConsecutiveOnDay(data.blocks, day as never, blockIds),
+        areBlocksConsecutiveOnDay(data.blocks, day, blockIds),
+        true,
+        `Expected 3A sub-g3-baj on ${day} to be consecutive`
+      );
+    } else if (subjectId === "sub-g4-int") {
+      // Continuous crossing break/lunch allowed
+      assert.equal(
+        areBlocksConsecutiveOnDay(data.blocks, day, blockIds, {
+          breakOnRecess: false,
+          allowCrossLunch: true,
+        }),
+        true,
+        `Expected 4A sub-g4-int on ${day} to be contiguous across break/lunch`
+      );
+    } else if (subjectId === "sub-g3-map") {
+      const afternoonHours = entries
+        .filter((e) => isAfternoonBlock(data.blocks, e.blockId, e.day))
+        .reduce((sum, e) => sum + (blockHours.get(e.blockId) ?? 0), 0);
+      assert.ok(
+        afternoonHours >= 4,
+        `Expected 3A sub-g3-map to have >= 4 afternoon workshop hours, got ${afternoonHours}`
+      );
+      assert.equal(
+        areBlocksConsecutiveOnDay(data.blocks, day, blockIds),
+        true,
+        `Expected 3A sub-g3-map on ${day} to be consecutive`
+      );
+    } else {
+      // sub-g4-chi: 6h continuous on one day
+      assert.equal(
+        areBlocksConsecutiveOnDay(data.blocks, day, blockIds),
         true,
         `Expected ${courseId} ${subjectId} on ${day} to be consecutive, got ${blockIds.join(",")}`
       );
@@ -1017,39 +1044,43 @@ test("validateAssignment enforces GASTRONOMIA_WORKSHOP_SAME_DAY, WORKSHOP_CLASH,
     "Enfermería 3ºB and 4ºB may use the workshop on the same day in non-overlapping blocks"
   );
 
-  // 3. Consecutive hours: adjacent blocks (b5 + b6) allowed, split blocks (b1 + b5) rejected
+  // 3. Consecutive hours & morning-only window for sub-g3-baj: b1 + b2 allowed, b1 + b5 rejected
   data.entries = [
     {
       id: "e-con-1",
       courseId: "3A",
       day: "miercoles",
-      blockId: "b5",
-      subjectId: "sub-g3-baj", // consecutiveHours: true
+      blockId: "b1",
+      subjectId: "sub-g3-baj", // consecutiveHours + morning_only
       teacherId: "t-gas-1",
     },
   ];
   const adjacentOk = validateAssignment(data, {
     courseId: "3A",
     day: "miercoles",
-    blockId: "b6",
+    blockId: "b2",
     subjectId: "sub-g3-baj",
     teacherId: "t-gas-1",
   });
   assert.equal(
     adjacentOk.filter((v) => v.severity === "error").length,
     0,
-    "Consecutive module should allow adjacent blocks b5 + b6 on the same day"
+    "Morning-only consecutive module should allow adjacent morning blocks b1 + b2 on the same day"
   );
   const splitErr = validateAssignment(data, {
     courseId: "3A",
     day: "miercoles",
-    blockId: "b1",
+    blockId: "b5",
     subjectId: "sub-g3-baj",
     teacherId: "t-gas-1",
   });
   assert.ok(
     splitErr.some((v) => v.code === "CONSECUTIVE_HOURS_SPLIT"),
     "Consecutive module must reject non-adjacent blocks (b1 and b5) on the same day"
+  );
+  assert.ok(
+    splitErr.some((v) => v.code === "SPECIALTY_TIME_WINDOW"),
+    "Morning-only module must reject afternoon block b5"
   );
 
   // 4. Afternoon preference warning when a 4h preferAfternoon workshop is only scheduled in the morning
@@ -1080,9 +1111,10 @@ test("validateAssignment enforces GASTRONOMIA_WORKSHOP_SAME_DAY, WORKSHOP_CLASH,
     "Should emit WORKSHOP_AFTERNOON_REQUIRED warning if preferAfternoon workshop is placed only in morning"
   );
 
-  // 5. Room assignment & storage normalization preserve workshop flags
+  // 5. Room assignment & storage normalization preserve workshop & continuous flags
   const course3A = data.courses.find((c) => c.id === "3A")!;
   const practicalSubj = data.subjects.find((s) => s.id === "sub-g3-baj")!;
+  const mapucheSubj = data.subjects.find((s) => s.id === "sub-g3-map")!;
   const theorySubj = data.subjects.find((s) => s.id === "sub-g3-hig")!;
   assert.equal(
     getDefaultRoomForSubject(practicalSubj, course3A),
@@ -1095,7 +1127,12 @@ test("validateAssignment enforces GASTRONOMIA_WORKSHOP_SAME_DAY, WORKSHOP_CLASH,
   const normPractical = normalized.subjects.find((s) => s.id === "sub-g3-baj")!;
   assert.equal(normPractical.usesSpecialtyWorkshop, true);
   assert.equal(normPractical.consecutiveHours, true);
-  assert.equal(normPractical.preferAfternoon, true);
+  assert.equal(normPractical.allHoursContinuous, true);
+  assert.equal(normPractical.continuousVariant, "morning_only");
+  const normMapuche = normalized.subjects.find((s) => s.id === "sub-g3-map")!;
+  assert.equal(normMapuche.preferAfternoon, true);
+  assert.equal(normMapuche.continuousVariant, "continuous_only");
+  assert.ok(mapucheSubj);
 });
 
 test("calculateTeacherHoursBreakdown splits 65% pedagogical / 35% non-teaching with selectable rounding priority", () => {

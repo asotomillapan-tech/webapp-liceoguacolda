@@ -236,6 +236,13 @@ export function normalizeSchoolData(
         s.divisionLabels[1].trim()
           ? ([s.divisionLabels[0].trim(), s.divisionLabels[1].trim()] as [string, string])
           : undefined;
+      const validContinuousVariant =
+        s.continuousVariant === "continuous_only" ||
+        s.continuousVariant === "morning_only" ||
+        s.continuousVariant === "monday_morning_only" ||
+        s.continuousVariant === "continuous_break_split"
+          ? s.continuousVariant
+          : undefined;
       return {
         ...s,
         code: typeof s.code === "string" ? s.code : s.name.slice(0, 4).toUpperCase(),
@@ -244,6 +251,30 @@ export function normalizeSchoolData(
         usesSpecialtyWorkshop: s.usesSpecialtyWorkshop === true ? true : undefined,
         consecutiveHours: s.consecutiveHours === true ? true : undefined,
         preferAfternoon: s.preferAfternoon === true ? true : undefined,
+        ...(typeof s.allHoursContinuous === "boolean"
+          ? { allHoursContinuous: s.allHoursContinuous }
+          : {}),
+        ...(validContinuousVariant
+          ? { continuousVariant: validContinuousVariant }
+          : {}),
+        ...(typeof s.continuousSplitBeforeHours === "number" &&
+        Number.isFinite(s.continuousSplitBeforeHours) &&
+        s.continuousSplitBeforeHours > 0
+          ? {
+              continuousSplitBeforeHours: Math.round(
+                s.continuousSplitBeforeHours
+              ),
+            }
+          : {}),
+        ...(typeof s.continuousSplitAfterHours === "number" &&
+        Number.isFinite(s.continuousSplitAfterHours) &&
+        s.continuousSplitAfterHours > 0
+          ? {
+              continuousSplitAfterHours: Math.round(
+                s.continuousSplitAfterHours
+              ),
+            }
+          : {}),
         ...(typeof s.isDualDivision === "boolean"
           ? { isDualDivision: s.isDualDivision }
           : {}),

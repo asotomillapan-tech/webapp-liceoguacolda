@@ -13,6 +13,7 @@ import {
 } from "../types/schedule";
 import {
   DEFAULT_SCHEDULING_RULES,
+  SPECIALTY_CONTINUOUS_SUBJECT_CATALOG,
   SchedulingRuleImpact,
 } from "../utils/schedulerRules";
 
@@ -59,6 +60,7 @@ const BOOL_FIELD_BY_RULE_KEY: Partial<
   teacherCourseAssignment: "enforceTeacherCourseAssignment",
   sameSubjectSameDay: "enforceSameSubjectSameDay",
   consecutiveHours: "enforceConsecutiveHours",
+  specialtyContinuousRules: "enforceSpecialtyContinuousRules",
   homeroomDaySeparation: "enforceHomeroomDaySeparation",
   specialtyWorkshopExclusivity: "enforceWorkshopExclusivity",
   gastronomiaSameDaySeparation: "enforceGastronomiaSameDaySeparation",
@@ -327,6 +329,66 @@ export function SchedulingRulesPanel({
                       Permitir como respaldo: asignatura en la mañana y Consejo/Orientación en la tarde
                     </span>
                   </label>
+                </div>
+              )}
+
+              {impact.key === "specialtyContinuousRules" && impact.enabled && (
+                <div className="pt-1.5 border-t border-black/8 flex flex-col gap-2 text-[11px] text-[#374151]">
+                  <label className="inline-flex items-start gap-1.5 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rules.enforceSpecialtyTimeWindows}
+                      onChange={(e) =>
+                        onChangeRules({
+                          ...rules,
+                          enforceSpecialtyTimeWindows: e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 h-3.5 w-3.5 accent-[#0E4D64] rounded shrink-0"
+                    />
+                    <span>
+                      Exigir franjas especiales (Baja Complejidad solo en la mañana; Remuneraciones solo lunes en la mañana)
+                    </span>
+                  </label>
+                  <label className="inline-flex items-start gap-1.5 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rules.enforceInnovacionBreakSplitPattern}
+                      onChange={(e) =>
+                        onChangeRules({
+                          ...rules,
+                          enforceInnovacionBreakSplitPattern: e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 h-3.5 w-3.5 accent-[#0E4D64] rounded shrink-0"
+                    />
+                    <span>
+                      Verificar patrón 2 h antes + 4 h después de recreo o almuerzo en Innovación y Cocina Internacional
+                    </span>
+                  </label>
+                  <details className="rounded-lg bg-white/70 border border-black/8 px-2.5 py-1.5">
+                    <summary className="cursor-pointer font-semibold text-[#0E4D64] select-none">
+                      Ver las {SPECIALTY_CONTINUOUS_SUBJECT_CATALOG.length} asignaturas incluidas
+                    </summary>
+                    <div className="mt-2 space-y-1.5 text-[10.5px] leading-snug text-[#4B5563]">
+                      <div>
+                        <strong className="text-[#111318]">
+                          Únicamente continuas (9):
+                        </strong>{" "}
+                        {SPECIALTY_CONTINUOUS_SUBJECT_CATALOG.filter(
+                          (item) => item.variant === "continuous_only"
+                        )
+                          .map((item) => item.label)
+                          .join(" · ")}
+                      </div>
+                      <div>
+                        <strong className="text-[#111318]">
+                          Con variante especial (3):
+                        </strong>{" "}
+                        Baja Complejidad (solo mañanas) · Cálculo de remuneración (solo lunes mañana) · Innovación y Cocina Internacional (continuas con corte 2 h + 4 h en recreo/almuerzo)
+                      </div>
+                    </div>
+                  </details>
                 </div>
               )}
 

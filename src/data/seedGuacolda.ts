@@ -428,7 +428,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     supportRecommended: true,
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
-    preferAfternoon: true,
+    allHoursContinuous: true,
+    continuousVariant: "morning_only",
     curriculumRef: "Plan de Estudio Guacolda · 3º Gastronomía (6h) · D.S. 452/2013",
   },
   {
@@ -440,6 +441,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
     preferAfternoon: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_only",
     curriculumRef: "Plan de Estudio Guacolda · Sello Intercultural 3º Gastronomía (4h)",
   },
 
@@ -453,7 +456,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     supportRecommended: true,
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
-    preferAfternoon: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_only",
     curriculumRef: "Plan de Estudio Guacolda · 4º Gastronomía (6h) · D.S. 452/2013",
   },
   {
@@ -465,7 +469,10 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     supportRecommended: true,
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
-    preferAfternoon: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_break_split",
+    continuousSplitBeforeHours: 2,
+    continuousSplitAfterHours: 4,
     curriculumRef: "Plan de Estudio Guacolda · 4º Gastronomía (6h) · D.S. 452/2013",
   },
   {
@@ -495,6 +502,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     supportRecommended: true,
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_only",
     curriculumRef: "Plan de Estudio Guacolda · 3º Enfermería (4h) · D.S. 452/2013",
   },
   {
@@ -514,6 +523,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     supportRecommended: true,
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_only",
     curriculumRef: "Plan de Estudio Guacolda · 3º Enfermería (6h) · D.S. 452/2013",
   },
   {
@@ -530,6 +541,9 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     name: "Higiene y Bioseguridad del Ambiente",
     planTypes: ["atencion_enfermeria"],
     accentColor: "#0369A1",
+    consecutiveHours: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_only",
     curriculumRef: "Plan de Estudio Guacolda · 3º Enfermería (4h) · D.S. 452/2013",
   },
   {
@@ -551,6 +565,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     supportRecommended: true,
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_only",
     curriculumRef: "Plan de Estudio Guacolda · 4º Enfermería (6h) · D.S. 452/2013",
   },
   {
@@ -572,6 +588,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     accentColor: "#0E7490",
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_only",
     curriculumRef: "Plan de Estudio Guacolda · 4º Enfermería (4h) · D.S. 452/2013",
   },
   {
@@ -611,6 +629,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     supportRecommended: true,
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
+    allHoursContinuous: true,
+    continuousVariant: "monday_morning_only",
     curriculumRef: "Plan de Estudio Guacolda · 4º Administración (4h) · D.S. 452/2013",
   },
   {
@@ -688,6 +708,9 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     name: "Expresión Literaria y Teatral con Párvulos",
     planTypes: ["atencion_parvulos"],
     accentColor: "#9D174D",
+    consecutiveHours: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_only",
     curriculumRef: "Plan de Estudio Guacolda · 4º Atención de Párvulos (4h) · D.S. 452/2013",
   },
   {
@@ -699,6 +722,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     supportRecommended: true,
     usesSpecialtyWorkshop: true,
     consecutiveHours: true,
+    allHoursContinuous: true,
+    continuousVariant: "continuous_only",
     curriculumRef: "Plan de Estudio Guacolda · 4º Atención de Párvulos (4h) · D.S. 452/2013",
   },
   {

@@ -109,6 +109,12 @@ export const ASSIGNABLE_SUBJECT_PLANS: SubjectPlanType[] = [
 
 export type JefaturaKind = "consejo_curso" | "orientacion";
 
+export type SpecialtyContinuousVariant =
+  | "continuous_only"
+  | "morning_only"
+  | "monday_morning_only"
+  | "continuous_break_split";
+
 export interface Subject {
   id: string;
   code: string;
@@ -121,6 +127,10 @@ export interface Subject {
   usesSpecialtyWorkshop?: boolean;
   consecutiveHours?: boolean;
   preferAfternoon?: boolean;
+  allHoursContinuous?: boolean;
+  continuousVariant?: SpecialtyContinuousVariant;
+  continuousSplitBeforeHours?: number;
+  continuousSplitAfterHours?: number;
   isDualDivision?: boolean;
   divisionLabels?: [string, string];
 }
@@ -491,6 +501,7 @@ export type ViolationCode =
   | "SUPPORT_TEACHER_NOT_ASSIGNED_TO_COURSE"
   | "SAME_SUBJECT_SAME_DAY"
   | "CONSECUTIVE_HOURS_SPLIT"
+  | "SPECIALTY_TIME_WINDOW"
   | "WORKSHOP_CLASH"
   | "GASTRONOMIA_WORKSHOP_SAME_DAY"
   | "WORKSHOP_AFTERNOON_REQUIRED"
@@ -520,6 +531,7 @@ export type SchedulingRuleKey =
   | "teacherCourseAssignment"
   | "sameSubjectSameDay"
   | "consecutiveHours"
+  | "specialtyContinuousRules"
   | "homeroomDaySeparation"
   | "jefaturaPairRule"
   | "specialtyWorkshopExclusivity"
@@ -535,6 +547,9 @@ export interface SchedulingRulesConfig {
   maxSameSubjectHoursPerDay: number;
   preventRecessSplit: boolean;
   enforceConsecutiveHours: boolean;
+  enforceSpecialtyContinuousRules: boolean;
+  enforceSpecialtyTimeWindows: boolean;
+  enforceInnovacionBreakSplitPattern: boolean;
   enforceHomeroomDaySeparation: boolean;
   allowHomeroomMorningRegularAfternoonJefatura: boolean;
   allowHomeroomSameDayWhenMultiSubjectTP: boolean;
