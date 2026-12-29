@@ -509,6 +509,41 @@ export interface RuleViolation {
   teacherId?: string;
 }
 
+export type JefaturaPairMode =
+  | "adjacent_or_separate_days"
+  | "separate_days_only"
+  | "adjacent_same_day_only"
+  | "flexible";
+
+export type SchedulingRuleKey =
+  | "teacherAvailability"
+  | "teacherCourseAssignment"
+  | "sameSubjectSameDay"
+  | "consecutiveHours"
+  | "homeroomDaySeparation"
+  | "jefaturaPairRule"
+  | "specialtyWorkshopExclusivity"
+  | "gastronomiaSameDaySeparation"
+  | "dualDivisionDistinct"
+  | "pieSupportConstraints"
+  | "teacherCapacityWarning";
+
+export interface SchedulingRulesConfig {
+  enforceTeacherAvailability: boolean;
+  enforceTeacherCourseAssignment: boolean;
+  enforceSameSubjectSameDay: boolean;
+  maxSameSubjectHoursPerDay: number;
+  preventRecessSplit: boolean;
+  enforceConsecutiveHours: boolean;
+  enforceHomeroomDaySeparation: boolean;
+  jefaturaPairMode: JefaturaPairMode;
+  enforceWorkshopExclusivity: boolean;
+  enforceGastronomiaSameDaySeparation: boolean;
+  enforceDualDivisionDistinct: boolean;
+  enforcePieSupportConstraints: boolean;
+  warnTeacherOverCapacity: boolean;
+}
+
 export interface SchoolData {
   institutionName: string;
   commune: string;
@@ -520,6 +555,7 @@ export interface SchoolData {
   requirements: CourseSubjectRequirement[];
   entries: ScheduleEntry[];
   gradebook?: GradebookData;
+  schedulingRules?: SchedulingRulesConfig;
 }
 
 export interface NoulAnswer {

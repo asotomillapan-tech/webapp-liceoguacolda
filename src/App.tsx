@@ -20,6 +20,7 @@ import {
   InstitutionalNotification,
   PersonalNote,
   ScheduleEntry,
+  SchedulingRulesConfig,
   SchoolData,
   SemesterNumber,
   Student,
@@ -1195,6 +1196,16 @@ export default function App() {
     }
   };
 
+  const handleUpdateSchedulingRules = (nextRules: SchedulingRulesConfig) => {
+    setData((prev) => ({
+      ...prev,
+      schedulingRules: nextRules,
+    }));
+    showNotice(
+      "Reglas de horario actualizadas. Puedes presionar Reorganizar para aplicarlas."
+    );
+  };
+
   const handleClearCourse = (courseId: string) => {
     const course = dataRef.current.courses.find((c) => c.id === courseId);
     setData((prev) => ({
@@ -1844,6 +1855,7 @@ export default function App() {
                     onAutoGenerate={handleAutoGenerate}
                     isGenerating={isGeneratingSchedule}
                     onApplyMissingHourFix={handleApplyMissingHourFix}
+                    onUpdateSchedulingRules={handleUpdateSchedulingRules}
                     onClearCourse={handleClearCourse}
                   />
                 }

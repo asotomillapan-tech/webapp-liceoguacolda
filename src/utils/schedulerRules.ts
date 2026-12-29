@@ -4,9 +4,12 @@ import {
   DayBlockSchedule,
   DayOfWeek,
   HoursRoundingPriority,
+  JefaturaPairMode,
   RuleViolation,
   SPECIALTY_WORKSHOP_LABELS,
   ScheduleEntry,
+  SchedulingRuleKey,
+  SchedulingRulesConfig,
   SchoolData,
   SpecialtyType,
   Subject,
@@ -14,6 +17,7 @@ import {
   Teacher,
   TimeBlock,
   TpSpecialtyType,
+  ViolationCode,
   getAllowedSpecialtiesForGrade,
   getSubjectDivisionLabels,
   getSubjectPlans,
@@ -21,6 +25,103 @@ import {
   isDualDivisionSubject,
   subjectMatchesPlan,
 } from "../types/schedule";
+
+export const DEFAULT_SCHEDULING_RULES: SchedulingRulesConfig = {
+  enforceTeacherAvailability: true,
+  enforceTeacherCourseAssignment: true,
+  enforceSameSubjectSameDay: true,
+  maxSameSubjectHoursPerDay: 2,
+  preventRecessSplit: true,
+  enforceConsecutiveHours: true,
+  enforceHomeroomDaySeparation: true,
+  jefaturaPairMode: "adjacent_or_separate_days",
+  enforceWorkshopExclusivity: true,
+  enforceGastronomiaSameDaySeparation: true,
+  enforceDualDivisionDistinct: true,
+  enforcePieSupportConstraints: true,
+  warnTeacherOverCapacity: true,
+};
+
+const VALID_JEFATURA_PAIR_MODES = new Set<JefaturaPairMode>([
+  "adjacent_or_separate_days",
+  "separate_days_only",
+  "adjacent_same_day_only",
+  "flexible",
+]);
+
+export function normalizeSchedulingRules(raw: unknown): SchedulingRulesConfig {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_SCHEDULING_RULES };
+  }
+  const obj = raw as Partial<Record<keyof SchedulingRulesConfig, unknown>>;
+  const boolOr = (val: unknown, fallback: boolean) =>
+    typeof val === "boolean" ? val : fallback;
+  const maxHrsRaw =
+    typeof obj.maxSameSubjectHoursPerDay === "number" &&
+    Number.isFinite(obj.maxSameSubjectHoursPerDay)
+      ? Math.round(obj.maxSameSubjectHoursPerDay)
+      : DEFAULT_SCHEDULING_RULES.maxSameSubjectHoursPerDay;
+  const modeRaw =
+    typeof obj.jefaturaPairMode === "string" &&
+    VALID_JEFATURA_PAIR_MODES.has(obj.jefaturaPairMode as JefaturaPairMode)
+      ? (obj.jefaturaPairMode as JefaturaPairMode)
+      : DEFAULT_SCHEDULING_RULES.jefaturaPairMode;
+
+  return {
+    enforceTeacherAvailability: boolOr(
+      obj.enforceTeacherAvailability,
+      DEFAULT_SCHEDULING_RULES.enforceTeacherAvailability
+    ),
+    enforceTeacherCourseAssignment: boolOr(
+      obj.enforceTeacherCourseAssignment,
+      DEFAULT_SCHEDULING_RULES.enforceTeacherCourseAssignment
+    ),
+    enforceSameSubjectSameDay: boolOr(
+      obj.enforceSameSubjectSameDay,
+      DEFAULT_SCHEDULING_RULES.enforceSameSubjectSameDay
+    ),
+    maxSameSubjectHoursPerDay: Math.max(1, Math.min(4, maxHrsRaw)),
+    preventRecessSplit: boolOr(
+      obj.preventRecessSplit,
+      DEFAULT_SCHEDULING_RULES.preventRecessSplit
+    ),
+    enforceConsecutiveHours: boolOr(
+      obj.enforceConsecutiveHours,
+      DEFAULT_SCHEDULING_RULES.enforceConsecutiveHours
+    ),
+    enforceHomeroomDaySeparation: boolOr(
+      obj.enforceHomeroomDaySeparation,
+      DEFAULT_SCHEDULING_RULES.enforceHomeroomDaySeparation
+    ),
+    jefaturaPairMode: modeRaw,
+    enforceWorkshopExclusivity: boolOr(
+      obj.enforceWorkshopExclusivity,
+      DEFAULT_SCHEDULING_RULES.enforceWorkshopExclusivity
+    ),
+    enforceGastronomiaSameDaySeparation: boolOr(
+      obj.enforceGastronomiaSameDaySeparation,
+      DEFAULT_SCHEDULING_RULES.enforceGastronomiaSameDaySeparation
+    ),
+    enforceDualDivisionDistinct: boolOr(
+      obj.enforceDualDivisionDistinct,
+      DEFAULT_SCHEDULING_RULES.enforceDualDivisionDistinct
+    ),
+    enforcePieSupportConstraints: boolOr(
+      obj.enforcePieSupportConstraints,
+      DEFAULT_SCHEDULING_RULES.enforcePieSupportConstraints
+    ),
+    warnTeacherOverCapacity: boolOr(
+      obj.warnTeacherOverCapacity,
+      DEFAULT_SCHEDULING_RULES.warnTeacherOverCapacity
+    ),
+  };
+}
+
+export function getEffectiveSchedulingRules(
+  rules?: Partial<SchedulingRulesConfig> | null
+): SchedulingRulesConfig {
+  return rules ? normalizeSchedulingRules(rules) : DEFAULT_SCHEDULING_RULES;
+}
 
 export function getClassBlocks(blocks: TimeBlock[]): TimeBlock[] {
   return [...blocks]
@@ -680,10 +781,12 @@ function entryInvolvesTeacher(
 export function validateAssignment(
   data: Pick<SchoolData, "courses" | "subjects" | "teachers" | "entries"> & {
     blocks?: TimeBlock[];
+    schedulingRules?: SchedulingRulesConfig;
   },
   candidate: AssignmentCandidate
 ): RuleViolation[] {
   const violations: RuleViolation[] = [];
+  const rules = getEffectiveSchedulingRules(data.schedulingRules);
   const course = data.courses.find((c) => c.id === candidate.courseId);
   const subject = data.subjects.find((s) => s.id === candidate.subjectId);
   const teacher = data.teachers.find((t) => t.id === candidate.teacherId);
@@ -718,7 +821,10 @@ export function validateAssignment(
 
   if (teacher) {
     // Rule 1: Availability
-    if (!isTeacherAvailable(teacher, candidate.day, candidate.blockId)) {
+    if (
+      rules.enforceTeacherAvailability &&
+      !isTeacherAvailable(teacher, candidate.day, candidate.blockId)
+    ) {
       violations.push({
         code: "TEACHER_UNAVAILABLE",
         severity: "error",
@@ -731,7 +837,7 @@ export function validateAssignment(
       });
     }
 
-    // Rule 2: No teacher collision in same day + block
+    // Rule 2: No teacher collision in same day + block (structural — always active)
     const clashEntry = otherEntries.find(
       (e) =>
         e.day === candidate.day &&
@@ -753,7 +859,10 @@ export function validateAssignment(
     }
 
     // Rule 1b: Teacher course assignment check (when courses are configured for the teacher)
-    if (!isTeacherAssignedToCourse(teacher, candidate.courseId)) {
+    if (
+      rules.enforceTeacherCourseAssignment &&
+      !isTeacherAssignedToCourse(teacher, candidate.courseId)
+    ) {
       violations.push({
         code: "TEACHER_NOT_ASSIGNED_TO_COURSE",
         severity: "error",
@@ -766,10 +875,7 @@ export function validateAssignment(
       });
     }
 
-    // Rule 4: Same subject on the same day
-    // - If consecutiveHours is true: must be contiguous without crossing lunch (and without crossing recess when using 1h blocks only and unbroken pairs exist).
-    // - If school uses ONLY 1-hour blocks: allow up to 2 consecutive 1-hour blocks without crossing lunch or recess (when unbroken pairs exist on that day) so e.g. 5h -> 2+2+1.
-    // - Otherwise: reject duplicate same teacher + same subject same day.
+    // Rule 4: Same subject on the same day / consecutive hours
     const sameSubjectEntriesToday = otherEntries.filter(
       (e) =>
         e.courseId === candidate.courseId &&
@@ -783,6 +889,7 @@ export function validateAssignment(
     );
     if (sameSubjectEntriesToday.length > 0) {
       const hasUnbrokenOneHourPairs =
+        rules.preventRecessSplit &&
         usesOnlyOneHourBlocks &&
         Boolean(
           data.blocks &&
@@ -790,7 +897,7 @@ export function validateAssignment(
               breakOnRecess: true,
             }).length > 0
         );
-      if (subject?.consecutiveHours) {
+      if (subject?.consecutiveHours && rules.enforceConsecutiveHours) {
         const allBlockIds = [
           ...sameSubjectEntriesToday.map((e) => e.blockId),
           candidate.blockId,
@@ -820,18 +927,22 @@ export function validateAssignment(
             teacherId: teacher.id,
           });
         }
-      } else if (usesOnlyOneHourBlocks && data.blocks) {
+      } else if (
+        rules.enforceSameSubjectSameDay &&
+        usesOnlyOneHourBlocks &&
+        data.blocks
+      ) {
         const allBlockIds = [
           ...sameSubjectEntriesToday.map((e) => e.blockId),
           candidate.blockId,
         ];
-        const tooMany = allBlockIds.length > 2;
-        const notConsecutive = !areBlocksConsecutiveOnDay(
-          data.blocks,
-          candidate.day,
-          allBlockIds,
-          { breakOnRecess: hasUnbrokenOneHourPairs }
-        );
+        const maxPerDay = Math.max(1, Math.min(4, rules.maxSameSubjectHoursPerDay));
+        const tooMany = allBlockIds.length > maxPerDay;
+        const notConsecutive =
+          maxPerDay > 1 &&
+          !areBlocksConsecutiveOnDay(data.blocks, candidate.day, allBlockIds, {
+            breakOnRecess: hasUnbrokenOneHourPairs,
+          });
         if (tooMany || notConsecutive) {
           const splitByRecess =
             !tooMany &&
@@ -843,8 +954,8 @@ export function validateAssignment(
             code: "SAME_SUBJECT_SAME_DAY",
             severity: "error",
             message: splitByRecess
-              ? `En bloques de 1 hora, ${subject?.name ?? "la asignatura"} no puede quedar dividida por un recreo en ${course?.name ?? candidate.courseId}: agrupa las 2 horas seguidas antes o después del recreo.`
-              : `En bloques de 1 hora, ${subject?.name ?? "la asignatura"} solo puede agruparse hasta 2 horas consecutivas el mismo día en ${course?.name ?? candidate.courseId}.`,
+              ? `En bloques de 1 hora, ${subject?.name ?? "la asignatura"} no puede quedar dividida por un recreo en ${course?.name ?? candidate.courseId}: agrupa las horas seguidas antes o después del recreo.`
+              : `En bloques de 1 hora, ${subject?.name ?? "la asignatura"} solo puede agruparse hasta ${maxPerDay} hora${maxPerDay === 1 ? "" : "s"} consecutiva${maxPerDay === 1 ? "" : "s"} el mismo día en ${course?.name ?? candidate.courseId}.`,
             entryId: candidate.id,
             courseId: candidate.courseId,
             day: candidate.day,
@@ -852,7 +963,7 @@ export function validateAssignment(
             teacherId: teacher.id,
           });
         }
-      } else {
+      } else if (rules.enforceSameSubjectSameDay && !subject?.consecutiveHours) {
         const sameTeacherSameSubject = sameSubjectEntriesToday.find(
           (e) => e.teacherId === candidate.teacherId
         );
@@ -873,7 +984,7 @@ export function validateAssignment(
   }
 
   // Rule 3: Educación Diferencial (PIE) co-teacher validation
-  if (candidate.supportTeacherId) {
+  if (candidate.supportTeacherId && rules.enforcePieSupportConstraints) {
     const supportTeacher = data.teachers.find(
       (t) => t.id === candidate.supportTeacherId
     );
@@ -891,6 +1002,7 @@ export function validateAssignment(
         });
       }
       if (
+        rules.enforceTeacherAvailability &&
         !isTeacherAvailable(supportTeacher, candidate.day, candidate.blockId)
       ) {
         violations.push({
@@ -904,7 +1016,10 @@ export function validateAssignment(
           teacherId: supportTeacher.id,
         });
       }
-      if (!isTeacherAssignedToCourse(supportTeacher, candidate.courseId)) {
+      if (
+        rules.enforceTeacherCourseAssignment &&
+        !isTeacherAssignedToCourse(supportTeacher, candidate.courseId)
+      ) {
         violations.push({
           code: "SUPPORT_TEACHER_NOT_ASSIGNED_TO_COURSE",
           severity: "error",
@@ -943,7 +1058,10 @@ export function validateAssignment(
   // Rule 3b: Dual-division second teacher validation (e.g. Artes Visuales + Música)
   if (candidate.secondaryTeacherId) {
     const [div1Label, div2Label] = getSubjectDivisionLabels(subject);
-    if (candidate.secondaryTeacherId === candidate.teacherId) {
+    if (
+      rules.enforceDualDivisionDistinct &&
+      candidate.secondaryTeacherId === candidate.teacherId
+    ) {
       violations.push({
         code: "DUAL_DIVISION_SAME_TEACHER",
         severity: "error",
@@ -960,6 +1078,7 @@ export function validateAssignment(
     );
     if (secondaryTeacher) {
       if (
+        rules.enforceTeacherAvailability &&
         !isTeacherAvailable(secondaryTeacher, candidate.day, candidate.blockId)
       ) {
         violations.push({
@@ -973,7 +1092,10 @@ export function validateAssignment(
           teacherId: secondaryTeacher.id,
         });
       }
-      if (!isTeacherAssignedToCourse(secondaryTeacher, candidate.courseId)) {
+      if (
+        rules.enforceTeacherCourseAssignment &&
+        !isTeacherAssignedToCourse(secondaryTeacher, candidate.courseId)
+      ) {
         violations.push({
           code: "SECONDARY_TEACHER_NOT_ASSIGNED_TO_COURSE",
           severity: "error",
@@ -1008,6 +1130,7 @@ export function validateAssignment(
       }
     }
     if (
+      rules.enforceDualDivisionDistinct &&
       candidate.room &&
       candidate.secondaryRoom &&
       candidate.room.trim().toLowerCase() === candidate.secondaryRoom.trim().toLowerCase()
@@ -1043,7 +1166,7 @@ export function validateAssignment(
 
   // Rule 5: Profesor Jefe cannot have Consejo de Curso / Orientación on the same day
   // they teach their regular subject to their homeroom course
-  if (course && subject) {
+  if (rules.enforceHomeroomDaySeparation && course && subject) {
     const homeroomTeacher = getHomeroomTeacherForCourse(
       data.teachers,
       course.id
@@ -1101,22 +1224,55 @@ export function validateAssignment(
     }
   }
 
-  // Rule 5b: Consejo de curso and Orientación must either be scheduled
-  // consecutively on the same day (without recess or lunch in between) for
-  // 1º and 2º Medio, OR on separate days.
-  if (course && subject && isJefaturaSubject(subject)) {
-    const otherJefaturaToday = otherEntries.filter((e) => {
-      if (e.courseId !== course.id || e.day !== candidate.day) return false;
-      if (e.subjectId === candidate.subjectId) return false;
+  // Rule 5b: Consejo de curso and Orientación pairing rule (configurable via jefaturaPairMode)
+  if (
+    rules.jefaturaPairMode !== "flexible" &&
+    course &&
+    subject &&
+    isJefaturaSubject(subject)
+  ) {
+    const otherJefaturaEntries = otherEntries.filter((e) => {
+      if (e.courseId !== course.id || e.subjectId === candidate.subjectId) {
+        return false;
+      }
       const entrySubj = data.subjects.find((s) => s.id === e.subjectId);
       return isJefaturaSubject(entrySubj);
     });
+    const otherJefaturaToday = otherJefaturaEntries.filter(
+      (e) => e.day === candidate.day
+    );
+    const otherJefaturaDiffDay = otherJefaturaEntries.find(
+      (e) => e.day !== candidate.day
+    );
+
+    if (
+      rules.jefaturaPairMode === "adjacent_same_day_only" &&
+      (course.grade === 1 || course.grade === 2) &&
+      otherJefaturaDiffDay
+    ) {
+      const otherSubj = data.subjects.find(
+        (s) => s.id === otherJefaturaDiffDay.subjectId
+      );
+      violations.push({
+        code: "HOMEROOM_CONSEJO_CONFLICT",
+        severity: "error",
+        message: `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} están configuradas para ir seguidas el mismo día en ${course.name}.`,
+        entryId: candidate.id,
+        courseId: candidate.courseId,
+        day: candidate.day,
+        blockId: candidate.blockId,
+        teacherId: candidate.teacherId,
+      });
+    }
+
     if (otherJefaturaToday.length > 0) {
       const otherEntry = otherJefaturaToday[0];
       const otherSubj = data.subjects.find(
         (s) => s.id === otherEntry.subjectId
       );
-      const allowsAdjacentPair = course.grade === 1 || course.grade === 2;
+      const allowsAdjacentPair =
+        rules.jefaturaPairMode !== "separate_days_only" &&
+        (course.grade === 1 || course.grade === 2);
       const isValidAdjacentPair =
         allowsAdjacentPair &&
         otherJefaturaToday.length === 1 &&
@@ -1134,9 +1290,13 @@ export function validateAssignment(
         violations.push({
           code: "HOMEROOM_CONSEJO_CONFLICT",
           severity: "error",
-          message: allowsAdjacentPair
-            ? `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} deben quedar seguidas (sin recreo ni almuerzo en medio) o en días separados para ${course.name}.`
-            : `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} deben quedar en días separados para ${course.name}.`,
+          message:
+            rules.jefaturaPairMode === "adjacent_same_day_only" &&
+            (course.grade === 1 || course.grade === 2)
+              ? `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} deben quedar seguidas (sin recreo ni almuerzo en medio) el mismo día para ${course.name}.`
+              : allowsAdjacentPair
+                ? `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} deben quedar seguidas (sin recreo ni almuerzo en medio) o en días separados para ${course.name}.`
+                : `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} deben quedar en días separados para ${course.name}.`,
           entryId: candidate.id,
           courseId: candidate.courseId,
           day: candidate.day,
@@ -1154,39 +1314,44 @@ export function validateAssignment(
     const dayLabel =
       DAYS_OF_WEEK.find((d) => d.id === candidate.day)?.label ?? candidate.day;
 
-    const workshopClash = otherEntries.find((e) => {
-      if (
-        e.courseId === candidate.courseId ||
-        e.day !== candidate.day ||
-        e.blockId !== candidate.blockId
-      ) {
-        return false;
-      }
-      const otherCourse = data.courses.find((c) => c.id === e.courseId);
-      const otherSubject = data.subjects.find((s) => s.id === e.subjectId);
-      return getSubjectWorkshopSpecialty(otherSubject, otherCourse) === workshopSpec;
-    });
-
-    if (workshopClash) {
-      const otherCourse = data.courses.find(
-        (c) => c.id === workshopClash.courseId
-      );
-      const otherSubject = data.subjects.find(
-        (s) => s.id === workshopClash.subjectId
-      );
-      violations.push({
-        code: "WORKSHOP_CLASH",
-        severity: "error",
-        message: `Conflicto de ${workshopLabel}: ${otherCourse?.name ?? workshopClash.courseId} ya utiliza este taller en el mismo bloque (${otherSubject?.name ?? workshopClash.subjectId}).`,
-        entryId: candidate.id,
-        courseId: candidate.courseId,
-        day: candidate.day,
-        blockId: candidate.blockId,
-        teacherId: candidate.teacherId,
+    if (rules.enforceWorkshopExclusivity) {
+      const workshopClash = otherEntries.find((e) => {
+        if (
+          e.courseId === candidate.courseId ||
+          e.day !== candidate.day ||
+          e.blockId !== candidate.blockId
+        ) {
+          return false;
+        }
+        const otherCourse = data.courses.find((c) => c.id === e.courseId);
+        const otherSubject = data.subjects.find((s) => s.id === e.subjectId);
+        return getSubjectWorkshopSpecialty(otherSubject, otherCourse) === workshopSpec;
       });
+
+      if (workshopClash) {
+        const otherCourse = data.courses.find(
+          (c) => c.id === workshopClash.courseId
+        );
+        const otherSubject = data.subjects.find(
+          (s) => s.id === workshopClash.subjectId
+        );
+        violations.push({
+          code: "WORKSHOP_CLASH",
+          severity: "error",
+          message: `Conflicto de ${workshopLabel}: ${otherCourse?.name ?? workshopClash.courseId} ya utiliza este taller en el mismo bloque (${otherSubject?.name ?? workshopClash.subjectId}).`,
+          entryId: candidate.id,
+          courseId: candidate.courseId,
+          day: candidate.day,
+          blockId: candidate.blockId,
+          teacherId: candidate.teacherId,
+        });
+      }
     }
 
-    if (workshopSpec === "gastronomia_cocina") {
+    if (
+      rules.enforceGastronomiaSameDaySeparation &&
+      workshopSpec === "gastronomia_cocina"
+    ) {
       const sameDayGastronomia = otherEntries.find((e) => {
         if (e.courseId === candidate.courseId || e.day !== candidate.day) {
           return false;
@@ -1266,30 +1431,32 @@ export function validateFullSchedule(data: SchoolData): RuleViolation[] {
   }
 
   // Check teacher capacity warnings against official MINEDUC table (45 min + PIE + breaks)
-  for (const teacher of data.teachers) {
-    const breakdown = getTeacherMineducHoursBreakdown(
-      teacher,
-      data.entries,
-      data.blocks
-    );
-    const pieSuffix =
-      breakdown.pieHours > 0
-        ? ` (${breakdown.lectivasHours} aula + ${breakdown.pieHours} PIE)`
-        : "";
-    if (breakdown.exceedsMineducMax) {
-      allViolations.push({
-        code: "TEACHER_OVER_CAPACITY",
-        severity: "warning",
-        message: `${teacher.name} suma ${breakdown.totalLectivasHours} hrs pedagógicas lectivas${pieSuffix}, superando el máximo oficial MINEDUC de ${breakdown.mineducMaxPedagogicalHours} hrs para un contrato de ${breakdown.chronologicalHours} hrs.`,
-        teacherId: teacher.id,
-      });
-    } else if (breakdown.hasNegativeNonTeaching) {
-      allViolations.push({
-        code: "TEACHER_OVER_CAPACITY",
-        severity: "warning",
-        message: `${teacher.name} presenta horas no lectivas negativas (${formatMinutesAsHoursMinutes(breakdown.nonTeachingMinutes)}): sus clases (${formatMinutesAsHoursMinutes(breakdown.lectivasMinutes)}) más recreos (${formatMinutesAsHoursMinutes(breakdown.breakMinutes)}) exceden su contrato de ${breakdown.chronologicalHours}h.`,
-        teacherId: teacher.id,
-      });
+  if (getEffectiveSchedulingRules(data.schedulingRules).warnTeacherOverCapacity) {
+    for (const teacher of data.teachers) {
+      const breakdown = getTeacherMineducHoursBreakdown(
+        teacher,
+        data.entries,
+        data.blocks
+      );
+      const pieSuffix =
+        breakdown.pieHours > 0
+          ? ` (${breakdown.lectivasHours} aula + ${breakdown.pieHours} PIE)`
+          : "";
+      if (breakdown.exceedsMineducMax) {
+        allViolations.push({
+          code: "TEACHER_OVER_CAPACITY",
+          severity: "warning",
+          message: `${teacher.name} suma ${breakdown.totalLectivasHours} hrs pedagógicas lectivas${pieSuffix}, superando el máximo oficial MINEDUC de ${breakdown.mineducMaxPedagogicalHours} hrs para un contrato de ${breakdown.chronologicalHours} hrs.`,
+          teacherId: teacher.id,
+        });
+      } else if (breakdown.hasNegativeNonTeaching) {
+        allViolations.push({
+          code: "TEACHER_OVER_CAPACITY",
+          severity: "warning",
+          message: `${teacher.name} presenta horas no lectivas negativas (${formatMinutesAsHoursMinutes(breakdown.nonTeachingMinutes)}): sus clases (${formatMinutesAsHoursMinutes(breakdown.lectivasMinutes)}) más recreos (${formatMinutesAsHoursMinutes(breakdown.breakMinutes)}) exceden su contrato de ${breakdown.chronologicalHours}h.`,
+          teacherId: teacher.id,
+        });
+      }
     }
   }
 
@@ -1335,6 +1502,7 @@ export interface MissingScheduleHourDiagnosis {
   reasons: string[];
   suggestions: string[];
   recommendedFix?: MissingHourFixAction;
+  blockingRuleCounts?: Partial<Record<ViolationCode, number>>;
 }
 
 /**
@@ -2397,6 +2565,11 @@ export function diagnoseMissingScheduleHours(
       );
     }
 
+    const blockingRuleCounts: Partial<Record<ViolationCode, number>> = {};
+    for (const [code, count] of codeCounts.entries()) {
+      blockingRuleCounts[code as ViolationCode] = count;
+    }
+
     results.push({
       courseId: course.id,
       courseName: course.name,
@@ -2412,12 +2585,231 @@ export function diagnoseMissingScheduleHours(
       reasons: Array.from(new Set(reasons)),
       suggestions: Array.from(new Set(suggestions)),
       ...(recommendedFix ? { recommendedFix } : {}),
+      ...(Object.keys(blockingRuleCounts).length > 0
+        ? { blockingRuleCounts }
+        : {}),
     });
   }
 
   return results.sort((a, b) => {
     if (b.missingHours !== a.missingHours) return b.missingHours - a.missingHours;
     return a.courseName.localeCompare(b.courseName, "es");
+  });
+}
+
+export interface SchedulingRuleImpact {
+  key: SchedulingRuleKey;
+  title: string;
+  description: string;
+  category: "docentes" | "asignaturas" | "jefatura" | "talleres";
+  enabled: boolean;
+  activeErrorCount: number;
+  blockingPendingCount: number;
+  blockingSlotCount: number;
+  affectedCourses: string[];
+}
+
+const RULE_KEY_BY_VIOLATION_CODE: Partial<Record<ViolationCode, SchedulingRuleKey>> = {
+  TEACHER_UNAVAILABLE: "teacherAvailability",
+  SECONDARY_TEACHER_UNAVAILABLE: "teacherAvailability",
+  TEACHER_NOT_ASSIGNED_TO_COURSE: "teacherCourseAssignment",
+  SECONDARY_TEACHER_NOT_ASSIGNED_TO_COURSE: "teacherCourseAssignment",
+  SAME_SUBJECT_SAME_DAY: "sameSubjectSameDay",
+  CONSECUTIVE_HOURS_SPLIT: "consecutiveHours",
+  HOMEROOM_CONSEJO_CONFLICT: "homeroomDaySeparation",
+  WORKSHOP_CLASH: "specialtyWorkshopExclusivity",
+  GASTRONOMIA_WORKSHOP_SAME_DAY: "gastronomiaSameDaySeparation",
+  DUAL_DIVISION_SAME_TEACHER: "dualDivisionDistinct",
+  DUAL_DIVISION_SAME_ROOM: "dualDivisionDistinct",
+  SUPPORT_TEACHER_ROLE: "pieSupportConstraints",
+  SUPPORT_TEACHER_UNAVAILABLE: "pieSupportConstraints",
+  SUPPORT_TEACHER_CLASH: "pieSupportConstraints",
+  SUPPORT_TEACHER_NOT_ASSIGNED_TO_COURSE: "pieSupportConstraints",
+  TEACHER_OVER_CAPACITY: "teacherCapacityWarning",
+};
+
+/**
+ * Summarizes every configurable scheduling rule alongside live conflict counts
+ * and how many pending course/subject hours are currently blocked by each rule.
+ */
+export function analyzeSchedulingRuleImpacts(
+  data: SchoolData,
+  diagnostics?: MissingScheduleHourDiagnosis[],
+  violations?: RuleViolation[]
+): SchedulingRuleImpact[] {
+  const rules = getEffectiveSchedulingRules(data.schedulingRules);
+  const diags = diagnostics ?? diagnoseMissingScheduleHours(data);
+  const allViolations = violations ?? validateFullSchedule(data);
+
+  const meta: Array<{
+    key: SchedulingRuleKey;
+    title: string;
+    description: string;
+    category: SchedulingRuleImpact["category"];
+    enabled: boolean;
+  }> = [
+    {
+      key: "teacherAvailability",
+      title: "Disponibilidad horaria docente",
+      description:
+        "Solo asigna clases en los días y bloques marcados como disponibles en cada profesor.",
+      category: "docentes",
+      enabled: rules.enforceTeacherAvailability,
+    },
+    {
+      key: "teacherCourseAssignment",
+      title: "Cursos habilitados por docente",
+      description:
+        "Respeta la lista de cursos asignados en el perfil de cada profesor.",
+      category: "docentes",
+      enabled: rules.enforceTeacherCourseAssignment,
+    },
+    {
+      key: "teacherCapacityWarning",
+      title: "Alerta de tope lectivo MINEDUC",
+      description:
+        "Muestra advertencia cuando un docente supera sus horas lectivas máximas.",
+      category: "docentes",
+      enabled: rules.warnTeacherOverCapacity,
+    },
+    {
+      key: "pieSupportConstraints",
+      title: "Restricciones de apoyo PIE",
+      description:
+        "Valida disponibilidad, curso y choques del docente de Educación Diferencial.",
+      category: "docentes",
+      enabled: rules.enforcePieSupportConstraints,
+    },
+    {
+      key: "sameSubjectSameDay",
+      title: "Agrupación diaria por asignatura",
+      description:
+        "Limita cuántas horas de una misma asignatura van en un mismo día y evita cortes por recreo.",
+      category: "asignaturas",
+      enabled: rules.enforceSameSubjectSameDay,
+    },
+    {
+      key: "consecutiveHours",
+      title: "Bloques consecutivos obligatorios",
+      description:
+        "Mantiene juntas las asignaturas marcadas con horas seguidas (sin saltos ni almuerzo en medio).",
+      category: "asignaturas",
+      enabled: rules.enforceConsecutiveHours,
+    },
+    {
+      key: "dualDivisionDistinct",
+      title: "Divisiones simultáneas (ej. Artes)",
+      description:
+        "Exige dos docentes distintos y dos salas diferentes para Artes Visuales y Música.",
+      category: "asignaturas",
+      enabled: rules.enforceDualDivisionDistinct,
+    },
+    {
+      key: "homeroomDaySeparation",
+      title: "Separación diaria Profesor Jefe",
+      description:
+        "Impide que el Profesor Jefe dicte su asignatura regular el mismo día de Consejo de curso u Orientación.",
+      category: "jefatura",
+      enabled: rules.enforceHomeroomDaySeparation,
+    },
+    {
+      key: "jefaturaPairRule",
+      title: "Consejo de curso y Orientación (1º y 2º Medio)",
+      description:
+        "Define si pueden ir seguidas (sin recreo/almuerzo), solo en días distintos o libres.",
+      category: "jefatura",
+      enabled: rules.jefaturaPairMode !== "flexible",
+    },
+    {
+      key: "specialtyWorkshopExclusivity",
+      title: "Exclusividad de talleres TP",
+      description:
+        "Impide que dos cursos usen simultáneamente el mismo taller de especialidad.",
+      category: "talleres",
+      enabled: rules.enforceWorkshopExclusivity,
+    },
+    {
+      key: "gastronomiaSameDaySeparation",
+      title: "Separación diaria taller Gastronomía",
+      description:
+        "Evita que 3ºA y 4ºA coincidan el mismo día en el taller práctico de cocina.",
+      category: "talleres",
+      enabled: rules.enforceGastronomiaSameDaySeparation,
+    },
+  ];
+
+  const stats = new Map<
+    SchedulingRuleKey,
+    {
+      activeErrorCount: number;
+      blockingPendingKeys: Set<string>;
+      blockingSlotCount: number;
+      affectedCourses: Set<string>;
+    }
+  >();
+
+  const ensure = (key: SchedulingRuleKey) => {
+    let entry = stats.get(key);
+    if (!entry) {
+      entry = {
+        activeErrorCount: 0,
+        blockingPendingKeys: new Set(),
+        blockingSlotCount: 0,
+        affectedCourses: new Set(),
+      };
+      stats.set(key, entry);
+    }
+    return entry;
+  };
+
+  for (const v of allViolations) {
+    let ruleKey = RULE_KEY_BY_VIOLATION_CODE[v.code];
+    if (
+      v.code === "HOMEROOM_CONSEJO_CONFLICT" &&
+      /seguidas|otra asignatura de jefatura|días separados para/i.test(v.message)
+    ) {
+      ruleKey = "jefaturaPairRule";
+    }
+    if (!ruleKey) continue;
+    const st = ensure(ruleKey);
+    st.activeErrorCount++;
+    if (v.courseId) {
+      const cName =
+        data.courses.find((c) => c.id === v.courseId)?.name ?? v.courseId;
+      st.affectedCourses.add(cName);
+    }
+  }
+
+  for (const diag of diags) {
+    const reqKey = `${diag.courseId}|${diag.subjectId}`;
+    const counts = diag.blockingRuleCounts ?? {};
+    for (const [rawCode, slotCount] of Object.entries(counts)) {
+      const code = rawCode as ViolationCode;
+      if (!slotCount || slotCount <= 0) continue;
+      let ruleKey = RULE_KEY_BY_VIOLATION_CODE[code];
+      if (
+        code === "HOMEROOM_CONSEJO_CONFLICT" &&
+        diag.reasons.some((r) => /seguidas|otra asignatura de jefatura/i.test(r))
+      ) {
+        ruleKey = "jefaturaPairRule";
+      }
+      if (!ruleKey) continue;
+      const st = ensure(ruleKey);
+      st.blockingPendingKeys.add(reqKey);
+      st.blockingSlotCount += slotCount;
+      st.affectedCourses.add(diag.courseName);
+    }
+  }
+
+  return meta.map((item) => {
+    const st = stats.get(item.key);
+    return {
+      ...item,
+      activeErrorCount: st?.activeErrorCount ?? 0,
+      blockingPendingCount: st?.blockingPendingKeys.size ?? 0,
+      blockingSlotCount: st?.blockingSlotCount ?? 0,
+      affectedCourses: st ? Array.from(st.affectedCourses).slice(0, 4) : [],
+    };
   });
 }
 
@@ -3337,6 +3729,7 @@ function runSingleSchedulePass(
   placedCount: number;
   failedTaskKeys: string[];
 } {
+  const rules = getEffectiveSchedulingRules(data.schedulingRules);
   const classBlocks = getClassBlocks(data.blocks);
   const blockHoursMap = new Map(
     classBlocks.map((b) => [b.id, b.pedagogicalHours])
@@ -3792,7 +4185,8 @@ function runSingleSchedulePass(
           const pairs = getConsecutiveClassBlockPairsForDay(
             data.blocks,
             day,
-            pairUnitHours
+            pairUnitHours,
+            { breakOnRecess: rules.preventRecessSplit && pairUnitHours === 1 }
           );
           const filteredPairs = afternoonOnly
             ? pairs.filter(
@@ -3872,7 +4266,8 @@ function runSingleSchedulePass(
           const pairs = getConsecutiveClassBlockPairsForDay(
             data.blocks,
             day,
-            pairUnitHours
+            pairUnitHours,
+            { breakOnRecess: rules.preventRecessSplit && pairUnitHours === 1 }
           );
           for (const [blockA, blockB] of pairs) {
             const blockers = workingEntries
@@ -4369,8 +4764,9 @@ function runSingleSchedulePass(
         const entry = workingEntries[idx];
         if (lockedEntryIds.has(entry.id)) return true;
         const subj = data.subjects.find((s) => s.id === entry.subjectId);
-        if (subj?.consecutiveHours) return true;
+        if (rules.enforceConsecutiveHours && subj?.consecutiveHours) return true;
         if (
+          rules.enforceSameSubjectSameDay &&
           usesOnlyOneHourBlocks &&
           workingEntries.some(
             (e, i) =>

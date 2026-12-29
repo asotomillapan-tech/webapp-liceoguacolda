@@ -11,6 +11,7 @@ import {
   FileSpreadsheet,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import {
@@ -20,6 +21,7 @@ import {
   RuleViolation,
   SPECIALTY_LABELS,
   ScheduleEntry,
+  SchedulingRulesConfig,
   SchoolData,
   TimeBlock,
   ViewSimulationState,
@@ -27,10 +29,13 @@ import {
   isDualDivisionSubject,
 } from "../types/schedule";
 import {
+  DEFAULT_SCHEDULING_RULES,
   MissingHourFixAction,
+  analyzeSchedulingRuleImpacts,
   diagnoseMissingScheduleHours,
   getClassBlocksForDay,
   getCourseCoverageStats,
+  getEffectiveSchedulingRules,
   getHomeroomTeacherForCourse,
   formatMinutesAsHoursMinutes,
   getTeacherMineducHoursBreakdown,
@@ -45,6 +50,7 @@ import {
 } from "../utils/exporters";
 import { SlotEditorModal } from "./SlotEditorModal";
 import { TeacherHourlyTimeline } from "./TeacherHourlyTimeline";
+import { SchedulingRulesPanel } from "./SchedulingRulesPanel";
 
 interface TimetableViewProps {
   data: SchoolData;
@@ -56,6 +62,7 @@ interface TimetableViewProps {
   onAutoGenerate: (mode: "fill" | "rebuild") => void;
   isGenerating?: boolean;
   onApplyMissingHourFix?: (action: MissingHourFixAction) => void;
+  onUpdateSchedulingRules?: (rules: SchedulingRulesConfig) => void;
   onClearCourse: (courseId: string) => void;
 }
 
@@ -69,6 +76,7 @@ export function TimetableView({
   onAutoGenerate,
   isGenerating = false,
   onApplyMissingHourFix,
+  onUpdateSchedulingRules,
   onClearCourse,
 }: TimetableViewProps) {
   const mode = activeView?.mode ?? "administrador";
@@ -164,10 +172,32 @@ export function TimetableView({
   } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [expandAllMissing, setExpandAllMissing] = useState(false);
+  const [showRulesPanel, setShowRulesPanel] = useState(false);
+
+  const effectiveRules = useMemo(
+    () => getEffectiveSchedulingRules(data.schedulingRules),
+    [data.schedulingRules]
+  );
 
   const missingDiagnostics = useMemo(
     () => (isAdmin ? diagnoseMissingScheduleHours(data) : []),
     [isAdmin, data]
+  );
+
+  const ruleImpacts = useMemo(
+    () =>
+      isAdmin
+        ? analyzeSchedulingRuleImpacts(data, missingDiagnostics, violations)
+        : [],
+    [isAdmin, data, missingDiagnostics, violations]
+  );
+
+  const conflictingRulesCount = useMemo(
+    () =>
+      ruleImpacts.filter(
+        (r) => r.blockingPendingCount > 0 || r.activeErrorCount > 0
+      ).length,
+    [ruleImpacts]
   );
 
   // Strictly show missing hours ONLY for the active course or teacher (never on complete courses)
@@ -826,6 +856,28 @@ export function TimetableView({
                   )}
                   <span>{isGenerating ? "Reorganizando…" : "Reorganizar"}</span>
                 </button>
+                {onUpdateSchedulingRules && (
+                  <button
+                    type="button"
+                    aria-expanded={showRulesPanel}
+                    onClick={() => setShowRulesPanel((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                      showRulesPanel
+                        ? "bg-[#0E4D64] text-white border-[#0E4D64]"
+                        : conflictingRulesCount > 0
+                          ? "bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#92400E] border-[#FCD34D]"
+                          : "bg-white hover:bg-black/5 text-[#111318] border-black/8"
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      Reglas
+                      {conflictingRulesCount > 0
+                        ? ` (${conflictingRulesCount})`
+                        : ""}
+                    </span>
+                  </button>
+                )}
               </>
             )}
 
@@ -917,6 +969,21 @@ export function TimetableView({
             ))}
           </ul>
         </div>
+      )}
+
+      {/* Configurable Scheduling Rules Panel (Admin only) */}
+      {isAdmin && showRulesPanel && onUpdateSchedulingRules && (
+        <SchedulingRulesPanel
+          rules={effectiveRules}
+          impacts={ruleImpacts}
+          isGenerating={isGenerating}
+          onChangeRules={onUpdateSchedulingRules}
+          onResetRules={() =>
+            onUpdateSchedulingRules({ ...DEFAULT_SCHEDULING_RULES })
+          }
+          onReorganize={() => onAutoGenerate("rebuild")}
+          onClose={() => setShowRulesPanel(false)}
+        />
       )}
 
       {/* Missing Hours Diagnostic Panel (Admin only, strictly when active course/teacher has missing hours) */}

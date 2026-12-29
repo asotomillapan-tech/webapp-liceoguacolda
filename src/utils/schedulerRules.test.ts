@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createInitialGuacoldaData } from "../data/seedGuacolda";
 import {
+  DEFAULT_SCHEDULING_RULES,
   addCourseToSchoolData,
+  analyzeSchedulingRuleImpacts,
   applyMissingHourFix,
   areBlocksConsecutiveOnDay,
   autoGenerateSchedule,
@@ -2627,3 +2629,150 @@ test("diagnoseMissingScheduleHours produces verified conflict-free one-click fix
   );
 });
 
+test("configurable schedulingRules toggle/modify behavior, persist cleanly, and analyzeSchedulingRuleImpacts flags blocking rules", () => {
+  const days = ["lunes", "martes", "miercoles", "jueves", "viernes"] as const;
+  const blocks = [
+    { id: "h1", order: 1, label: "H1", kind: "class" as const, startTime: "08:15", endTime: "08:55", pedagogicalHours: 1 },
+    { id: "h2", order: 2, label: "H2", kind: "class" as const, startTime: "08:55", endTime: "09:35", pedagogicalHours: 1 },
+    { id: "r1", order: 3, label: "Recreo", kind: "break" as const, startTime: "09:35", endTime: "09:50", pedagogicalHours: 0 },
+    { id: "h3", order: 4, label: "H3", kind: "class" as const, startTime: "09:50", endTime: "10:30", pedagogicalHours: 1 },
+    { id: "h4", order: 5, label: "H4", kind: "class" as const, startTime: "10:30", endTime: "11:10", pedagogicalHours: 1 },
+  ];
+  const fullAvail = Object.fromEntries(days.map((d) => [d, ["h1", "h2", "h3", "h4"]])) as Record<(typeof days)[number], string[]>;
+  const data = {
+    institutionName: "Test School",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks,
+    courses: [
+      { id: "1A", name: "1º Medio A", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+    ],
+    subjects: [
+      { id: "sub-mat", name: "Matemática", code: "MAT", planTypes: ["plan_general" as const], accentColor: "#2563EB" },
+      { id: "sub-ccu", name: "Consejo de curso", code: "CCU", planTypes: ["jefatura" as const], jefaturaKind: "consejo_curso" as const, accentColor: "#475569" },
+      { id: "sub-ori", name: "Orientación", code: "ORI", planTypes: ["jefatura" as const], jefaturaKind: "orientacion" as const, accentColor: "#64748B" },
+    ],
+    teachers: [
+      {
+        id: "t-mat",
+        name: "Prof. Mat",
+        email: "m@t.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-mat", "sub-ccu", "sub-ori"],
+        courseIds: ["1A"],
+        homeroomCourseId: "1A",
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 30,
+        availability: { lunes: [], martes: [], miercoles: [], jueves: [], viernes: [] },
+      },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-mat", weeklyHours: 1, preferredTeacherId: "t-mat" },
+    ],
+    entries: [],
+  };
+
+  // 1. Default rules block teacher availability and analyzeSchedulingRuleImpacts reports it
+  const impacts = analyzeSchedulingRuleImpacts(data);
+  const availImpact = impacts.find((i) => i.key === "teacherAvailability")!;
+  assert.equal(availImpact.enabled, true);
+  assert.equal(availImpact.blockingPendingCount, 1);
+  assert.ok(availImpact.blockingSlotCount > 0);
+  assert.ok(availImpact.affectedCourses.includes("1º Medio A"));
+
+  // 2. Disabling enforceTeacherAvailability removes TEACHER_UNAVAILABLE error
+  const availOff = {
+    ...data,
+    schedulingRules: {
+      ...DEFAULT_SCHEDULING_RULES,
+      enforceTeacherAvailability: false,
+    },
+  };
+  assert.equal(
+    validateAssignment(availOff, {
+      courseId: "1A",
+      day: "lunes",
+      blockId: "h1",
+      subjectId: "sub-mat",
+      teacherId: "t-mat",
+    }).filter((v) => v.code === "TEACHER_UNAVAILABLE").length,
+    0
+  );
+
+  // 3. Modifying maxSameSubjectHoursPerDay and preventRecessSplit changes validation immediately
+  const matData = {
+    ...data,
+    teachers: [{ ...data.teachers[0], availability: fullAvail }],
+    entries: [
+      { id: "e1", courseId: "1A", day: "lunes" as const, blockId: "h1", subjectId: "sub-mat", teacherId: "t-mat" },
+      { id: "e2", courseId: "1A", day: "lunes" as const, blockId: "h2", subjectId: "sub-mat", teacherId: "t-mat" },
+    ],
+  };
+  assert.ok(
+    validateAssignment(matData, {
+      courseId: "1A",
+      day: "lunes",
+      blockId: "h3",
+      subjectId: "sub-mat",
+      teacherId: "t-mat",
+    }).some((v) => v.code === "SAME_SUBJECT_SAME_DAY")
+  );
+  const allowThreeNoRecessRule = {
+    ...matData,
+    schedulingRules: {
+      ...DEFAULT_SCHEDULING_RULES,
+      maxSameSubjectHoursPerDay: 3,
+      preventRecessSplit: false,
+    },
+  };
+  assert.equal(
+    validateAssignment(allowThreeNoRecessRule, {
+      courseId: "1A",
+      day: "lunes",
+      blockId: "h3",
+      subjectId: "sub-mat",
+      teacherId: "t-mat",
+    }).some((v) => v.code === "SAME_SUBJECT_SAME_DAY"),
+    false
+  );
+
+  // 4. jefaturaPairMode = "separate_days_only" rejects adjacent 1º Medio pair; "flexible" allows recess split
+  const jefData = {
+    ...matData,
+    entries: [
+      { id: "c1", courseId: "1A", day: "lunes" as const, blockId: "h1", subjectId: "sub-ccu", teacherId: "t-mat" },
+    ],
+  };
+  assert.ok(
+    validateAssignment(
+      {
+        ...jefData,
+        schedulingRules: { ...DEFAULT_SCHEDULING_RULES, jefaturaPairMode: "separate_days_only" },
+      },
+      { courseId: "1A", day: "lunes", blockId: "h2", subjectId: "sub-ori", teacherId: "t-mat" }
+    ).some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT")
+  );
+  assert.equal(
+    validateAssignment(
+      {
+        ...jefData,
+        schedulingRules: { ...DEFAULT_SCHEDULING_RULES, jefaturaPairMode: "flexible" },
+      },
+      { courseId: "1A", day: "lunes", blockId: "h3", subjectId: "sub-ori", teacherId: "t-mat" }
+    ).some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    false
+  );
+
+  // 5. normalizeSchoolData persists and clamps schedulingRules safely
+  const normalized = normalizeSchoolData({
+    ...data,
+    schedulingRules: {
+      ...DEFAULT_SCHEDULING_RULES,
+      maxSameSubjectHoursPerDay: 99,
+      preventRecessSplit: false,
+    },
+  });
+  assert.ok(normalized?.schedulingRules);
+  assert.equal(normalized!.schedulingRules!.maxSameSubjectHoursPerDay, 4);
+  assert.equal(normalized!.schedulingRules!.preventRecessSplit, false);
+});

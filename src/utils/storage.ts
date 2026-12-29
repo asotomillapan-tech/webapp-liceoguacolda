@@ -30,6 +30,7 @@ import {
   generateUniqueCourseId,
   isBlockEnabledOnDay,
   normalizeCourseSection,
+  normalizeSchedulingRules,
   parseTimeToMinutes,
 } from "./schedulerRules";
 
@@ -568,6 +569,9 @@ export function normalizeSchoolData(
     requirements: normalizedRequirements,
     entries: normalizedEntries,
     ...(normalizedGradebook ? { gradebook: normalizedGradebook } : {}),
+    ...(parsed.schedulingRules
+      ? { schedulingRules: normalizeSchedulingRules(parsed.schedulingRules) }
+      : {}),
   };
 
   return migrateSplitConsejoOrientacion(baseData).data;
