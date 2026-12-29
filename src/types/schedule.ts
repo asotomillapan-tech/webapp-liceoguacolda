@@ -113,7 +113,8 @@ export type SpecialtyContinuousVariant =
   | "continuous_only"
   | "morning_only"
   | "monday_morning_only"
-  | "continuous_break_split";
+  | "continuous_break_split"
+  | "same_day_flexible";
 
 export interface Subject {
   id: string;

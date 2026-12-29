@@ -35,8 +35,8 @@ const ONE_HOUR_JEC_BLOCKS: TimeBlock[] = [
   { id: "h10", label: "H10", startTime: "16:15", endTime: "17:00", kind: "class", pedagogicalHours: 1, order: 14 },
 ];
 
-test("specialty continuous catalog covers all 12 subjects and matches legacy DB names without accents or flags", () => {
-  assert.equal(SPECIALTY_CONTINUOUS_SUBJECT_CATALOG.length, 12);
+test("specialty continuous catalog covers all 13 subjects and matches legacy DB names without accents or flags", () => {
+  assert.equal(SPECIALTY_CONTINUOUS_SUBJECT_CATALOG.length, 13);
 
   const continuousOnly = SPECIALTY_CONTINUOUS_SUBJECT_CATALOG.filter(
     (s) => s.variant === "continuous_only"
@@ -56,6 +56,7 @@ test("specialty continuous catalog covers all 12 subjects and matches legacy DB 
     { id: "custom-10", name: "Elaboracion de alimentos de baja complejidad", expected: "morning_only" },
     { id: "custom-11", name: "Calculo de remuneración, finiquito y obligaciones laborales", expected: "monday_morning_only" },
     { id: "custom-12", name: "Innovacion y cocina internacional", expected: "continuous_break_split" },
+    { id: "custom-13", name: "Medicina tradicional mapuche", expected: "same_day_flexible" },
   ];
 
   for (const sample of legacySamples) {
@@ -419,9 +420,160 @@ test("scheduling rules normalization, storage persistence, and impact summary in
   assert.equal(intSubj.continuousSplitBeforeHours, 2);
   assert.equal(intSubj.continuousSplitAfterHours, 4);
 
+  const medMapSubj = normalized.subjects.find((s) => s.id === "sub-e4-map")!;
+  assert.equal(medMapSubj.allHoursContinuous, true);
+  assert.equal(medMapSubj.continuousVariant, "same_day_flexible");
+
   const impacts = analyzeSchedulingRuleImpacts(data);
   const specImpact = impacts.find((i) => i.key === "specialtyContinuousRules");
   assert.ok(specImpact, "Expected specialtyContinuousRules impact card");
   assert.equal(specImpact.enabled, true);
   assert.equal(specImpact.category, "talleres");
+});
+
+test("Medicina Tradicional Mapuche omits max-2h/day and allows 4h together or split flexibly on Tuesday-only availability", () => {
+  const base = createInitialGuacoldaData();
+
+  // Teacher only available on Tuesday (martes)
+  const tuesdayOnlyTeachers = base.teachers.map((t) =>
+    t.id === "t-int-1"
+      ? {
+          ...t,
+          availability: {
+            lunes: [],
+            martes: ["b1", "b2", "b3", "b4", "b5", "b6"],
+            miercoles: [],
+            jueves: [],
+            viernes: [],
+          },
+        }
+      : t
+  );
+
+  // 1. Validation allows 4h together (b1 + b2) AND split morning+afternoon (b1 + b5) on Tuesday
+  const withMorning = {
+    ...base,
+    teachers: tuesdayOnlyTeachers,
+    entries: [
+      {
+        id: "mm-1",
+        courseId: "4B",
+        day: "martes" as const,
+        blockId: "b1",
+        subjectId: "sub-e4-map",
+        teacherId: "t-int-1",
+      },
+    ],
+  };
+  assert.equal(
+    validateAssignment(withMorning, {
+      courseId: "4B",
+      day: "martes",
+      blockId: "b2",
+      subjectId: "sub-e4-map",
+      teacherId: "t-int-1",
+    }).filter((v) => v.severity === "error").length,
+    0,
+    "Should allow 4h together (b1+b2) for Medicina Tradicional Mapuche"
+  );
+  assert.equal(
+    validateAssignment(withMorning, {
+      courseId: "4B",
+      day: "martes",
+      blockId: "b5",
+      subjectId: "sub-e4-map",
+      teacherId: "t-int-1",
+    }).filter((v) => v.severity === "error").length,
+    0,
+    "Should allow flexible 2h morning + 2h afternoon (b1+b5) on Tuesday without SAME_SUBJECT_SAME_DAY or CONSECUTIVE_HOURS_SPLIT"
+  );
+
+  // 2. Auto-scheduler places all 4h on Tuesday even when contiguous blocks are blocked by other classes
+  const blockedMiddleData = {
+    ...base,
+    courses: base.courses.filter((c) => c.id === "4B"),
+    teachers: tuesdayOnlyTeachers,
+    requirements: base.requirements.filter(
+      (r) => r.courseId === "4B" && r.subjectId === "sub-e4-map"
+    ),
+    entries: [
+      // Block b2, b3, b6 so only b1 (morning) and b5 (afternoon) are free on Tuesday
+      {
+        id: "lock-b2",
+        courseId: "4B",
+        day: "martes" as const,
+        blockId: "b2",
+        subjectId: "sub-len",
+        teacherId: "t-len-2",
+      },
+      {
+        id: "lock-b3",
+        courseId: "4B",
+        day: "martes" as const,
+        blockId: "b3",
+        subjectId: "sub-mat",
+        teacherId: "t-mat-2",
+      },
+      {
+        id: "lock-b6",
+        courseId: "4B",
+        day: "martes" as const,
+        blockId: "b6",
+        subjectId: "sub-ing",
+        teacherId: "t-ing-1",
+      },
+    ],
+  };
+  const genFlex = autoGenerateSchedule(blockedMiddleData, {
+    keepExisting: true,
+  });
+  assert.equal(genFlex.unplacedCount, 0);
+  const placedMap = genFlex.entries.filter((e) => e.subjectId === "sub-e4-map");
+  assert.equal(placedMap.length, 2);
+  assert.ok(placedMap.every((e) => e.day === "martes"));
+  assert.deepEqual(
+    placedMap.map((e) => e.blockId).sort(),
+    ["b1", "b5"]
+  );
+  assert.equal(
+    validateFullSchedule({ ...blockedMiddleData, entries: genFlex.entries }).filter(
+      (v) => v.severity === "error"
+    ).length,
+    0
+  );
+
+  // 3. Also works in 1-hour-block JEC schedule (omits max-2h/day and allows 2h morning + 2h afternoon on Tuesday)
+  const data1h = {
+    ...base,
+    blocks: ONE_HOUR_JEC_BLOCKS,
+    teachers: base.teachers.map((t) =>
+      t.id === "t-int-1"
+        ? {
+            ...t,
+            availability: {
+              lunes: [],
+              martes: ["h1", "h2", "h7", "h8"],
+              miercoles: [],
+              jueves: [],
+              viernes: [],
+            },
+          }
+        : t
+    ),
+    courses: base.courses.filter((c) => c.id === "4B"),
+    requirements: base.requirements.filter(
+      (r) => r.courseId === "4B" && r.subjectId === "sub-e4-map"
+    ),
+    entries: [],
+  };
+  const gen1h = autoGenerateSchedule(data1h);
+  assert.equal(gen1h.unplacedCount, 0);
+  assert.equal(gen1h.entries.length, 4);
+  assert.ok(gen1h.entries.every((e) => e.day === "martes"));
+  assert.equal(
+    validateFullSchedule({ ...data1h, entries: gen1h.entries }).filter(
+      (v) => v.severity === "error"
+    ).length,
+    0
+  );
 });

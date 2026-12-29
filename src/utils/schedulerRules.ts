@@ -931,7 +931,19 @@ export const SPECIALTY_CONTINUOUS_SUBJECT_CATALOG: SpecialtyContinuousCatalogEnt
     splitBeforeHours: 2,
     splitAfterHours: 4,
   },
+  {
+    subjectId: "sub-e4-map",
+    label: "Medicina Tradicional Mapuche",
+    nameAliases: ["medicina tradicional mapuche"],
+    variant: "same_day_flexible",
+  },
 ];
+
+function isStrictSpecialtyContinuousRule(
+  rule: ResolvedSpecialtyContinuousRule | null
+): boolean {
+  return Boolean(rule && rule.variant !== "same_day_flexible");
+}
 
 function normalizeSpanishMatchText(text: string): string {
   return text
@@ -1332,7 +1344,8 @@ export function validateAssignment(
       }
     }
 
-    const sameSubjectEntriesOtherDays = continuousRule
+    const strictContinuousRule = isStrictSpecialtyContinuousRule(continuousRule);
+    const sameSubjectEntriesOtherDays = strictContinuousRule
       ? otherEntries.filter(
           (e) =>
             e.courseId === candidate.courseId &&
@@ -1340,7 +1353,7 @@ export function validateAssignment(
             e.day !== candidate.day
         )
       : [];
-    if (continuousRule && sameSubjectEntriesOtherDays.length > 0) {
+    if (strictContinuousRule && sameSubjectEntriesOtherDays.length > 0) {
       const otherDayId = sameSubjectEntriesOtherDays[0].day;
       const otherDayLabel =
         DAYS_OF_WEEK.find((d) => d.id === otherDayId)?.label ?? otherDayId;
@@ -1377,7 +1390,10 @@ export function validateAssignment(
               breakOnRecess: true,
             }).length > 0
         );
-      if (continuousRule) {
+      if (continuousRule?.variant === "same_day_flexible") {
+        // Flexible specialty rule: omits max-2h/day and allows all hours on the same day,
+        // either contiguous (e.g. 4h together) or split across morning/afternoon/other blocks.
+      } else if (continuousRule) {
         // Specialty continuous rules override max-2h/day and require all hours contiguous on one day
         const allBlockIds = [
           ...sameSubjectEntriesToday.map((e) => e.blockId),
@@ -2345,7 +2361,9 @@ export function diagnoseMissingScheduleHours(
     const entry = data.entries[idx];
     const subj = subjectMap.get(entry.subjectId);
     if (subj?.consecutiveHours) return true;
-    if (getSpecialtyContinuousRule(subj, data.schedulingRules)) return true;
+    if (isStrictSpecialtyContinuousRule(getSpecialtyContinuousRule(subj, data.schedulingRules))) {
+      return true;
+    }
     if (
       usesOnlyOneHourBlocks &&
       data.entries.some(
@@ -2367,7 +2385,9 @@ export function diagnoseMissingScheduleHours(
     const entry = data.entries[idx];
     const subj = subjectMap.get(entry.subjectId);
     if (subj?.consecutiveHours) return null;
-    if (getSpecialtyContinuousRule(subj, data.schedulingRules)) return null;
+    if (isStrictSpecialtyContinuousRule(getSpecialtyContinuousRule(subj, data.schedulingRules))) {
+      return null;
+    }
     if (!usesOnlyOneHourBlocks) return [idx];
     const sameDayIndices: number[] = [];
     for (let i = 0; i < data.entries.length; i++) {
@@ -3641,9 +3661,9 @@ export function analyzeSchedulingRuleImpacts(
     },
     {
       key: "specialtyContinuousRules",
-      title: "Horas continuas de especialidades TP (12 asignaturas)",
+      title: `Horas continuas y flexibles de especialidades TP (${SPECIALTY_CONTINUOUS_SUBJECT_CATALOG.length} asignaturas)`,
       description:
-        "Agrupa en un solo día todas las horas de las 12 asignaturas de especialidad definidas (omite el máximo de 2 h diarias) y aplica sus variantes de mañana, lunes AM y corte 2 h + 4 h.",
+        "Omite el máximo de 2 h diarias para las asignaturas de especialidad configuradas: agrupa en un solo día las continuas (incluyendo variantes de mañana, lunes AM y corte 2 h + 4 h) y permite 4 h juntas o flexibles en el mismo día para Medicina Tradicional Mapuche.",
       category: "talleres",
       enabled: rules.enforceSpecialtyContinuousRules,
     },
@@ -4629,7 +4649,9 @@ export function autoGenerateSchedule(
       const keepGrouped =
         usesOnlyOneHourBlocks ||
         Boolean(subj?.consecutiveHours) ||
-        Boolean(getSpecialtyContinuousRule(subj, data.schedulingRules));
+        isStrictSpecialtyContinuousRule(
+          getSpecialtyContinuousRule(subj, data.schedulingRules)
+        );
       const unitKey = keepGrouped
         ? `${entry.courseId}|${entry.day}|${entry.subjectId}`
         : `single|${entry.id}`;
@@ -4993,6 +5015,8 @@ function runSingleSchedulePass(
         priority = -120;
       } else if (continuousRule.variant === "continuous_break_split") {
         priority = -80;
+      } else if (continuousRule.variant === "same_day_flexible") {
+        priority = -60 + effectiveAvailCount * 0.5;
       } else {
         priority =
           -40 +
@@ -5446,6 +5470,192 @@ function runSingleSchedulePass(
             morningOnly: enforceWindow,
           });
         }
+      } else if (cr.variant === "same_day_flexible") {
+        // Prefer all hours contiguous on one day (e.g. 4h together on Tuesday),
+        // then allow crossing recesses/lunch, and finally place flexibly (e.g. 2h morning + 2h afternoon)
+        placedContinuous = tryPlaceSequenceList(candidateDays, {
+          breakOnRecess: true,
+          allowCrossLunch: false,
+          morningOnly: false,
+        });
+        if (!placedContinuous) {
+          placedContinuous = tryPlaceSequenceList(candidateDays, {
+            breakOnRecess: false,
+            allowCrossLunch: false,
+            morningOnly: false,
+          });
+        }
+        if (!placedContinuous) {
+          placedContinuous = tryPlaceSequenceList(candidateDays, {
+            breakOnRecess: false,
+            allowCrossLunch: true,
+            morningOnly: false,
+          });
+        }
+        if (!placedContinuous) {
+          let remainingFlexHours = task.durationHours;
+          const orderedFlexDays = preferSeparateHomeroomDays(task, candidateDays);
+
+          // First try placing 2h chunks (2x1h recess-free pairs or single 2h blocks)
+          while (remainingFlexHours >= 2) {
+            let chunkPlaced = false;
+            if (usesOnlyOneHourBlocks) {
+              for (const breakOnRecess of [true, false]) {
+                for (const day of orderedFlexDays) {
+                  const pairs = getConsecutiveClassBlockPairsForDay(
+                    data.blocks,
+                    day,
+                    1,
+                    { breakOnRecess }
+                  );
+                  for (const [bA, bB] of pairs) {
+                    const busy = workingEntries.some(
+                      (e) =>
+                        e.courseId === task.courseId &&
+                        e.day === day &&
+                        (e.blockId === bA.id || e.blockId === bB.id)
+                    );
+                    if (busy) continue;
+                    const candA: ScheduleEntry = {
+                      id: `ent-${task.courseId}-${day}-${bA.id}`,
+                      courseId: task.courseId,
+                      day,
+                      blockId: bA.id,
+                      subjectId: task.subjectId,
+                      teacherId: task.teacherId,
+                      supportTeacherId: pickSupportTeacherId(task, day, bA.id),
+                      room: task.room,
+                    };
+                    if (
+                      validateAssignment({ ...data, entries: workingEntries }, candA).some(
+                        (v) => v.severity === "error"
+                      )
+                    ) {
+                      continue;
+                    }
+                    const withA = [...workingEntries, candA];
+                    const candB: ScheduleEntry = {
+                      id: `ent-${task.courseId}-${day}-${bB.id}`,
+                      courseId: task.courseId,
+                      day,
+                      blockId: bB.id,
+                      subjectId: task.subjectId,
+                      teacherId: task.teacherId,
+                      supportTeacherId: pickSupportTeacherId(task, day, bB.id, withA),
+                      room: task.room,
+                    };
+                    if (
+                      validateAssignment({ ...data, entries: withA }, candB).some(
+                        (v) => v.severity === "error"
+                      )
+                    ) {
+                      continue;
+                    }
+                    workingEntries.push(candA, candB);
+                    placedCount += 2;
+                    remainingFlexHours -= 2;
+                    chunkPlaced = true;
+                    break;
+                  }
+                  if (chunkPlaced) break;
+                }
+                if (chunkPlaced) break;
+              }
+            } else {
+              for (const day of orderedFlexDays) {
+                for (const blk of getEligibleBlocksForDuration(2)) {
+                  if (!isBlockEnabledOnDay(blk, day)) continue;
+                  const busy = workingEntries.some(
+                    (e) =>
+                      e.courseId === task.courseId &&
+                      e.day === day &&
+                      e.blockId === blk.id
+                  );
+                  if (busy) continue;
+                  const cand: ScheduleEntry = {
+                    id: `ent-${task.courseId}-${day}-${blk.id}`,
+                    courseId: task.courseId,
+                    day,
+                    blockId: blk.id,
+                    subjectId: task.subjectId,
+                    teacherId: task.teacherId,
+                    supportTeacherId: pickSupportTeacherId(task, day, blk.id),
+                    room: task.room,
+                  };
+                  if (
+                    !validateAssignment({ ...data, entries: workingEntries }, cand).some(
+                      (v) => v.severity === "error"
+                    )
+                  ) {
+                    workingEntries.push(cand);
+                    placedCount += 1;
+                    remainingFlexHours -= blk.pedagogicalHours;
+                    chunkPlaced = true;
+                    break;
+                  }
+                }
+                if (chunkPlaced) break;
+              }
+            }
+            if (!chunkPlaced) break;
+          }
+
+          // Place any remaining hours individually
+          while (remainingFlexHours > 0) {
+            let singlePlaced = false;
+            const candidateBlocks =
+              remainingFlexHours === 1
+                ? getEligibleBlocksForDuration(1)
+                : classBlocks;
+            for (const day of orderedFlexDays) {
+              for (const blk of candidateBlocks) {
+                if (!isBlockEnabledOnDay(blk, day)) continue;
+                if (blk.pedagogicalHours > remainingFlexHours) continue;
+                const busy = workingEntries.some(
+                  (e) =>
+                    e.courseId === task.courseId &&
+                    e.day === day &&
+                    e.blockId === blk.id
+                );
+                if (busy) continue;
+                const cand: ScheduleEntry = {
+                  id: `ent-${task.courseId}-${day}-${blk.id}`,
+                  courseId: task.courseId,
+                  day,
+                  blockId: blk.id,
+                  subjectId: task.subjectId,
+                  teacherId: task.teacherId,
+                  supportTeacherId: pickSupportTeacherId(task, day, blk.id),
+                  room: task.room,
+                };
+                if (
+                  !validateAssignment({ ...data, entries: workingEntries }, cand).some(
+                    (v) => v.severity === "error"
+                  )
+                ) {
+                  workingEntries.push(cand);
+                  placedCount += 1;
+                  remainingFlexHours -= blk.pedagogicalHours;
+                  singlePlaced = true;
+                  break;
+                }
+              }
+              if (singlePlaced) break;
+            }
+            if (!singlePlaced) break;
+          }
+
+          if (remainingFlexHours <= 0) {
+            placedContinuous = true;
+          } else {
+            unplacedCount += Math.max(
+              1,
+              Math.ceil(remainingFlexHours / (usesOnlyOneHourBlocks ? 1 : 2))
+            );
+            failedTaskKeys.push(`${task.courseId}|${task.subjectId}`);
+            continue;
+          }
+        }
       } else {
         // continuous_only
         if (task.preferAfternoon) {
@@ -5641,7 +5851,9 @@ function runSingleSchedulePass(
             );
             if (
               blockerSubj?.consecutiveHours ||
-              getSpecialtyContinuousRule(blockerSubj, rules) ||
+              isStrictSpecialtyContinuousRule(
+                getSpecialtyContinuousRule(blockerSubj, rules)
+              ) ||
               blockerIsPaired
             )
               continue;
@@ -5946,7 +6158,9 @@ function runSingleSchedulePass(
             );
           if (
             blockerSubject?.consecutiveHours ||
-            getSpecialtyContinuousRule(blockerSubject, rules) ||
+            isStrictSpecialtyContinuousRule(
+              getSpecialtyContinuousRule(blockerSubject, rules)
+            ) ||
             isPartOfOneHourPair
           )
             continue;
@@ -6052,7 +6266,9 @@ function runSingleSchedulePass(
             );
           if (
             tSubj?.consecutiveHours ||
-            getSpecialtyContinuousRule(tSubj, rules) ||
+            isStrictSpecialtyContinuousRule(
+              getSpecialtyContinuousRule(tSubj, rules)
+            ) ||
             tIsPaired
           )
             continue;
@@ -6131,7 +6347,9 @@ function runSingleSchedulePass(
         if (lockedEntryIds.has(entry.id)) return true;
         const subj = data.subjects.find((s) => s.id === entry.subjectId);
         if (rules.enforceConsecutiveHours && subj?.consecutiveHours) return true;
-        if (getSpecialtyContinuousRule(subj, rules)) return true;
+        if (isStrictSpecialtyContinuousRule(getSpecialtyContinuousRule(subj, rules))) {
+          return true;
+        }
         if (
           rules.enforceSameSubjectSameDay &&
           usesOnlyOneHourBlocks &&

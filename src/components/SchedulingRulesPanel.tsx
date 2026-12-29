@@ -387,6 +387,12 @@ export function SchedulingRulesPanel({
                         </strong>{" "}
                         Baja Complejidad (solo mañanas) · Cálculo de remuneración (solo lunes mañana) · Innovación y Cocina Internacional (continuas con corte 2 h + 4 h en recreo/almuerzo)
                       </div>
+                      <div>
+                        <strong className="text-[#111318]">
+                          Flexibles en el mismo día (1):
+                        </strong>{" "}
+                        Medicina Tradicional Mapuche (omite máx. 2 h/día; permite 4 h juntas o repartidas el mismo día, ej. solo martes)
+                      </div>
                     </div>
                   </details>
                 </div>

@@ -240,7 +240,8 @@ export function normalizeSchoolData(
         s.continuousVariant === "continuous_only" ||
         s.continuousVariant === "morning_only" ||
         s.continuousVariant === "monday_morning_only" ||
-        s.continuousVariant === "continuous_break_split"
+        s.continuousVariant === "continuous_break_split" ||
+        s.continuousVariant === "same_day_flexible"
           ? s.continuousVariant
           : undefined;
       return {

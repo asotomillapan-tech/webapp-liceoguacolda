@@ -607,6 +607,8 @@ export const DEFAULT_SUBJECTS: Subject[] = [
     name: "Medicina Tradicional Mapuche",
     planTypes: ["atencion_enfermeria"],
     accentColor: "#0E4D64",
+    allHoursContinuous: true,
+    continuousVariant: "same_day_flexible",
     curriculumRef: "Plan de Estudio Guacolda · Sello Intercultural 4º Enfermería (4h)",
   },
 
