@@ -2156,31 +2156,115 @@ test("legacy sub-cco (Consejo de curso/Orientación) migrates cleanly into separ
   assert.equal(regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ccu")?.teacherId, "t-mat-1");
   assert.equal(regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ori")?.teacherId, "t-mat-1");
 
-  // Consejo de curso and Orientación must always be on separate days
-  assert.notEqual(
-    regen.entries.find((e) => e.courseId === "1A" && e.subjectId === "sub-ccu")?.day,
-    regen.entries.find((e) => e.courseId === "1A" && e.subjectId === "sub-ori")?.day,
-    "1A Consejo de curso and Orientación must be on separate days"
-  );
-  assert.notEqual(
-    regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ccu")?.day,
-    regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ori")?.day,
-    "2A Consejo de curso and Orientación must be on separate days"
-  );
+  // For 1º and 2º Medio, Consejo de curso and Orientación must either be on
+  // different days OR consecutively on the same day without recess/lunch in between.
+  for (const cid of ["1A", "2A"] as const) {
+    const ccu = regen.entries.find((e) => e.courseId === cid && e.subjectId === "sub-ccu")!;
+    const ori = regen.entries.find((e) => e.courseId === cid && e.subjectId === "sub-ori")!;
+    assert.ok(ccu && ori);
+    if (ccu.day === ori.day) {
+      assert.equal(
+        areBlocksConsecutiveOnDay(normalized.blocks, ccu.day, [ccu.blockId, ori.blockId], {
+          breakOnRecess: true,
+        }),
+        true,
+        `${cid} same-day Consejo de curso and Orientación must be consecutive without recess/lunch`
+      );
+    }
+  }
 
-  // Manual placement on the same day must be rejected with a clear message
-  const sameDayJef = validateAssignment(
+  // Test explicit 1h-block schedule with recess & lunch for the 2 allowed options
+  const dayBlocks = [
+    { id: "h1", order: 1, label: "H1", kind: "class" as const, startTime: "08:15", endTime: "08:55", pedagogicalHours: 1 },
+    { id: "h2", order: 2, label: "H2", kind: "class" as const, startTime: "08:55", endTime: "09:35", pedagogicalHours: 1 },
+    { id: "r1", order: 3, label: "Recreo", kind: "break" as const, startTime: "09:35", endTime: "09:50", pedagogicalHours: 0 },
+    { id: "h3", order: 4, label: "H3", kind: "class" as const, startTime: "09:50", endTime: "10:30", pedagogicalHours: 1 },
+    { id: "lu", order: 5, label: "Almuerzo", kind: "lunch" as const, startTime: "10:30", endTime: "11:15", pedagogicalHours: 0 },
+    { id: "h4", order: 6, label: "H4", kind: "class" as const, startTime: "11:15", endTime: "11:55", pedagogicalHours: 1 },
+  ];
+  const ruleData = {
+    ...normalized,
+    blocks: dayBlocks,
+    teachers: normalized.teachers.map((t) =>
+      t.id === "t-len-1"
+        ? {
+            ...t,
+            availability: {
+              lunes: ["h1", "h2", "h3", "h4"],
+              martes: ["h1", "h2", "h3", "h4"],
+              miercoles: ["h1", "h2", "h3", "h4"],
+              jueves: ["h1", "h2", "h3", "h4"],
+              viernes: ["h1", "h2", "h3", "h4"],
+            },
+          }
+        : t
+    ),
+  };
+
+  // Option 1 (valid): same day, consecutive with NO recess/lunch in between (h1 + h2)
+  const adjacentOk = validateAssignment(
     {
-      ...normalized,
+      ...ruleData,
       entries: [
-        { id: "c1", courseId: "1A", day: "miercoles", blockId: "b1", subjectId: "sub-ccu", teacherId: "t-len-1" },
+        { id: "c1", courseId: "1A", day: "miercoles", blockId: "h1", subjectId: "sub-ccu", teacherId: "t-len-1" },
       ],
     },
-    { courseId: "1A", day: "miercoles", blockId: "b2", subjectId: "sub-ori", teacherId: "t-len-1" }
+    { courseId: "1A", day: "miercoles", blockId: "h2", subjectId: "sub-ori", teacherId: "t-len-1" }
+  );
+  assert.equal(
+    adjacentOk.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    false,
+    "Adjacent recess/lunch-free Consejo de curso + Orientación should be allowed for 1º Medio"
+  );
+
+  // Invalid: same day, separated by recess (h2 + h3)
+  const recessSplit = validateAssignment(
+    {
+      ...ruleData,
+      entries: [
+        { id: "c1", courseId: "1A", day: "miercoles", blockId: "h2", subjectId: "sub-ccu", teacherId: "t-len-1" },
+      ],
+    },
+    { courseId: "1A", day: "miercoles", blockId: "h3", subjectId: "sub-ori", teacherId: "t-len-1" }
   );
   assert.ok(
-    sameDayJef.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT" && /días separados/i.test(v.message)),
-    "Should reject scheduling Consejo de curso and Orientación on the same day"
+    recessSplit.some(
+      (v) => v.code === "HOMEROOM_CONSEJO_CONFLICT" && /seguidas/i.test(v.message)
+    ),
+    "Should reject Consejo de curso and Orientación separated by a recess"
+  );
+
+  // Invalid: same day, separated by lunch (h3 + h4)
+  const lunchSplit = validateAssignment(
+    {
+      ...ruleData,
+      entries: [
+        { id: "c1", courseId: "1A", day: "miercoles", blockId: "h3", subjectId: "sub-ccu", teacherId: "t-len-1" },
+      ],
+    },
+    { courseId: "1A", day: "miercoles", blockId: "h4", subjectId: "sub-ori", teacherId: "t-len-1" }
+  );
+  assert.ok(
+    lunchSplit.some(
+      (v) => v.code === "HOMEROOM_CONSEJO_CONFLICT" && /almuerzo/i.test(v.message)
+    ),
+    "Should reject Consejo de curso and Orientación separated by lunch"
+  );
+
+  // Option 2 (valid): different days
+  const differentDayOk = validateAssignment(
+    {
+      ...ruleData,
+      entries: [
+        { id: "c1", courseId: "1A", day: "miercoles", blockId: "h1", subjectId: "sub-ccu", teacherId: "t-len-1" },
+      ],
+    },
+    { courseId: "1A", day: "jueves", blockId: "h3", subjectId: "sub-ori", teacherId: "t-len-1" }
+  );
+  assert.equal(
+    differentDayOk.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    false,
+    "Different-day Consejo de curso and Orientación should be allowed"
   );
 });
 
@@ -2205,9 +2289,11 @@ test("diagnoseMissingScheduleHours identifies why hours remain unplaced and retu
       { id: "sub-ccu", name: "Consejo de curso", code: "CCU", planTypes: ["jefatura" as const], jefaturaKind: "consejo_curso" as const, accentColor: "#475569" },
       { id: "sub-ori", name: "Orientación", code: "ORI", planTypes: ["jefatura" as const], jefaturaKind: "orientacion" as const, accentColor: "#64748B" },
       { id: "sub-mus", name: "Música", code: "MUS", planTypes: ["plan_general" as const], accentColor: "#7C3AED" },
+      { id: "sub-his", name: "Historia", code: "HIS", planTypes: ["plan_general" as const], accentColor: "#B45309" },
     ],
     teachers: [
       { id: "t-jefe", name: "Prof. Jefe", email: "j@test.cl", role: "asignatura" as const, subjectIds: ["sub-ccu", "sub-ori"], courseIds: ["1A"], homeroomCourseId: "1A", chronologicalHours: 44, maxWeeklyBlocks: 20, availability: mondayAvail },
+      { id: "t-his", name: "Prof. Historia", email: "h@test.cl", role: "asignatura" as const, subjectIds: ["sub-his"], courseIds: ["1A"], homeroomCourseId: null, chronologicalHours: 44, maxWeeklyBlocks: 20, availability: mondayAvail },
     ],
     requirements: [
       { courseId: "1A", subjectId: "sub-ccu", weeklyHours: 1, preferredTeacherId: "t-jefe" },
@@ -2215,7 +2301,9 @@ test("diagnoseMissingScheduleHours identifies why hours remain unplaced and retu
       { courseId: "1A", subjectId: "sub-mus", weeklyHours: 1 },
     ],
     entries: [
-      { id: "e-ccu", courseId: "1A", day: "lunes" as const, blockId: "h1", subjectId: "sub-ccu", teacherId: "t-jefe" },
+      // h1 occupied by Historia, h2 occupied by Consejo de curso => remaining h3/h4 are after recess!
+      { id: "e-his", courseId: "1A", day: "lunes" as const, blockId: "h1", subjectId: "sub-his", teacherId: "t-his" },
+      { id: "e-ccu", courseId: "1A", day: "lunes" as const, blockId: "h2", subjectId: "sub-ccu", teacherId: "t-jefe" },
     ],
   };
 
@@ -2223,7 +2311,7 @@ test("diagnoseMissingScheduleHours identifies why hours remain unplaced and retu
   const oriDiag = diag.find((d) => d.subjectId === "sub-ori");
   assert.ok(oriDiag, "Expected Orientación diagnostic");
   assert.equal(oriDiag.missingHours, 1);
-  assert.ok(oriDiag.reasons.some((r) => /jefatura|días separados/i.test(r)));
+  assert.ok(oriDiag.reasons.some((r) => /jefatura|seguidas|días separados/i.test(r)));
   assert.ok(oriDiag.suggestions.length > 0);
 
   const musDiag = diag.find((d) => d.subjectId === "sub-mus");

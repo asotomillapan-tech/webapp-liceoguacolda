@@ -1101,28 +1101,49 @@ export function validateAssignment(
     }
   }
 
-  // Rule 5b: Consejo de curso and Orientación must be scheduled on separate days for the same course
+  // Rule 5b: Consejo de curso and Orientación must either be scheduled
+  // consecutively on the same day (without recess or lunch in between) for
+  // 1º and 2º Medio, OR on separate days.
   if (course && subject && isJefaturaSubject(subject)) {
-    const otherJefaturaToday = otherEntries.find((e) => {
+    const otherJefaturaToday = otherEntries.filter((e) => {
       if (e.courseId !== course.id || e.day !== candidate.day) return false;
       if (e.subjectId === candidate.subjectId) return false;
       const entrySubj = data.subjects.find((s) => s.id === e.subjectId);
       return isJefaturaSubject(entrySubj);
     });
-    if (otherJefaturaToday) {
+    if (otherJefaturaToday.length > 0) {
+      const otherEntry = otherJefaturaToday[0];
       const otherSubj = data.subjects.find(
-        (s) => s.id === otherJefaturaToday.subjectId
+        (s) => s.id === otherEntry.subjectId
       );
-      violations.push({
-        code: "HOMEROOM_CONSEJO_CONFLICT",
-        severity: "error",
-        message: `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} deben quedar en días separados para ${course.name}.`,
-        entryId: candidate.id,
-        courseId: candidate.courseId,
-        day: candidate.day,
-        blockId: candidate.blockId,
-        teacherId: candidate.teacherId,
-      });
+      const allowsAdjacentPair = course.grade === 1 || course.grade === 2;
+      const isValidAdjacentPair =
+        allowsAdjacentPair &&
+        otherJefaturaToday.length === 1 &&
+        Boolean(
+          data.blocks &&
+            data.blocks.length > 0 &&
+            areBlocksConsecutiveOnDay(
+              data.blocks,
+              candidate.day,
+              [otherEntry.blockId, candidate.blockId],
+              { breakOnRecess: true }
+            )
+        );
+      if (!isValidAdjacentPair) {
+        violations.push({
+          code: "HOMEROOM_CONSEJO_CONFLICT",
+          severity: "error",
+          message: allowsAdjacentPair
+            ? `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} deben quedar seguidas (sin recreo ni almuerzo en medio) o en días separados para ${course.name}.`
+            : `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} deben quedar en días separados para ${course.name}.`,
+          entryId: candidate.id,
+          courseId: candidate.courseId,
+          day: candidate.day,
+          blockId: candidate.blockId,
+          teacherId: candidate.teacherId,
+        });
+      }
     }
   }
 
@@ -2291,7 +2312,7 @@ export function diagnoseMissingScheduleHours(
           );
           if (!recommendedFix) {
             suggestions.push(
-              "Usa Reorganizar para separar en días distintos Consejo de curso, Orientación y las clases regulares del Profesor Jefe."
+              "Usa Reorganizar para dejar Consejo de curso y Orientación seguidas (sin recreo ni almuerzo en medio) o en días separados de las clases regulares del Profesor Jefe."
             );
           }
           break;
