@@ -1101,6 +1101,31 @@ export function validateAssignment(
     }
   }
 
+  // Rule 5b: Consejo de curso and Orientación must be scheduled on separate days for the same course
+  if (course && subject && isJefaturaSubject(subject)) {
+    const otherJefaturaToday = otherEntries.find((e) => {
+      if (e.courseId !== course.id || e.day !== candidate.day) return false;
+      if (e.subjectId === candidate.subjectId) return false;
+      const entrySubj = data.subjects.find((s) => s.id === e.subjectId);
+      return isJefaturaSubject(entrySubj);
+    });
+    if (otherJefaturaToday) {
+      const otherSubj = data.subjects.find(
+        (s) => s.id === otherJefaturaToday.subjectId
+      );
+      violations.push({
+        code: "HOMEROOM_CONSEJO_CONFLICT",
+        severity: "error",
+        message: `${subject.name} y ${otherSubj?.name ?? "la otra asignatura de jefatura"} deben quedar en días separados para ${course.name}.`,
+        entryId: candidate.id,
+        courseId: candidate.courseId,
+        day: candidate.day,
+        blockId: candidate.blockId,
+        teacherId: candidate.teacherId,
+      });
+    }
+  }
+
   // Rule 7: Specialty workshop exclusivity (all 4 TP specialties) + Gastronomía same-day separation
   const workshopSpec = getSubjectWorkshopSpecialty(subject, course);
   if (workshopSpec) {

@@ -2153,6 +2153,33 @@ test("legacy sub-cco (Consejo de curso/Orientación) migrates cleanly into separ
   assert.equal(regen.entries.find((e) => e.courseId === "1A" && e.subjectId === "sub-ori")?.teacherId, "t-len-1");
   assert.equal(regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ccu")?.teacherId, "t-mat-1");
   assert.equal(regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ori")?.teacherId, "t-mat-1");
+
+  // Consejo de curso and Orientación must always be on separate days
+  assert.notEqual(
+    regen.entries.find((e) => e.courseId === "1A" && e.subjectId === "sub-ccu")?.day,
+    regen.entries.find((e) => e.courseId === "1A" && e.subjectId === "sub-ori")?.day,
+    "1A Consejo de curso and Orientación must be on separate days"
+  );
+  assert.notEqual(
+    regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ccu")?.day,
+    regen.entries.find((e) => e.courseId === "2A" && e.subjectId === "sub-ori")?.day,
+    "2A Consejo de curso and Orientación must be on separate days"
+  );
+
+  // Manual placement on the same day must be rejected with a clear message
+  const sameDayJef = validateAssignment(
+    {
+      ...normalized,
+      entries: [
+        { id: "c1", courseId: "1A", day: "miercoles", blockId: "b1", subjectId: "sub-ccu", teacherId: "t-len-1" },
+      ],
+    },
+    { courseId: "1A", day: "miercoles", blockId: "b2", subjectId: "sub-ori", teacherId: "t-len-1" }
+  );
+  assert.ok(
+    sameDayJef.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT" && /días separados/i.test(v.message)),
+    "Should reject scheduling Consejo de curso and Orientación on the same day"
+  );
 });
 
 
