@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createInitialGuacoldaData } from "../data/seedGuacolda";
 import {
   addCourseToSchoolData,
+  applyMissingHourFix,
   areBlocksConsecutiveOnDay,
   autoGenerateSchedule,
   blockHasCustomDaySchedule,
@@ -2405,3 +2406,136 @@ test("autoGenerateSchedule multi-phase solver respects budgets, preserves locked
   assert.ok((bounded.attempts ?? 0) > 8, `Expected multi-phase retries (>8), got ${bounded.attempts}`);
   assert.ok((bounded.attempts ?? 0) <= 24, `Expected attempts <= 24, got ${bounded.attempts}`);
 });
+
+test("diagnoseMissingScheduleHours produces verified conflict-free one-click fixes and respects teacher capacity", () => {
+  const days = ["lunes", "martes", "miercoles", "jueves", "viernes"] as const;
+  const blocks = [
+    { id: "h1", order: 1, label: "H1", kind: "class" as const, startTime: "08:15", endTime: "08:55", pedagogicalHours: 1 },
+    { id: "h2", order: 2, label: "H2", kind: "class" as const, startTime: "08:55", endTime: "09:35", pedagogicalHours: 1 },
+  ];
+  const fullAvail = Object.fromEntries(days.map((d) => [d, ["h1", "h2"]])) as Record<(typeof days)[number], string[]>;
+  const baseData = {
+    institutionName: "Test School",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks,
+    courses: [
+      { id: "1A", name: "1º Medio A", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+      { id: "1B", name: "1º Medio B", grade: 1 as const, section: "B", specialty: "plan_general" as const, room: "Sala 102" },
+    ],
+    subjects: [
+      { id: "sub-mat", name: "Matemática", code: "MAT", planTypes: ["plan_general" as const], accentColor: "#2563EB" },
+      { id: "sub-len", name: "Lenguaje", code: "LEN", planTypes: ["plan_general" as const], accentColor: "#7C3AED" },
+    ],
+    teachers: [
+      {
+        id: "t-mat",
+        name: "Prof. Mat",
+        email: "m@t.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-mat"],
+        courseIds: ["1A", "1B"],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 30,
+        availability: {
+          lunes: ["h1"],
+          martes: [],
+          miercoles: [],
+          jueves: [],
+          viernes: [],
+        },
+      },
+      {
+        id: "t-len",
+        name: "Prof. Len",
+        email: "l@t.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-len"],
+        courseIds: ["1A", "1B"],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 30,
+        availability: fullAvail,
+      },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-mat", weeklyHours: 1, preferredTeacherId: "t-mat" },
+      { courseId: "1B", subjectId: "sub-mat", weeklyHours: 1, preferredTeacherId: "t-mat" },
+    ],
+    entries: [
+      {
+        id: "ent-1B-lunes-h1",
+        courseId: "1B",
+        day: "lunes" as const,
+        blockId: "h1",
+        subjectId: "sub-mat",
+        teacherId: "t-mat",
+        supportTeacherId: null,
+        room: "Sala 102",
+      },
+    ],
+  };
+
+  // Case 1: t-mat is only available Monday h1 (occupied in 1B). Safe availability unlock must apply with 0 errors.
+  const diags1 = diagnoseMissingScheduleHours(baseData);
+  const mat1A = diags1.find((d) => d.courseId === "1A" && d.subjectId === "sub-mat");
+  assert.ok(mat1A, "Expected missing hour diagnosis for 1A Matemática");
+  assert.ok(mat1A.recommendedFix, "Expected a verified conflict-free recommendedFix");
+  assert.equal(mat1A.recommendedFix!.kind, "grant_availability_and_place");
+
+  const after1 = applyMissingHourFix(baseData, mat1A.recommendedFix!);
+  assert.equal(validateFullSchedule(after1).filter((v) => v.severity === "error").length, 0);
+  assert.equal(diagnoseMissingScheduleHours(after1).length, 0);
+
+  // Case 2: t-mat is available Monday h1 & h2, and 1B occupies h1 while 1A has another class at h2 => relocate_and_place resolves clash with 0 errors.
+  const clashData = {
+    ...baseData,
+    teachers: baseData.teachers.map((t) =>
+      t.id === "t-mat"
+        ? { ...t, availability: { lunes: ["h1", "h2"], martes: [], miercoles: [], jueves: [], viernes: [] } }
+        : t
+    ),
+    entries: [
+      ...baseData.entries,
+      {
+        id: "ent-1A-lunes-h2",
+        courseId: "1A",
+        day: "lunes" as const,
+        blockId: "h2",
+        subjectId: "sub-len",
+        teacherId: "t-len",
+        supportTeacherId: null,
+        room: "Sala 101",
+      },
+    ],
+  };
+  const diags2 = diagnoseMissingScheduleHours(clashData);
+  const matClash = diags2.find((d) => d.courseId === "1A" && d.subjectId === "sub-mat");
+  assert.ok(matClash?.recommendedFix, "Expected relocation fix for teacher clash");
+  assert.equal(matClash!.recommendedFix!.kind, "relocate_and_place");
+  const after2 = applyMissingHourFix(clashData, matClash!.recommendedFix!);
+  assert.equal(validateFullSchedule(after2).filter((v) => v.severity === "error").length, 0);
+  assert.equal(diagnoseMissingScheduleHours(after2).length, 0);
+
+  // Case 3: When teacher is already at MINEDUC max capacity, do NOT recommend unlocking availability.
+  const cappedData = {
+    ...baseData,
+    teachers: baseData.teachers.map((t) =>
+      t.id === "t-mat" ? { ...t, chronologicalHours: 1, maxWeeklyBlocks: 1 } : t
+    ),
+  };
+  const diags3 = diagnoseMissingScheduleHours(cappedData);
+  const matCapped = diags3.find((d) => d.courseId === "1A" && d.subjectId === "sub-mat");
+  assert.ok(matCapped);
+  assert.equal(
+    matCapped!.recommendedFix,
+    undefined,
+    "Must not suggest granting availability when teacher would exceed MINEDUC max hours"
+  );
+  assert.ok(
+    matCapped!.suggestions.some((s) => /tope|otro docente/i.test(s)),
+    `Expected capacity-aware suggestion, got: ${matCapped!.suggestions.join(" | ")}`
+  );
+});
+

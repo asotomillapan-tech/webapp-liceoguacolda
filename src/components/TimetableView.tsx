@@ -27,6 +27,7 @@ import {
   isDualDivisionSubject,
 } from "../types/schedule";
 import {
+  MissingHourFixAction,
   diagnoseMissingScheduleHours,
   getClassBlocksForDay,
   getCourseCoverageStats,
@@ -54,6 +55,7 @@ interface TimetableViewProps {
   onDeleteEntry: (entryId: string) => void;
   onAutoGenerate: (mode: "fill" | "rebuild") => void;
   isGenerating?: boolean;
+  onApplyMissingHourFix?: (action: MissingHourFixAction) => void;
   onClearCourse: (courseId: string) => void;
 }
 
@@ -66,6 +68,7 @@ export function TimetableView({
   onDeleteEntry,
   onAutoGenerate,
   isGenerating = false,
+  onApplyMissingHourFix,
   onClearCourse,
 }: TimetableViewProps) {
   const mode = activeView?.mode ?? "administrador";
@@ -160,7 +163,6 @@ export function TimetableView({
     existingEntry?: ScheduleEntry;
   } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [showAllMissingCourses, setShowAllMissingCourses] = useState(false);
   const [expandAllMissing, setExpandAllMissing] = useState(false);
 
   const missingDiagnostics = useMemo(
@@ -168,20 +170,30 @@ export function TimetableView({
     [isAdmin, data]
   );
 
-  const totalMissingHours = useMemo(
-    () => missingDiagnostics.reduce((sum, item) => sum + item.missingHours, 0),
-    [missingDiagnostics]
-  );
-
+  // Strictly show missing hours ONLY for the active course or teacher (never on complete courses)
   const visibleMissingDiagnostics = useMemo(() => {
-    if (showAllMissingCourses || viewMode !== "course" || !selectedCourseId) {
-      return missingDiagnostics;
+    if (viewMode === "course") {
+      if (!selectedCourseId) return [];
+      return missingDiagnostics.filter(
+        (item) => item.courseId === selectedCourseId
+      );
     }
-    const forCourse = missingDiagnostics.filter(
-      (item) => item.courseId === selectedCourseId
+    if (!selectedTeacherId) return [];
+    return missingDiagnostics.filter(
+      (item) =>
+        item.teacherId === selectedTeacherId ||
+        item.secondaryTeacherId === selectedTeacherId
     );
-    return forCourse.length > 0 ? forCourse : missingDiagnostics;
-  }, [missingDiagnostics, showAllMissingCourses, viewMode, selectedCourseId]);
+  }, [missingDiagnostics, viewMode, selectedCourseId, selectedTeacherId]);
+
+  const totalVisibleMissingHours = useMemo(
+    () =>
+      visibleMissingDiagnostics.reduce(
+        (sum, item) => sum + item.missingHours,
+        0
+      ),
+    [visibleMissingDiagnostics]
+  );
 
   const allowedCoursesRef = useRef(allowedCourses);
   allowedCoursesRef.current = allowedCourses;
@@ -907,8 +919,8 @@ export function TimetableView({
         </div>
       )}
 
-      {/* Missing Hours Diagnostic Panel (Admin only) */}
-      {isAdmin && missingDiagnostics.length > 0 && (
+      {/* Missing Hours Diagnostic Panel (Admin only, strictly when active course/teacher has missing hours) */}
+      {isAdmin && visibleMissingDiagnostics.length > 0 && (
         <section
           aria-label="Diagnóstico de horas sin asignar"
           className="rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] p-4 space-y-3"
@@ -918,29 +930,18 @@ export function TimetableView({
               <p className="flex items-center gap-1.5 text-xs font-bold text-[#92400E]">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>
-                  Horas pendientes por asignar ({totalMissingHours} h en{" "}
-                  {missingDiagnostics.length}{" "}
-                  {missingDiagnostics.length === 1 ? "asignatura" : "asignaturas"})
+                  Horas pendientes por asignar ({totalVisibleMissingHours} h en{" "}
+                  {visibleMissingDiagnostics.length}{" "}
+                  {visibleMissingDiagnostics.length === 1
+                    ? "asignatura"
+                    : "asignaturas"}
+                  )
                 </span>
               </p>
               <p className="text-[11px] text-[#78350F]">
-                Motivo por el que no se completó el horario y sugerencias para ubicarlas cumpliendo las reglas actuales.
+                Motivos y sugerencias verificadas que no generan nuevos conflictos de horario.
               </p>
             </div>
-            {viewMode === "course" &&
-              selectedCourseId &&
-              missingDiagnostics.some((d) => d.courseId === selectedCourseId) &&
-              missingDiagnostics.some((d) => d.courseId !== selectedCourseId) && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllMissingCourses((v) => !v)}
-                  className="text-[11px] font-semibold text-[#92400E] hover:underline whitespace-nowrap"
-                >
-                  {showAllMissingCourses
-                    ? "Ver solo este curso"
-                    : `Ver todos (${missingDiagnostics.length})`}
-                </button>
-              )}
           </div>
 
           <div className="space-y-2.5">
@@ -953,7 +954,7 @@ export function TimetableView({
               return (
                 <div
                   key={`${item.courseId}|${item.subjectId}`}
-                  className="rounded-xl bg-white/85 border border-[#FCD34D]/60 p-3 space-y-2"
+                  className="rounded-xl bg-white/90 border border-[#FCD34D]/60 p-3 space-y-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -973,18 +974,36 @@ export function TimetableView({
                         </span>
                       )}
                     </div>
-                    {!isCurrentCourse && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setViewMode("course");
-                          setSelectedCourseId(item.courseId);
-                        }}
-                        className="text-[11px] font-semibold text-[#0E4D64] hover:underline whitespace-nowrap"
-                      >
-                        Ir al curso
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {!isCurrentCourse && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewMode("course");
+                            setSelectedCourseId(item.courseId);
+                          }}
+                          className="text-[11px] font-semibold text-[#0E4D64] hover:underline whitespace-nowrap"
+                        >
+                          Ir al curso
+                        </button>
+                      )}
+                      {item.recommendedFix && onApplyMissingHourFix && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onApplyMissingHourFix(item.recommendedFix!)
+                          }
+                          title={item.recommendedFix.description}
+                          className="inline-flex items-center gap-1.5 min-h-[30px] px-2.5 py-1 rounded-lg bg-[#0E4D64] hover:bg-[#0B3D50] text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+                        >
+                          <CheckCircle2
+                            className="h-3.5 w-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>Aplicar cambio sugerido</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="grid gap-2 sm:grid-cols-2">
@@ -1000,7 +1019,7 @@ export function TimetableView({
                     </div>
                     <div className="space-y-0.5">
                       <p className="text-[10px] font-semibold uppercase tracking-wide text-[#0E4D64]">
-                        Sugerencia
+                        Sugerencia sin conflictos
                       </p>
                       <ul className="space-y-0.5 text-[11px] text-[#1F2937] list-disc pl-4">
                         {item.suggestions.map((tip, idx) => (

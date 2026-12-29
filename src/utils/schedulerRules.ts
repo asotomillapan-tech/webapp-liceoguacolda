@@ -1275,6 +1275,30 @@ export function validateFullSchedule(data: SchoolData): RuleViolation[] {
   return allViolations;
 }
 
+export interface MissingHourFixAction {
+  id: string;
+  label: string;
+  description: string;
+  kind:
+    | "place_entry"
+    | "relocate_and_place"
+    | "swap_and_place"
+    | "grant_availability_and_place"
+    | "assign_course_and_place";
+  courseId: string;
+  subjectId: string;
+  nextEntries: ScheduleEntry[];
+  teacherAvailabilityUpdates?: Array<{
+    teacherId: string;
+    day: DayOfWeek;
+    blockId: string;
+  }>;
+  teacherCourseUpdates?: Array<{
+    teacherId: string;
+    courseId: string;
+  }>;
+}
+
 export interface MissingScheduleHourDiagnosis {
   courseId: string;
   courseName: string;
@@ -1289,13 +1313,73 @@ export interface MissingScheduleHourDiagnosis {
   secondaryTeacherName?: string;
   reasons: string[];
   suggestions: string[];
+  recommendedFix?: MissingHourFixAction;
+}
+
+/**
+ * Applies a verified `MissingHourFixAction` immutably to a `SchoolData` snapshot.
+ * Never mutates bell-schedule blocks or per-day schedules.
+ */
+export function applyMissingHourFix(
+  data: SchoolData,
+  action: MissingHourFixAction
+): SchoolData {
+  let teachers = data.teachers;
+
+  if (
+    (action.teacherAvailabilityUpdates &&
+      action.teacherAvailabilityUpdates.length > 0) ||
+    (action.teacherCourseUpdates && action.teacherCourseUpdates.length > 0)
+  ) {
+    teachers = data.teachers.map((t) => {
+      const availUpdates =
+        action.teacherAvailabilityUpdates?.filter((u) => u.teacherId === t.id) ??
+        [];
+      const courseUpdates =
+        action.teacherCourseUpdates?.filter((u) => u.teacherId === t.id) ?? [];
+      if (availUpdates.length === 0 && courseUpdates.length === 0) return t;
+
+      let nextAvailability = t.availability;
+      if (availUpdates.length > 0) {
+        nextAvailability = { ...t.availability };
+        for (const u of availUpdates) {
+          const existing = nextAvailability[u.day] ?? [];
+          if (!existing.includes(u.blockId)) {
+            nextAvailability[u.day] = [...existing, u.blockId];
+          }
+        }
+      }
+
+      let nextCourseIds = t.courseIds;
+      if (courseUpdates.length > 0) {
+        const set = new Set(t.courseIds);
+        for (const u of courseUpdates) {
+          set.add(u.courseId);
+        }
+        nextCourseIds = Array.from(set);
+      }
+
+      return {
+        ...t,
+        availability: nextAvailability,
+        courseIds: nextCourseIds,
+      };
+    });
+  }
+
+  return {
+    ...data,
+    teachers,
+    entries: action.nextEntries.map((e) => ({ ...e })),
+  };
 }
 
 /**
  * Inspects all unmet course/subject requirements against the current schedule,
- * tests every empty enabled slot with `validateAssignment`, and returns human-readable
- * Spanish explanations of why those hours could not be placed along with concrete
- * suggestions for the administrator.
+ * tests every empty enabled slot with `validateAssignment`, searches for a
+ * verified conflict-free one-click fix (direct placement, single relocation,
+ * 2-step swap, or safe teacher course/availability unlock), and guarantees that
+ * no recommended fix introduces new schedule conflicts.
  */
 export function diagnoseMissingScheduleHours(
   data: SchoolData
@@ -1319,6 +1403,118 @@ export function diagnoseMissingScheduleHours(
   const formatSlot = (day: DayOfWeek, block: TimeBlock): string => {
     const sched = getBlockScheduleForDay(block, day);
     return `${dayLabel(day)} ${sched.startTime}–${sched.endTime}`;
+  };
+
+  const errorSignature = (v: RuleViolation): string =>
+    `${v.code}|${v.courseId ?? ""}|${v.teacherId ?? ""}|${v.day ?? ""}|${v.blockId ?? ""}`;
+
+  const baselineErrors = validateFullSchedule(data).filter(
+    (v) => v.severity === "error"
+  );
+  const baselineErrorCount = baselineErrors.length;
+  const baselineErrorSigs = new Set(baselineErrors.map(errorSignature));
+
+  const verifyFix = (
+    action: MissingHourFixAction,
+    targetCourseId: string,
+    targetSubjectId: string,
+    currentAssignedHours: number,
+    checkTeacherCapacityIds?: string[]
+  ): boolean => {
+    const nextData = applyMissingHourFix(data, action);
+    const nextAssigned = nextData.entries
+      .filter(
+        (e) => e.courseId === targetCourseId && e.subjectId === targetSubjectId
+      )
+      .reduce((sum, e) => sum + (blockHoursMap.get(e.blockId) ?? 2), 0);
+    if (nextAssigned <= currentAssignedHours) return false;
+
+    const nextErrors = validateFullSchedule(nextData).filter(
+      (v) => v.severity === "error"
+    );
+    if (nextErrors.length > baselineErrorCount) return false;
+    for (const err of nextErrors) {
+      if (!baselineErrorSigs.has(errorSignature(err))) return false;
+    }
+
+    if (checkTeacherCapacityIds && checkTeacherCapacityIds.length > 0) {
+      for (const tid of checkTeacherCapacityIds) {
+        const nextTeacher = nextData.teachers.find((t) => t.id === tid);
+        if (!nextTeacher) continue;
+        const maxHours = getMineducMaxPedagogicalHours(
+          typeof nextTeacher.chronologicalHours === "number" &&
+            nextTeacher.chronologicalHours > 0
+            ? nextTeacher.chronologicalHours
+            : deriveChronologicalHoursFromLegacyBlocks(
+                nextTeacher.maxWeeklyBlocks
+              )
+        );
+        const pieExtra =
+          typeof nextTeacher.piePedagogicalHours === "number" &&
+          nextTeacher.piePedagogicalHours > 0
+            ? nextTeacher.piePedagogicalHours
+            : 0;
+        const assigned = getTeacherAssignedPedagogicalHours(
+          nextData.entries,
+          nextData.blocks,
+          tid
+        );
+        if (assigned + pieExtra > maxHours) return false;
+      }
+    }
+
+    return true;
+  };
+
+  const canAddHoursToTeacher = (teacher: Teacher, addedHours: number): boolean => {
+    const maxHours = getMineducMaxPedagogicalHours(
+      typeof teacher.chronologicalHours === "number" &&
+        teacher.chronologicalHours > 0
+        ? teacher.chronologicalHours
+        : deriveChronologicalHoursFromLegacyBlocks(teacher.maxWeeklyBlocks)
+    );
+    const pieExtra =
+      typeof teacher.piePedagogicalHours === "number" &&
+      teacher.piePedagogicalHours > 0
+        ? teacher.piePedagogicalHours
+        : 0;
+    const assigned = getTeacherAssignedPedagogicalHours(
+      data.entries,
+      data.blocks,
+      teacher.id
+    );
+    return assigned + pieExtra + addedHours <= maxHours;
+  };
+
+  const isProtectedForRelocation = (idx: number): boolean => {
+    const entry = data.entries[idx];
+    const subj = subjectMap.get(entry.subjectId);
+    if (subj?.consecutiveHours) return true;
+    if (
+      usesOnlyOneHourBlocks &&
+      data.entries.some(
+        (e, i) =>
+          i !== idx &&
+          e.courseId === entry.courseId &&
+          e.day === entry.day &&
+          e.subjectId === entry.subjectId
+      )
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const findEligibleFreeBlocks = (durationHours: number): TimeBlock[] => {
+    if (durationHours === 1) {
+      const one = classBlocks.filter((b) => b.pedagogicalHours === 1);
+      return one.length > 0 ? one : classBlocks;
+    }
+    if (durationHours === 2) {
+      const two = classBlocks.filter((b) => b.pedagogicalHours === 2);
+      return two.length > 0 ? two : classBlocks;
+    }
+    return classBlocks;
   };
 
   for (const req of data.requirements) {
@@ -1458,42 +1654,7 @@ export function diagnoseMissingScheduleHours(
       0
     );
 
-    if (emptySlots.length === 0) {
-      reasons.push(
-        `${course.name} ya no tiene bloques vacíos disponibles en su jornada semanal.`
-      );
-      suggestions.push(
-        `Revisa las horas exigidas del curso o habilita más bloques en Jornada Escolar para completar las ${missingHours}h faltantes.`
-      );
-      results.push({
-        courseId: course.id,
-        courseName: course.name,
-        subjectId: subject.id,
-        subjectName: subject.name,
-        requiredHours: req.weeklyHours,
-        assignedHours,
-        missingHours,
-        teacherId: teacher.id,
-        teacherName: teacher.name,
-        secondaryTeacherId: secondaryTeacher?.id,
-        secondaryTeacherName: secondaryTeacher?.name,
-        reasons,
-        suggestions,
-      });
-      continue;
-    }
-
-    if (missingHours > totalEmptyHours) {
-      reasons.push(
-        `Faltan ${missingHours}h, pero el curso solo tiene ${totalEmptyHours}h libres en toda la semana.`
-      );
-      suggestions.push(
-        "Ajusta la carga horaria semanal o habilita bloques adicionales en Jornada Escolar."
-      );
-    }
-
-    const room =
-      req.room?.trim() || getDefaultRoomForSubject(subject, course);
+    const room = req.room?.trim() || getDefaultRoomForSubject(subject, course);
     const secondaryRoom = isDual
       ? req.secondaryRoom?.trim() ||
         (room.toLowerCase().includes("música") ||
@@ -1502,9 +1663,32 @@ export function diagnoseMissingScheduleHours(
           : "Sala de Música")
       : undefined;
 
+    const buildEntry = (day: DayOfWeek, blockId: string): ScheduleEntry => ({
+      id: `ent-${course.id}-${day}-${blockId}`,
+      courseId: course.id,
+      day,
+      blockId,
+      subjectId: subject.id,
+      teacherId: teacher.id,
+      ...(secondaryTeacher ? { secondaryTeacherId: secondaryTeacher.id } : {}),
+      supportTeacherId: null,
+      room,
+      ...(secondaryRoom ? { secondaryRoom } : {}),
+    });
+
     const codeCounts = new Map<string, number>();
     const codeSamples = new Map<string, string[]>();
-    const validSlots: string[] = [];
+    const validEmptySlots: Array<{ day: DayOfWeek; block: TimeBlock }> = [];
+    const courseUnlockCandidates: Array<{
+      day: DayOfWeek;
+      block: TimeBlock;
+      updates: Array<{ teacherId: string; courseId: string }>;
+    }> = [];
+    const availUnlockCandidates: Array<{
+      day: DayOfWeek;
+      block: TimeBlock;
+      updates: Array<{ teacherId: string; day: DayOfWeek; blockId: string }>;
+    }> = [];
     let recessSplitSample: string | null = null;
     let homeroomSample: string | null = null;
     let clashDetailSample: string | null = null;
@@ -1520,24 +1704,84 @@ export function diagnoseMissingScheduleHours(
         mismatchedDurationCount++;
         continue;
       }
-      const candidate = {
-        courseId: course.id,
-        day: slot.day,
-        blockId: slot.block.id,
-        subjectId: subject.id,
-        teacherId: teacher.id,
-        ...(secondaryTeacher ? { secondaryTeacherId: secondaryTeacher.id } : {}),
-        room,
-        ...(secondaryRoom ? { secondaryRoom } : {}),
-      };
+      const candidate = buildEntry(slot.day, slot.block.id);
       const errors = validateAssignment(data, candidate).filter(
         (v) => v.severity === "error"
       );
       const slotText = formatSlot(slot.day, slot.block);
       if (errors.length === 0) {
-        validSlots.push(slotText);
+        validEmptySlots.push(slot);
         continue;
       }
+
+      // Track slots blocked SOLELY by teacher course assignment or availability
+      const onlyCourseAssignmentErrors = errors.every(
+        (e) =>
+          e.code === "TEACHER_NOT_ASSIGNED_TO_COURSE" ||
+          e.code === "SECONDARY_TEACHER_NOT_ASSIGNED_TO_COURSE"
+      );
+      if (onlyCourseAssignmentErrors) {
+        const updates: Array<{ teacherId: string; courseId: string }> = [];
+        for (const err of errors) {
+          if (err.code === "TEACHER_NOT_ASSIGNED_TO_COURSE") {
+            updates.push({ teacherId: teacher.id, courseId: course.id });
+          } else if (
+            err.code === "SECONDARY_TEACHER_NOT_ASSIGNED_TO_COURSE" &&
+            secondaryTeacher
+          ) {
+            updates.push({
+              teacherId: secondaryTeacher.id,
+              courseId: course.id,
+            });
+          }
+        }
+        if (updates.length > 0) {
+          courseUnlockCandidates.push({
+            day: slot.day,
+            block: slot.block,
+            updates,
+          });
+        }
+      }
+
+      const onlyAvailabilityErrors = errors.every(
+        (e) =>
+          e.code === "TEACHER_UNAVAILABLE" ||
+          e.code === "SECONDARY_TEACHER_UNAVAILABLE"
+      );
+      if (onlyAvailabilityErrors) {
+        const updates: Array<{
+          teacherId: string;
+          day: DayOfWeek;
+          blockId: string;
+        }> = [];
+        for (const err of errors) {
+          if (err.code === "TEACHER_UNAVAILABLE") {
+            updates.push({
+              teacherId: teacher.id,
+              day: slot.day,
+              blockId: slot.block.id,
+            });
+          } else if (
+            err.code === "SECONDARY_TEACHER_UNAVAILABLE" &&
+            secondaryTeacher
+          ) {
+            updates.push({
+              teacherId: secondaryTeacher.id,
+              day: slot.day,
+              blockId: slot.block.id,
+            });
+          }
+        }
+        if (updates.length > 0) {
+          availUnlockCandidates.push({
+            day: slot.day,
+            block: slot.block,
+            updates,
+          });
+        }
+      }
+
       for (const err of errors) {
         codeCounts.set(err.code, (codeCounts.get(err.code) ?? 0) + 1);
         const list = codeSamples.get(err.code) ?? [];
@@ -1566,9 +1810,365 @@ export function diagnoseMissingScheduleHours(
       }
     }
 
+    // --- Search for a VERIFIED conflict-free one-click fix ---
+    let recommendedFix: MissingHourFixAction | undefined;
+    const isMissingOnlyOneHour =
+      missingHours === 1 || (usesOnlyOneHourBlocks && missingHours > 0);
+    const desiredBlockDuration = isMissingOnlyOneHour
+      ? 1
+      : hasTwoHourBlocks
+        ? 2
+        : 1;
+    const desiredBlocks = findEligibleFreeBlocks(desiredBlockDuration);
+    const isSlotCompatible = (block: TimeBlock) =>
+      !(
+        missingHours === 1 &&
+        !usesOnlyOneHourBlocks &&
+        block.pedagogicalHours >= 2 &&
+        hasTwoHourBlocks
+      );
+
+    // 1. Direct empty slot placement
+    for (const slot of validEmptySlots) {
+      const candidate = buildEntry(slot.day, slot.block.id);
+      const fix: MissingHourFixAction = {
+        id: `fix-place-${course.id}-${subject.id}-${slot.day}-${slot.block.id}`,
+        label: `Ubicar en ${formatSlot(slot.day, slot.block)}`,
+        description: `Ubica ${subject.name} en ${formatSlot(slot.day, slot.block)} sin generar conflictos.`,
+        kind: "place_entry",
+        courseId: course.id,
+        subjectId: subject.id,
+        nextEntries: [...data.entries, candidate],
+      };
+      if (verifyFix(fix, course.id, subject.id, assignedHours)) {
+        recommendedFix = fix;
+        break;
+      }
+    }
+
+    // 2. Relocate a single blocking entry (course blocker or teacher/secondaryTeacher clash)
+    if (!recommendedFix && emptySlots.length > 0 && (!isDual || secondaryTeacher)) {
+      const searchDeadline = Date.now() + 35;
+
+      // 2a. Teacher / secondary teacher blocker sitting on an empty slot of this course
+      outerTeacherFix: for (const slot of emptySlots) {
+        if (Date.now() >= searchDeadline) break;
+        if (!isSlotCompatible(slot.block)) continue;
+        const blockerIdx = data.entries.findIndex(
+          (e) =>
+            e.day === slot.day &&
+            e.blockId === slot.block.id &&
+            (e.teacherId === teacher.id ||
+              e.secondaryTeacherId === teacher.id ||
+              (secondaryTeacher &&
+                (e.teacherId === secondaryTeacher.id ||
+                  e.secondaryTeacherId === secondaryTeacher.id)))
+        );
+        if (blockerIdx === -1 || isProtectedForRelocation(blockerIdx)) continue;
+        const blocker = data.entries[blockerIdx];
+        const blockerSubj = subjectMap.get(blocker.subjectId);
+        const blockerCourse = courseMap.get(blocker.courseId);
+        const withoutBlocker = data.entries.filter((_, i) => i !== blockerIdx);
+        const candidate = buildEntry(slot.day, slot.block.id);
+        if (
+          validateAssignment({ ...data, entries: withoutBlocker }, candidate).some(
+            (v) => v.severity === "error"
+          )
+        ) {
+          continue;
+        }
+        const withCand = [...withoutBlocker, candidate];
+        const blockerDur = blockHoursMap.get(blocker.blockId) ?? 2;
+        const blockerEligible = findEligibleFreeBlocks(blockerDur);
+
+        for (const d of DAYS_OF_WEEK) {
+          for (const altBlock of blockerEligible) {
+            if (!isBlockEnabledOnDay(altBlock, d.id)) continue;
+            if (
+              withCand.some(
+                (e) =>
+                  e.courseId === blocker.courseId &&
+                  e.day === d.id &&
+                  e.blockId === altBlock.id
+              )
+            ) {
+              continue;
+            }
+            const moved: ScheduleEntry = {
+              ...blocker,
+              id: `ent-${blocker.courseId}-${d.id}-${altBlock.id}`,
+              day: d.id,
+              blockId: altBlock.id,
+            };
+            if (
+              validateAssignment({ ...data, entries: withCand }, moved).some(
+                (v) => v.severity === "error"
+              )
+            ) {
+              continue;
+            }
+            const fix: MissingHourFixAction = {
+              id: `fix-treloc-${course.id}-${subject.id}-${blocker.id}-${d.id}-${altBlock.id}`,
+              label: `Mover ${blockerSubj?.name ?? "clase"} (${blockerCourse?.name ?? blocker.courseId}) y ubicar`,
+              description: `Mueve ${blockerSubj?.name ?? "la clase"} de ${blockerCourse?.name ?? blocker.courseId} a ${formatSlot(d.id, altBlock)} y ubica ${subject.name} en ${formatSlot(slot.day, slot.block)} sin conflictos.`,
+              kind: "relocate_and_place",
+              courseId: course.id,
+              subjectId: subject.id,
+              nextEntries: [...withCand, moved],
+            };
+            if (verifyFix(fix, course.id, subject.id, assignedHours)) {
+              recommendedFix = fix;
+              break outerTeacherFix;
+            }
+          }
+        }
+      }
+
+      // 2b. Course blocker occupying a slot in this course
+      if (!recommendedFix) {
+        outerCourseFix: for (const d of DAYS_OF_WEEK) {
+          if (Date.now() >= searchDeadline) break;
+          for (const block of desiredBlocks) {
+            if (!isBlockEnabledOnDay(block, d.id)) continue;
+            const blockerIdx = data.entries.findIndex(
+              (e) =>
+                e.courseId === course.id &&
+                e.day === d.id &&
+                e.blockId === block.id
+            );
+            if (blockerIdx === -1 || isProtectedForRelocation(blockerIdx)) {
+              continue;
+            }
+            const blocker = data.entries[blockerIdx];
+            const blockerSubj = subjectMap.get(blocker.subjectId);
+            const withoutBlocker = data.entries.filter(
+              (_, i) => i !== blockerIdx
+            );
+            const candidate = buildEntry(d.id, block.id);
+            if (
+              validateAssignment(
+                { ...data, entries: withoutBlocker },
+                candidate
+              ).some((v) => v.severity === "error")
+            ) {
+              continue;
+            }
+            const withCand = [...withoutBlocker, candidate];
+            const blockerDur = blockHoursMap.get(blocker.blockId) ?? 2;
+            const blockerEligible = findEligibleFreeBlocks(blockerDur);
+
+            for (const altSlot of emptySlots) {
+              if (!blockerEligible.some((b) => b.id === altSlot.block.id)) {
+                continue;
+              }
+              const moved: ScheduleEntry = {
+                ...blocker,
+                id: `ent-${blocker.courseId}-${altSlot.day}-${altSlot.block.id}`,
+                day: altSlot.day,
+                blockId: altSlot.block.id,
+              };
+              if (
+                validateAssignment({ ...data, entries: withCand }, moved).some(
+                  (v) => v.severity === "error"
+                )
+              ) {
+                continue;
+              }
+              const fix: MissingHourFixAction = {
+                id: `fix-creloc-${course.id}-${subject.id}-${blocker.id}-${altSlot.day}-${altSlot.block.id}`,
+                label: `Mover ${blockerSubj?.name ?? "clase"} y ubicar en ${formatSlot(d.id, block)}`,
+                description: `Mueve ${blockerSubj?.name ?? "la clase"} a ${formatSlot(altSlot.day, altSlot.block)} y ubica ${subject.name} en ${formatSlot(d.id, block)} sin conflictos.`,
+                kind: "relocate_and_place",
+                courseId: course.id,
+                subjectId: subject.id,
+                nextEntries: [...withCand, moved],
+              };
+              if (verifyFix(fix, course.id, subject.id, assignedHours)) {
+                recommendedFix = fix;
+                break outerCourseFix;
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Two-step swap (b1 -> b2's slot, b2 -> free slot, missing -> b1's slot)
+      if (!recommendedFix) {
+        const swapDeadline = Date.now() + 30;
+        outerSwapFix: for (const d of DAYS_OF_WEEK) {
+          if (Date.now() >= swapDeadline) break;
+          for (const block of desiredBlocks) {
+            if (!isBlockEnabledOnDay(block, d.id)) continue;
+            const b1Idx = data.entries.findIndex(
+              (e) =>
+                e.courseId === course.id &&
+                e.day === d.id &&
+                e.blockId === block.id
+            );
+            if (b1Idx === -1 || isProtectedForRelocation(b1Idx)) continue;
+            const b1 = data.entries[b1Idx];
+            const b1Dur = blockHoursMap.get(b1.blockId) ?? 2;
+            const withoutB1 = data.entries.filter((_, i) => i !== b1Idx);
+            const candidate = buildEntry(d.id, block.id);
+            if (
+              validateAssignment(
+                { ...data, entries: withoutB1 },
+                candidate
+              ).some((v) => v.severity === "error")
+            ) {
+              continue;
+            }
+            const withCand = [...withoutB1, candidate];
+
+            for (let b2OrigIdx = 0; b2OrigIdx < data.entries.length; b2OrigIdx++) {
+              if (Date.now() >= swapDeadline) break outerSwapFix;
+              if (b2OrigIdx === b1Idx || isProtectedForRelocation(b2OrigIdx)) {
+                continue;
+              }
+              const b2 = data.entries[b2OrigIdx];
+              const b2Dur = blockHoursMap.get(b2.blockId) ?? 2;
+              if (b2Dur !== b1Dur) continue;
+              const b2InCandIdx = withCand.findIndex((e) => e.id === b2.id);
+              if (b2InCandIdx === -1) continue;
+              const withoutB2 = withCand.filter((_, i) => i !== b2InCandIdx);
+              if (
+                withoutB2.some(
+                  (e) =>
+                    e.courseId === b1.courseId &&
+                    e.day === b2.day &&
+                    e.blockId === b2.blockId
+                )
+              ) {
+                continue;
+              }
+              const movedB1: ScheduleEntry = {
+                ...b1,
+                id: `ent-${b1.courseId}-${b2.day}-${b2.blockId}`,
+                day: b2.day,
+                blockId: b2.blockId,
+              };
+              if (
+                validateAssignment(
+                  { ...data, entries: withoutB2 },
+                  movedB1
+                ).some((v) => v.severity === "error")
+              ) {
+                continue;
+              }
+              const withMovedB1 = [...withoutB2, movedB1];
+              const b2Eligible = findEligibleFreeBlocks(b2Dur);
+
+              for (const freeDay of DAYS_OF_WEEK) {
+                for (const freeBlock of b2Eligible) {
+                  if (!isBlockEnabledOnDay(freeBlock, freeDay.id)) continue;
+                  if (
+                    withMovedB1.some(
+                      (e) =>
+                        e.courseId === b2.courseId &&
+                        e.day === freeDay.id &&
+                        e.blockId === freeBlock.id
+                    )
+                  ) {
+                    continue;
+                  }
+                  const movedB2: ScheduleEntry = {
+                    ...b2,
+                    id: `ent-${b2.courseId}-${freeDay.id}-${freeBlock.id}`,
+                    day: freeDay.id,
+                    blockId: freeBlock.id,
+                  };
+                  if (
+                    validateAssignment(
+                      { ...data, entries: withMovedB1 },
+                      movedB2
+                    ).some((v) => v.severity === "error")
+                  ) {
+                    continue;
+                  }
+                  const b1Subj = subjectMap.get(b1.subjectId);
+                  const b2Subj = subjectMap.get(b2.subjectId);
+                  const fix: MissingHourFixAction = {
+                    id: `fix-swap-${course.id}-${subject.id}-${b1.id}-${b2.id}`,
+                    label: `Reubicar ${b1Subj?.name ?? "clase"} / ${b2Subj?.name ?? "clase"} y ubicar`,
+                    description: `Intercambia ${b1Subj?.name ?? "una clase"} y ${b2Subj?.name ?? "otra clase"} (llevándola a ${formatSlot(freeDay.id, freeBlock)}) para ubicar ${subject.name} en ${formatSlot(d.id, block)} sin conflictos.`,
+                    kind: "swap_and_place",
+                    courseId: course.id,
+                    subjectId: subject.id,
+                    nextEntries: [...withMovedB1, movedB2],
+                  };
+                  if (verifyFix(fix, course.id, subject.id, assignedHours)) {
+                    recommendedFix = fix;
+                    break outerSwapFix;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 4. Safe course assignment unlock (ONLY if no other conflict & within MINEDUC max hours)
+    if (!recommendedFix && courseUnlockCandidates.length > 0) {
+      for (const cand of courseUnlockCandidates) {
+        const capIds = cand.updates.map((u) => u.teacherId);
+        const fix: MissingHourFixAction = {
+          id: `fix-course-${course.id}-${subject.id}-${cand.day}-${cand.block.id}`,
+          label: `Habilitar en ${course.name} y ubicar (${formatSlot(cand.day, cand.block)})`,
+          description: `Habilita al docente en ${course.name} y ubica ${subject.name} en ${formatSlot(cand.day, cand.block)} sin conflictos.`,
+          kind: "assign_course_and_place",
+          courseId: course.id,
+          subjectId: subject.id,
+          nextEntries: [...data.entries, buildEntry(cand.day, cand.block.id)],
+          teacherCourseUpdates: cand.updates,
+        };
+        if (verifyFix(fix, course.id, subject.id, assignedHours, capIds)) {
+          recommendedFix = fix;
+          break;
+        }
+      }
+    }
+
+    // 5. Safe availability unlock (ONLY if no other conflict & within MINEDUC max hours)
+    if (!recommendedFix && availUnlockCandidates.length > 0) {
+      for (const cand of availUnlockCandidates) {
+        const capIds = cand.updates.map((u) => u.teacherId);
+        const fix: MissingHourFixAction = {
+          id: `fix-avail-${course.id}-${subject.id}-${cand.day}-${cand.block.id}`,
+          label: `Habilitar disponibilidad y ubicar (${formatSlot(cand.day, cand.block)})`,
+          description: `Habilita ${formatSlot(cand.day, cand.block)} en la disponibilidad docente y ubica ${subject.name} allí sin conflictos.`,
+          kind: "grant_availability_and_place",
+          courseId: course.id,
+          subjectId: subject.id,
+          nextEntries: [...data.entries, buildEntry(cand.day, cand.block.id)],
+          teacherAvailabilityUpdates: cand.updates,
+        };
+        if (verifyFix(fix, course.id, subject.id, assignedHours, capIds)) {
+          recommendedFix = fix;
+          break;
+        }
+      }
+    }
+
+    if (emptySlots.length === 0) {
+      reasons.push(
+        `${course.name} ya no tiene bloques vacíos disponibles en su jornada semanal.`
+      );
+      suggestions.push(
+        `Revisa las horas exigidas del curso o habilita más bloques en Jornada Escolar para completar las ${missingHours}h faltantes.`
+      );
+    } else if (missingHours > totalEmptyHours) {
+      reasons.push(
+        `Faltan ${missingHours}h, pero el curso solo tiene ${totalEmptyHours}h libres en toda la semana.`
+      );
+      suggestions.push(
+        "Ajusta la carga horaria semanal o habilita bloques adicionales en Jornada Escolar."
+      );
+    }
+
     if (
       missingHours === 1 &&
-      validSlots.length === 0 &&
+      validEmptySlots.length === 0 &&
       mismatchedDurationCount > 0 &&
       mismatchedDurationCount === emptySlots.length
     ) {
@@ -1578,10 +2178,23 @@ export function diagnoseMissingScheduleHours(
           .map((s) => formatSlot(s.day, s.block))
           .join(", ")}) y falta 1 hora suelta.`
       );
-      suggestions.push(
-        "Intercambia una clase de 1 hora o habilita un bloque de 1 hora en Jornada Escolar para completar este saldo impar."
-      );
+      if (!recommendedFix) {
+        suggestions.push(
+          "Intercambia una clase de 1 hora o habilita un bloque de 1 hora en Jornada Escolar para completar este saldo impar."
+        );
+      }
     }
+
+    const teacherCanTakeMore = canAddHoursToTeacher(
+      teacher,
+      Math.min(missingHours, desiredBlockDuration)
+    );
+    const secondaryCanTakeMore = secondaryTeacher
+      ? canAddHoursToTeacher(
+          secondaryTeacher,
+          Math.min(missingHours, desiredBlockDuration)
+        )
+      : true;
 
     const sortedCodes = [...codeCounts.entries()].sort((a, b) => b[1] - a[1]);
     for (const [code, count] of sortedCodes.slice(0, 4)) {
@@ -1593,49 +2206,82 @@ export function diagnoseMissingScheduleHours(
           reasons.push(
             `${teacher.name} no tiene disponibilidad en ${count} bloque(s) libre(s)${slotHint}.`
           );
-          suggestions.push(
-            `Amplía la disponibilidad de ${teacher.name} en Profesores (bloques libres: ${sampleText || "revisa la semana"}).`
-          );
+          if (!recommendedFix) {
+            if (!teacherCanTakeMore) {
+              suggestions.push(
+                `${teacher.name} ya está en su tope de horas lectivas MINEDUC; asigna otro docente con holgura horaria.`
+              );
+            } else if (availUnlockCandidates.some((c) => c.updates.some((u) => u.teacherId === teacher.id))) {
+              suggestions.push(
+                `Amplía la disponibilidad de ${teacher.name} en Profesores solo en bloques libres de otras reglas.`
+              );
+            } else {
+              suggestions.push(
+                `La disponibilidad de ${teacher.name} coincide con otras restricciones; asigna un reemplazo o usa Reorganizar.`
+              );
+            }
+          }
           break;
         case "SECONDARY_TEACHER_UNAVAILABLE":
           reasons.push(
             `${secondaryTeacher?.name ?? "El segundo docente"} no tiene disponibilidad en ${count} bloque(s) libre(s)${slotHint}.`
           );
-          suggestions.push(
-            `Amplía la disponibilidad de ${secondaryTeacher?.name ?? "el segundo docente"} en Profesores.`
-          );
+          if (!recommendedFix) {
+            if (!secondaryCanTakeMore) {
+              suggestions.push(
+                `${secondaryTeacher?.name ?? "El segundo docente"} ya está en su tope de horas lectivas; elige otro docente para la segunda división.`
+              );
+            } else if (
+              secondaryTeacher &&
+              availUnlockCandidates.some((c) =>
+                c.updates.some((u) => u.teacherId === secondaryTeacher.id)
+              )
+            ) {
+              suggestions.push(
+                `Amplía la disponibilidad de ${secondaryTeacher.name} en Profesores en bloques sin otros conflictos.`
+              );
+            }
+          }
           break;
         case "TEACHER_CLASH":
           reasons.push(
             `${teacher.name} ya tiene clases en otro curso en ${count} bloque(s) libre(s)${clashDetailSample ? ` (ej. ${clashDetailSample})` : ""}.`
           );
-          suggestions.push(
-            `Reubica la clase paralela de ${teacher.name} en otro día/hora o asigna otro profesor con disponibilidad.`
-          );
+          if (!recommendedFix) {
+            suggestions.push(
+              `Asigna otro profesor con disponibilidad o usa Reorganizar para liberar una hora de ${teacher.name} sin crear choques.`
+            );
+          }
           break;
         case "SECONDARY_TEACHER_CLASH":
           reasons.push(
             `${secondaryTeacher?.name ?? "El segundo docente"} choca con otro curso en ${count} bloque(s) libre(s)${slotHint}.`
           );
-          suggestions.push(
-            `Reubica la clase paralela de ${secondaryTeacher?.name ?? "el segundo docente"} o elige otro profesor para esa división.`
-          );
+          if (!recommendedFix) {
+            suggestions.push(
+              `Asigna otro docente para la segunda división o usa Reorganizar para evitar choques de ${secondaryTeacher?.name ?? "ese docente"}.`
+            );
+          }
           break;
         case "TEACHER_NOT_ASSIGNED_TO_COURSE":
           reasons.push(
             `${teacher.name} no está habilitado para dictar clases en ${course.name}.`
           );
-          suggestions.push(
-            `Agrega ${course.name} a los cursos asignados de ${teacher.name} en la sección Profesores.`
-          );
+          if (!recommendedFix && teacherCanTakeMore) {
+            suggestions.push(
+              `Agrega ${course.name} a los cursos asignados de ${teacher.name} en Profesores.`
+            );
+          }
           break;
         case "SECONDARY_TEACHER_NOT_ASSIGNED_TO_COURSE":
           reasons.push(
             `${secondaryTeacher?.name ?? "El segundo docente"} no está habilitado para ${course.name}.`
           );
-          suggestions.push(
-            `Agrega ${course.name} a los cursos asignados de ${secondaryTeacher?.name ?? "ese docente"} en Profesores.`
-          );
+          if (!recommendedFix && secondaryCanTakeMore) {
+            suggestions.push(
+              `Agrega ${course.name} a los cursos asignados de ${secondaryTeacher?.name ?? "ese docente"} en Profesores.`
+            );
+          }
           break;
         case "HOMEROOM_CONSEJO_CONFLICT":
           reasons.push(
@@ -1643,9 +2289,11 @@ export function diagnoseMissingScheduleHours(
               ? `Regla de jefatura en ${homeroomSample}`
               : `Regla de jefatura: coincide con Consejo de curso, Orientación o la asignatura del Profesor Jefe en ${count} bloque(s)${slotHint}.`
           );
-          suggestions.push(
-            "Deja días separados para Consejo de curso, Orientación y las clases regulares del Profesor Jefe moviendo alguna de ellas a otro día disponible."
-          );
+          if (!recommendedFix) {
+            suggestions.push(
+              "Usa Reorganizar para separar en días distintos Consejo de curso, Orientación y las clases regulares del Profesor Jefe."
+            );
+          }
           break;
         case "SAME_SUBJECT_SAME_DAY":
           reasons.push(
@@ -1653,28 +2301,34 @@ export function diagnoseMissingScheduleHours(
               ? `No se pudo agrupar sin dividirla por un recreo en ${recessSplitSample}.`
               : `En los bloques libres ya hay clases de ${subject.name} ese día o se supera el máximo de 2 horas seguidas${slotHint}.`
           );
-          suggestions.push(
-            recessSplitSample
-              ? "Intercambia una clase de 1 hora en la mañana/tarde para liberar 2 bloques seguidos antes o después del recreo."
-              : "Mueve una sesión de otra asignatura a otro día para distribuir esta asignatura en días distintos."
-          );
+          if (!recommendedFix) {
+            suggestions.push(
+              recessSplitSample
+                ? "Usa Reorganizar para liberar 2 bloques seguidos antes o después del recreo sin generar conflictos."
+                : "Usa Reorganizar para distribuir esta asignatura en días distintos sin generar conflictos."
+            );
+          }
           break;
         case "CONSECUTIVE_HOURS_SPLIT":
           reasons.push(
             `Requiere bloques consecutivos sin cortes y los espacios libres están separados${slotHint}.`
           );
-          suggestions.push(
-            "Libera un par de bloques contiguos antes o después del recreo/almuerzo intercambiando una clase individual."
-          );
+          if (!recommendedFix) {
+            suggestions.push(
+              "Usa Reorganizar para liberar un par de bloques contiguos antes o después del recreo/almuerzo."
+            );
+          }
           break;
         case "WORKSHOP_CLASH":
         case "GASTRONOMIA_WORKSHOP_SAME_DAY":
           reasons.push(
             `Choque en el taller de especialidad con otro curso en ${count} bloque(s)${slotHint}.`
           );
-          suggestions.push(
-            "Reubica el taller práctico del otro curso a un día/bloque distinto para liberar el taller."
-          );
+          if (!recommendedFix) {
+            suggestions.push(
+              "Usa Reorganizar para mover el taller práctico del otro curso a un día/bloque libre."
+            );
+          }
           break;
         case "DUAL_DIVISION_SAME_TEACHER":
         case "DUAL_DIVISION_SAME_ROOM":
@@ -1699,19 +2353,26 @@ export function diagnoseMissingScheduleHours(
       }
     }
 
-    if (validSlots.length > 0) {
-      reasons.unshift(
-        `Hay ${validSlots.length} bloque(s) libre(s) válido(s) ahora mismo (ej. ${validSlots.slice(0, 2).join(", ")}).`
-      );
-      suggestions.unshift(
-        `Haz clic en "${course.name}" y ubica la hora en ${validSlots[0]} o presiona Completar.`
-      );
+    if (recommendedFix) {
+      if (recommendedFix.kind === "place_entry") {
+        reasons.unshift(
+          `Hay ${validEmptySlots.length} bloque(s) libre(s) válido(s) ahora mismo (ej. ${validEmptySlots
+            .slice(0, 2)
+            .map((s) => formatSlot(s.day, s.block))
+            .join(", ")}).`
+        );
+      }
+      suggestions.unshift(recommendedFix.description);
     } else if (reasons.length === 0) {
       reasons.push(
         "No se encontró un bloque disponible que cumpla todas las reglas simultáneamente."
       );
       suggestions.push(
-        "Revisa disponibilidad docente y carga por día o ajusta manualmente una clase en la grilla."
+        "Usa Reorganizar o revisa la disponibilidad docente para abrir una combinación libre de conflictos."
+      );
+    } else if (suggestions.length === 0) {
+      suggestions.push(
+        "No existe un cambio simple sin conflictos en este estado; usa Reorganizar o revisa la carga horaria del docente."
       );
     }
 
@@ -1729,6 +2390,7 @@ export function diagnoseMissingScheduleHours(
       secondaryTeacherName: secondaryTeacher?.name,
       reasons: Array.from(new Set(reasons)),
       suggestions: Array.from(new Set(suggestions)),
+      ...(recommendedFix ? { recommendedFix } : {}),
     });
   }
 

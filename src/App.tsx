@@ -81,7 +81,9 @@ import {
 import { markNotificationReadApi } from "./utils/api";
 import { getLocalChileTodayIso } from "./utils/attendanceRules";
 import {
+  MissingHourFixAction,
   addCourseToSchoolData,
+  applyMissingHourFix,
   autoGenerateSchedule,
   deleteCourseFromSchoolData,
   getClassBlocksForDay,
@@ -1154,6 +1156,45 @@ export default function App() {
     }, 20);
   };
 
+  const handleApplyMissingHourFix = (action: MissingHourFixAction) => {
+    const errorSignature = (v: {
+      code: string;
+      courseId?: string;
+      teacherId?: string;
+      day?: string;
+      blockId?: string;
+    }) =>
+      `${v.code}|${v.courseId ?? ""}|${v.teacherId ?? ""}|${v.day ?? ""}|${v.blockId ?? ""}`;
+
+    let applied = false;
+    setData((prev) => {
+      const baselineErrors = validateFullSchedule(prev).filter(
+        (v) => v.severity === "error"
+      );
+      const baselineSigs = new Set(baselineErrors.map(errorSignature));
+      const nextData = applyMissingHourFix(prev, action);
+      const nextErrors = validateFullSchedule(nextData).filter(
+        (v) => v.severity === "error"
+      );
+      if (nextErrors.length > baselineErrors.length) {
+        return prev;
+      }
+      if (nextErrors.some((err) => !baselineSigs.has(errorSignature(err)))) {
+        return prev;
+      }
+      applied = true;
+      return nextData;
+    });
+
+    if (applied) {
+      showNotice(`Cambio aplicado sin conflictos: ${action.description}`);
+    } else {
+      showNotice(
+        "El horario cambió y esta sugerencia generaría un conflicto. Revisa la nueva sugerencia actualizada."
+      );
+    }
+  };
+
   const handleClearCourse = (courseId: string) => {
     const course = dataRef.current.courses.find((c) => c.id === courseId);
     setData((prev) => ({
@@ -1802,6 +1843,7 @@ export default function App() {
                     onDeleteEntry={handleDeleteEntry}
                     onAutoGenerate={handleAutoGenerate}
                     isGenerating={isGeneratingSchedule}
+                    onApplyMissingHourFix={handleApplyMissingHourFix}
                     onClearCourse={handleClearCourse}
                   />
                 }
