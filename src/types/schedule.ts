@@ -121,6 +121,37 @@ export interface Subject {
   usesSpecialtyWorkshop?: boolean;
   consecutiveHours?: boolean;
   preferAfternoon?: boolean;
+  isDualDivision?: boolean;
+  divisionLabels?: [string, string];
+}
+
+export const DEFAULT_DUAL_DIVISION_LABELS: [string, string] = [
+  "Artes Visuales",
+  "Música",
+];
+
+export function isDualDivisionSubject(
+  subject: Pick<Subject, "id" | "code" | "isDualDivision"> | undefined
+): boolean {
+  if (!subject) return false;
+  if (typeof subject.isDualDivision === "boolean") {
+    return subject.isDualDivision;
+  }
+  return subject.code?.trim().toUpperCase() === "ART" || subject.id === "sub-art";
+}
+
+export function getSubjectDivisionLabels(
+  subject: Pick<Subject, "divisionLabels"> | undefined
+): [string, string] {
+  if (
+    subject?.divisionLabels &&
+    subject.divisionLabels.length === 2 &&
+    subject.divisionLabels[0]?.trim() &&
+    subject.divisionLabels[1]?.trim()
+  ) {
+    return [subject.divisionLabels[0].trim(), subject.divisionLabels[1].trim()];
+  }
+  return DEFAULT_DUAL_DIVISION_LABELS;
 }
 
 export function getSubjectPlans(
@@ -244,6 +275,7 @@ export interface GradebookData {
   columns: CourseSubjectGradesConfig[];
   grades: GradeRecord[];
   subjectOrderByCourse: Record<string, string[]>;
+  subjectDivisions?: Record<string, Record<string, 0 | 1>>;
 }
 
 export type AttendanceStatus = "P" | "A";
@@ -411,7 +443,10 @@ export interface CourseSubjectRequirement {
   subjectId: string;
   weeklyHours: number;
   preferredTeacherId?: string;
+  secondaryTeacherId?: string;
   supportTeacherId?: string;
+  room?: string;
+  secondaryRoom?: string;
 }
 
 export interface ScheduleEntry {
@@ -421,8 +456,10 @@ export interface ScheduleEntry {
   blockId: string;
   subjectId: string;
   teacherId: string;
+  secondaryTeacherId?: string | null;
   supportTeacherId?: string | null;
   room?: string;
+  secondaryRoom?: string;
 }
 
 export type ViolationCode =
@@ -430,6 +467,11 @@ export type ViolationCode =
   | "TEACHER_UNAVAILABLE"
   | "TEACHER_CLASH"
   | "TEACHER_NOT_ASSIGNED_TO_COURSE"
+  | "SECONDARY_TEACHER_UNAVAILABLE"
+  | "SECONDARY_TEACHER_CLASH"
+  | "SECONDARY_TEACHER_NOT_ASSIGNED_TO_COURSE"
+  | "DUAL_DIVISION_SAME_TEACHER"
+  | "DUAL_DIVISION_SAME_ROOM"
   | "SUPPORT_TEACHER_ROLE"
   | "SUPPORT_TEACHER_UNAVAILABLE"
   | "SUPPORT_TEACHER_CLASH"

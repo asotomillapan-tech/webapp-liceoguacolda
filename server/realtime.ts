@@ -22,6 +22,7 @@ import {
   type StoredSchoolPayload,
   canUserReadCourseAttendance,
   canUserReadGradePair,
+  canUserReadStudentGrade,
   canUserReadSupportCourse,
 } from "./schoolScope.ts";
 
@@ -250,14 +251,22 @@ export function broadcastGradeUpdated(params: {
   };
   for (const client of clients) {
     if (!client.authenticated || !client.user) continue;
-    if (
-      canUserReadGradePair(
-        params.school,
-        client.user,
-        params.courseId,
-        params.subjectId
-      )
-    ) {
+    const allowed =
+      params.action === "set_grade" && params.studentId
+        ? canUserReadStudentGrade(
+            params.school,
+            client.user,
+            params.courseId,
+            params.subjectId,
+            params.studentId
+          )
+        : canUserReadGradePair(
+            params.school,
+            client.user,
+            params.courseId,
+            params.subjectId
+          );
+    if (allowed) {
       safeSend(client.ws, event);
     }
   }

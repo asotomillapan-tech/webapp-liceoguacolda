@@ -15,7 +15,9 @@ import {
   TimeBlock,
   TpSpecialtyType,
   getAllowedSpecialtiesForGrade,
+  getSubjectDivisionLabels,
   getSubjectPlans,
+  isDualDivisionSubject,
   subjectMatchesPlan,
 } from "../types/schedule";
 
@@ -633,6 +635,9 @@ export interface AssignmentCandidate {
   subjectId: string;
   teacherId: string;
   supportTeacherId?: string | null;
+  secondaryTeacherId?: string | null;
+  room?: string;
+  secondaryRoom?: string;
 }
 
 /**
@@ -646,6 +651,17 @@ export interface AssignmentCandidate {
  *    or Consejo de Curso (3º-4º) — and vice versa.
  * 6. Correct jefatura subject for grade (1º-2º vs 3º-4º)
  */
+function entryInvolvesTeacher(
+  entry: Pick<ScheduleEntry, "teacherId" | "supportTeacherId" | "secondaryTeacherId">,
+  teacherId: string
+): boolean {
+  return (
+    entry.teacherId === teacherId ||
+    entry.supportTeacherId === teacherId ||
+    entry.secondaryTeacherId === teacherId
+  );
+}
+
 export function validateAssignment(
   data: Pick<SchoolData, "courses" | "subjects" | "teachers" | "entries"> & {
     blocks?: TimeBlock[];
@@ -705,7 +721,7 @@ export function validateAssignment(
       (e) =>
         e.day === candidate.day &&
         e.blockId === candidate.blockId &&
-        (e.teacherId === teacher.id || e.supportTeacherId === teacher.id)
+        entryInvolvesTeacher(e, teacher.id)
     );
     if (clashEntry) {
       const clashCourse = data.courses.find((c) => c.id === clashEntry.courseId);
@@ -735,12 +751,20 @@ export function validateAssignment(
       });
     }
 
-    // Rule 4: Same subject on the same day -> allowed ONLY if consecutiveHours is enabled and blocks are contiguous
+    // Rule 4: Same subject on the same day
+    // - If consecutiveHours is true: must be contiguous without crossing lunch.
+    // - If school uses ONLY 1-hour blocks: allow up to 2 consecutive 1-hour blocks (no lunch cross) so e.g. 5h -> 2+2+1.
+    // - Otherwise: reject duplicate same teacher + same subject same day.
     const sameSubjectEntriesToday = otherEntries.filter(
       (e) =>
         e.courseId === candidate.courseId &&
         e.day === candidate.day &&
         e.subjectId === candidate.subjectId
+    );
+    const usesOnlyOneHourBlocks = Boolean(
+      data.blocks &&
+        data.blocks.some((b) => b.kind === "class" && b.pedagogicalHours === 1) &&
+        !data.blocks.some((b) => b.kind === "class" && b.pedagogicalHours >= 2)
     );
     if (sameSubjectEntriesToday.length > 0) {
       if (subject?.consecutiveHours) {
@@ -757,6 +781,26 @@ export function validateAssignment(
             code: "CONSECUTIVE_HOURS_SPLIT",
             severity: "error",
             message: `${subject.name} en ${course?.name ?? candidate.courseId} está configurado con horas juntas: sus bloques del mismo día deben quedar consecutivos sin saltos ni cruce de almuerzo.`,
+            entryId: candidate.id,
+            courseId: candidate.courseId,
+            day: candidate.day,
+            blockId: candidate.blockId,
+            teacherId: teacher.id,
+          });
+        }
+      } else if (usesOnlyOneHourBlocks && data.blocks) {
+        const allBlockIds = [
+          ...sameSubjectEntriesToday.map((e) => e.blockId),
+          candidate.blockId,
+        ];
+        if (
+          allBlockIds.length > 2 ||
+          !areBlocksConsecutiveOnDay(data.blocks, candidate.day, allBlockIds)
+        ) {
+          violations.push({
+            code: "SAME_SUBJECT_SAME_DAY",
+            severity: "error",
+            message: `En bloques de 1 hora, ${subject?.name ?? "la asignatura"} solo puede agruparse hasta 2 horas consecutivas el mismo día en ${course?.name ?? candidate.courseId}.`,
             entryId: candidate.id,
             courseId: candidate.courseId,
             day: candidate.day,
@@ -832,8 +876,7 @@ export function validateAssignment(
         (e) =>
           e.day === candidate.day &&
           e.blockId === candidate.blockId &&
-          (e.supportTeacherId === supportTeacher.id ||
-            e.teacherId === supportTeacher.id)
+          entryInvolvesTeacher(e, supportTeacher.id)
       );
       if (supportClash) {
         const clashCourse = data.courses.find(
@@ -850,6 +893,91 @@ export function validateAssignment(
           teacherId: supportTeacher.id,
         });
       }
+    }
+  }
+
+  // Rule 3b: Dual-division second teacher validation (e.g. Artes Visuales + Música)
+  if (candidate.secondaryTeacherId) {
+    const [div1Label, div2Label] = getSubjectDivisionLabels(subject);
+    if (candidate.secondaryTeacherId === candidate.teacherId) {
+      violations.push({
+        code: "DUAL_DIVISION_SAME_TEACHER",
+        severity: "error",
+        message: `${div1Label} y ${div2Label} deben impartirse en simultáneo por dos docentes distintos.`,
+        entryId: candidate.id,
+        courseId: candidate.courseId,
+        day: candidate.day,
+        blockId: candidate.blockId,
+        teacherId: candidate.secondaryTeacherId,
+      });
+    }
+    const secondaryTeacher = data.teachers.find(
+      (t) => t.id === candidate.secondaryTeacherId
+    );
+    if (secondaryTeacher) {
+      if (
+        !isTeacherAvailable(secondaryTeacher, candidate.day, candidate.blockId)
+      ) {
+        violations.push({
+          code: "SECONDARY_TEACHER_UNAVAILABLE",
+          severity: "error",
+          message: `${secondaryTeacher.name} (${div2Label}) no tiene disponibilidad en este día y bloque.`,
+          entryId: candidate.id,
+          courseId: candidate.courseId,
+          day: candidate.day,
+          blockId: candidate.blockId,
+          teacherId: secondaryTeacher.id,
+        });
+      }
+      if (!isTeacherAssignedToCourse(secondaryTeacher, candidate.courseId)) {
+        violations.push({
+          code: "SECONDARY_TEACHER_NOT_ASSIGNED_TO_COURSE",
+          severity: "error",
+          message: `${secondaryTeacher.name} (${div2Label}) no tiene asignado el curso ${course?.name ?? candidate.courseId}.`,
+          entryId: candidate.id,
+          courseId: candidate.courseId,
+          day: candidate.day,
+          blockId: candidate.blockId,
+          teacherId: secondaryTeacher.id,
+        });
+      }
+      const secondaryClash = otherEntries.find(
+        (e) =>
+          e.day === candidate.day &&
+          e.blockId === candidate.blockId &&
+          entryInvolvesTeacher(e, secondaryTeacher.id)
+      );
+      if (secondaryClash) {
+        const clashCourse = data.courses.find(
+          (c) => c.id === secondaryClash.courseId
+        );
+        violations.push({
+          code: "SECONDARY_TEACHER_CLASH",
+          severity: "error",
+          message: `${secondaryTeacher.name} (${div2Label}) ya tiene clase asignada en ${clashCourse?.name ?? secondaryClash.courseId} en este mismo bloque.`,
+          entryId: candidate.id,
+          courseId: candidate.courseId,
+          day: candidate.day,
+          blockId: candidate.blockId,
+          teacherId: secondaryTeacher.id,
+        });
+      }
+    }
+    if (
+      candidate.room &&
+      candidate.secondaryRoom &&
+      candidate.room.trim().toLowerCase() === candidate.secondaryRoom.trim().toLowerCase()
+    ) {
+      violations.push({
+        code: "DUAL_DIVISION_SAME_ROOM",
+        severity: "error",
+        message: `${div1Label} y ${div2Label} deben utilizar espacios distintos en el mismo bloque.`,
+        entryId: candidate.id,
+        courseId: candidate.courseId,
+        day: candidate.day,
+        blockId: candidate.blockId,
+        teacherId: candidate.secondaryTeacherId,
+      });
     }
   }
 
@@ -1267,7 +1395,7 @@ export function getTeacherScheduledBreakMinutes(
 
     for (const entry of entries) {
       if (entry.day !== day) continue;
-      if (entry.teacherId !== teacherId && entry.supportTeacherId !== teacherId) {
+      if (!entryInvolvesTeacher(entry, teacherId)) {
         continue;
       }
       const idx = blockIndexMap.get(entry.blockId);
@@ -1461,7 +1589,7 @@ export function getTeacherAssignedPedagogicalHours(
   const blockHoursMap = new Map(blocks.map((b) => [b.id, b.pedagogicalHours]));
   let total = 0;
   for (const entry of entries) {
-    if (entry.teacherId === teacherId || entry.supportTeacherId === teacherId) {
+    if (entryInvolvesTeacher(entry, teacherId)) {
       total += blockHoursMap.get(entry.blockId) ?? 2;
     }
   }
@@ -1475,7 +1603,7 @@ export function getTeacherAssignedBlocks(
   const result: Array<{ entry: ScheduleEntry; mode: "titular" | "diferencial" }> =
     [];
   for (const entry of entries) {
-    if (entry.teacherId === teacherId) {
+    if (entry.teacherId === teacherId || entry.secondaryTeacherId === teacherId) {
       result.push({ entry, mode: "titular" });
     } else if (entry.supportTeacherId === teacherId) {
       result.push({ entry, mode: "diferencial" });
@@ -1568,6 +1696,8 @@ export function autoGenerateSchedule(
   );
   const oneHourBlocks = classBlocks.filter((b) => b.pedagogicalHours === 1);
   const twoHourBlocks = classBlocks.filter((b) => b.pedagogicalHours === 2);
+  const usesOnlyOneHourBlocks =
+    oneHourBlocks.length > 0 && twoHourBlocks.length === 0;
   const days = DAYS_OF_WEEK.map((d) => d.id);
   const hasAnyConsecutiveTwoHourPair = days.some(
     (d) => getConsecutiveClassBlockPairsForDay(data.blocks, d, 2).length > 0
@@ -1584,11 +1714,13 @@ export function autoGenerateSchedule(
     courseId: string;
     subjectId: string;
     teacherId: string;
+    secondaryTeacherId?: string | null;
     supportTeacherId?: string;
     isJefatura: boolean;
     durationHours: 1 | 2 | 4;
     priority: number;
     room: string;
+    secondaryRoom?: string;
     usesSpecialtyWorkshop: boolean;
     workshopSpecialty: TpSpecialtyType | null;
     preferAfternoon: boolean;
@@ -1687,31 +1819,59 @@ export function autoGenerateSchedule(
         }).length
       : 5;
 
+    const isDual = isDualDivisionSubject(subject);
+    const secondaryTeacherId = isDual ? req.secondaryTeacherId ?? null : null;
+    const secondaryTeacher = secondaryTeacherId
+      ? data.teachers.find((t) => t.id === secondaryTeacherId)
+      : undefined;
     const isJef = isJefaturaSubject(subject);
-    const room = getDefaultRoomForSubject(subject, course);
+    const defaultPrimaryRoom = getDefaultRoomForSubject(subject, course);
+    const room = req.room?.trim() || defaultPrimaryRoom;
+    const secondaryRoom = isDual
+      ? req.secondaryRoom?.trim() ||
+        (room.toLowerCase().includes("música") || room.toLowerCase().includes("musica")
+          ? "Sala de Artes Visuales"
+          : "Sala de Música")
+      : undefined;
     const workshopSpecialty = getSubjectWorkshopSpecialty(subject, course);
     const usesSpecialtyWorkshop = Boolean(workshopSpecialty);
     const preferAfternoon = Boolean(subject.preferAfternoon);
 
+    // Adjust availability estimate for dual-division subjects (both teachers must be free)
+    const effectiveAvailCount =
+      teacher && secondaryTeacher
+        ? days.reduce(
+            (acc, d) =>
+              acc +
+              classBlocks.filter(
+                (blk) =>
+                  isBlockEnabledOnDay(blk, d) &&
+                  isTeacherAvailable(teacher, d, blk.id) &&
+                  isTeacherAvailable(secondaryTeacher, d, blk.id)
+              ).length,
+            0
+          )
+        : availabilityCount;
+
     for (let i = 0; i < fourHourPairs; i++) {
-      // Tier 0: Afternoon specialty workshops (e.g. Gastronomía 4h/6h)
-      // Tier 1: Other 4h consecutive blocks (Enfermería, Adm, Párvulos workshops, etc.)
       const priority =
         preferAfternoon && usesSpecialtyWorkshop
-          ? afternoonPairAvailDays * 10 + availabilityCount * 0.5
+          ? afternoonPairAvailDays * 10 + effectiveAvailCount * 0.5
           : 100 +
             (usesSpecialtyWorkshop ? 0 : 40) +
             anyPairAvailDays * 5 +
-            availabilityCount * 0.5;
+            effectiveAvailCount * 0.5;
       tasks.push({
         courseId: course.id,
         subjectId: subject.id,
         teacherId,
+        secondaryTeacherId,
         supportTeacherId: req.supportTeacherId,
         isJefatura: isJef,
         durationHours: 4,
         priority,
         room,
+        secondaryRoom,
         usesSpecialtyWorkshop,
         workshopSpecialty,
         preferAfternoon,
@@ -1719,28 +1879,30 @@ export function autoGenerateSchedule(
     }
 
     for (let i = 0; i < twoHourSessions; i++) {
-      // Tier 2: Leftover 2h afternoon specialty workshops
-      // Tier 3: Jefatura (2h)
-      // Tier 5: Other 2h workshops (500) then regular 2h subjects (600)
       let priority: number;
       if (isJef) {
-        priority = 300 + availabilityCount;
+        priority = 300 + effectiveAvailCount;
       } else if (preferAfternoon && usesSpecialtyWorkshop) {
-        priority = 200 + afternoonPairAvailDays * 10 + availabilityCount * 0.5;
+        priority = 200 + afternoonPairAvailDays * 10 + effectiveAvailCount * 0.5;
+      } else if (isDual && secondaryTeacherId) {
+        // Place simultaneous dual-teacher pairs early while both teachers have open pairs
+        priority = 420 + effectiveAvailCount * 1.5;
       } else if (usesSpecialtyWorkshop) {
-        priority = 500 + availabilityCount * 2 - req.weeklyHours * 3;
+        priority = 500 + effectiveAvailCount * 2 - req.weeklyHours * 3;
       } else {
-        priority = 600 + availabilityCount * 2 - req.weeklyHours * 3;
+        priority = 600 + effectiveAvailCount * 2 - req.weeklyHours * 3;
       }
       tasks.push({
         courseId: course.id,
         subjectId: subject.id,
         teacherId,
+        secondaryTeacherId,
         supportTeacherId: req.supportTeacherId,
         isJefatura: isJef,
         durationHours: 2,
         priority,
         room,
+        secondaryRoom,
         usesSpecialtyWorkshop,
         workshopSpecialty,
         preferAfternoon,
@@ -1748,7 +1910,6 @@ export function autoGenerateSchedule(
     }
 
     for (let i = 0; i < oneHourSessions; i++) {
-      // Tier 3 (Jefatura 1h) or Tier 4 (1h regular sessions, e.g. Bloque 4)
       const oneHourAvailCount = teacher
         ? days.reduce(
             (acc, d) =>
@@ -1762,16 +1923,20 @@ export function autoGenerateSchedule(
           )
         : 5;
       const priority =
-        (isJef ? 300 : 400) + oneHourAvailCount * 10 + availabilityCount;
+        usesOnlyOneHourBlocks
+          ? (isJef ? 300 : 720) + oneHourAvailCount * 4
+          : (isJef ? 300 : 400) + oneHourAvailCount * 10 + effectiveAvailCount;
       tasks.push({
         courseId: course.id,
         subjectId: subject.id,
         teacherId,
+        secondaryTeacherId,
         supportTeacherId: req.supportTeacherId,
         isJefatura: isJef,
         durationHours: 1,
         priority,
         room,
+        secondaryRoom,
         usesSpecialtyWorkshop,
         workshopSpecialty,
         preferAfternoon,
@@ -1859,16 +2024,34 @@ export function autoGenerateSchedule(
   };
 
   for (const task of tasks) {
-    // Handle 4-hour consecutive pairs
-    if (task.durationHours === 4) {
-      const preferredDays: DayOfWeek[] = [
-        "lunes",
-        "martes",
-        "miercoles",
-        "jueves",
-        "viernes",
-      ];
+    // Handle 4-hour consecutive pairs (2x2h) AND 2-hour consecutive pairs when school uses 1-hour blocks only (2x1h)
+    const isOneHourPairTask =
+      task.durationHours === 2 && usesOnlyOneHourBlocks;
+
+    if (task.durationHours === 4 || isOneHourPairTask) {
+      const pairUnitHours = isOneHourPairTask ? 1 : 2;
+      const preferredDays: DayOfWeek[] = task.isJefatura
+        ? ["miercoles", "jueves", "martes", "viernes", "lunes"]
+        : ["lunes", "martes", "miercoles", "jueves", "viernes"];
       const rankedDays = [...preferredDays].sort((dA, dB) => {
+        // Prefer days that do NOT already have this subject so e.g. 5h spreads as 2 + 2 + 1 across distinct days
+        const sameSubjA = workingEntries.some(
+          (e) =>
+            e.courseId === task.courseId &&
+            e.day === dA &&
+            e.subjectId === task.subjectId
+        )
+          ? 1
+          : 0;
+        const sameSubjB = workingEntries.some(
+          (e) =>
+            e.courseId === task.courseId &&
+            e.day === dB &&
+            e.subjectId === task.subjectId
+        )
+          ? 1
+          : 0;
+        if (sameSubjA !== sameSubjB) return sameSubjA - sameSubjB;
         const countA = workingEntries.filter(
           (e) => e.courseId === task.courseId && e.day === dA
         ).length;
@@ -1880,7 +2063,11 @@ export function autoGenerateSchedule(
 
       const tryPlacePair = (afternoonOnly: boolean): boolean => {
         for (const day of rankedDays) {
-          const pairs = getConsecutiveClassBlockPairsForDay(data.blocks, day, 2);
+          const pairs = getConsecutiveClassBlockPairsForDay(
+            data.blocks,
+            day,
+            pairUnitHours
+          );
           const filteredPairs = afternoonOnly
             ? pairs.filter(
                 ([bA, bB]) =>
@@ -1906,8 +2093,12 @@ export function autoGenerateSchedule(
               blockId: blockA.id,
               subjectId: task.subjectId,
               teacherId: task.teacherId,
+              ...(task.secondaryTeacherId
+                ? { secondaryTeacherId: task.secondaryTeacherId }
+                : {}),
               supportTeacherId: supportA,
               room: task.room,
+              ...(task.secondaryRoom ? { secondaryRoom: task.secondaryRoom } : {}),
             };
             const violA = validateAssignment(
               { ...data, entries: workingEntries },
@@ -1924,8 +2115,12 @@ export function autoGenerateSchedule(
               blockId: blockB.id,
               subjectId: task.subjectId,
               teacherId: task.teacherId,
+              ...(task.secondaryTeacherId
+                ? { secondaryTeacherId: task.secondaryTeacherId }
+                : {}),
               supportTeacherId: supportB,
               room: task.room,
+              ...(task.secondaryRoom ? { secondaryRoom: task.secondaryRoom } : {}),
             };
             const violB = validateAssignment(
               { ...data, entries: withA },
@@ -1945,8 +2140,58 @@ export function autoGenerateSchedule(
       if (!placedPair) {
         placedPair = tryPlacePair(false);
       }
-      if (!placedPair) {
+      if (placedPair) {
+        continue;
+      }
+      if (task.durationHours === 4) {
         unplacedCount += 2;
+        continue;
+      }
+      // For 1-hour-block schools, fall through to place 2 individual 1-hour blocks if no consecutive pair fits
+      const singleFallbackCount = isOneHourPairTask ? 2 : 1;
+      for (let sf = 0; sf < singleFallbackCount; sf++) {
+        let fallbackPlaced = false;
+        for (const day of rankedDays) {
+          for (const block of oneHourBlocks) {
+            if (!isBlockEnabledOnDay(block, day)) continue;
+            if (
+              workingEntries.some(
+                (e) =>
+                  e.courseId === task.courseId &&
+                  e.day === day &&
+                  e.blockId === block.id
+              )
+            ) {
+              continue;
+            }
+            const candidate: ScheduleEntry = {
+              id: `ent-${task.courseId}-${day}-${block.id}`,
+              courseId: task.courseId,
+              day,
+              blockId: block.id,
+              subjectId: task.subjectId,
+              teacherId: task.teacherId,
+              ...(task.secondaryTeacherId
+                ? { secondaryTeacherId: task.secondaryTeacherId }
+                : {}),
+              supportTeacherId: pickSupportTeacherId(task, day, block.id),
+              room: task.room,
+              ...(task.secondaryRoom ? { secondaryRoom: task.secondaryRoom } : {}),
+            };
+            const viol = validateAssignment(
+              { ...data, entries: workingEntries },
+              candidate
+            ).filter((v) => v.severity === "error");
+            if (viol.length === 0) {
+              workingEntries.push(candidate);
+              placedCount++;
+              fallbackPlaced = true;
+              break;
+            }
+          }
+          if (fallbackPlaced) break;
+        }
+        if (!fallbackPlaced) unplacedCount++;
       }
       continue;
     }
@@ -1956,8 +2201,27 @@ export function autoGenerateSchedule(
       ? ["miercoles", "jueves", "martes", "viernes", "lunes"]
       : ["lunes", "martes", "miercoles", "jueves", "viernes"];
 
-    // Balance daily load per course while preferring preferredDays tie-break
+    // Balance daily load per course while preferring days that don't yet have this subject
     const rankedDays = [...preferredDays].sort((dA, dB) => {
+      if (usesOnlyOneHourBlocks) {
+        const sameSubjA = workingEntries.some(
+          (e) =>
+            e.courseId === task.courseId &&
+            e.day === dA &&
+            e.subjectId === task.subjectId
+        )
+          ? 1
+          : 0;
+        const sameSubjB = workingEntries.some(
+          (e) =>
+            e.courseId === task.courseId &&
+            e.day === dB &&
+            e.subjectId === task.subjectId
+        )
+          ? 1
+          : 0;
+        if (sameSubjA !== sameSubjB) return sameSubjA - sameSubjB;
+      }
       const countA = workingEntries.filter(
         (e) => e.courseId === task.courseId && e.day === dA
       ).length;
@@ -1996,8 +2260,12 @@ export function autoGenerateSchedule(
             blockId: block.id,
             subjectId: task.subjectId,
             teacherId: task.teacherId,
+            ...(task.secondaryTeacherId
+              ? { secondaryTeacherId: task.secondaryTeacherId }
+              : {}),
             supportTeacherId: supportId,
             room: task.room,
+            ...(task.secondaryRoom ? { secondaryRoom: task.secondaryRoom } : {}),
           };
 
           const violations = validateAssignment(
@@ -2079,8 +2347,12 @@ export function autoGenerateSchedule(
             blockId: block.id,
             subjectId: task.subjectId,
             teacherId: task.teacherId,
+            ...(task.secondaryTeacherId
+              ? { secondaryTeacherId: task.secondaryTeacherId }
+              : {}),
             supportTeacherId: null,
             room: task.room,
+            ...(task.secondaryRoom ? { secondaryRoom: task.secondaryRoom } : {}),
           };
 
           const candViolations = validateAssignment(

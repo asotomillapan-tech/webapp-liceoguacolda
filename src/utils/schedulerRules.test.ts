@@ -1682,5 +1682,204 @@ test("getTeacherScheduledBreakMinutes honors per-day block order and hasDifferen
   assert.equal(hasDifferentDayBlockOrders(mutated), true);
 });
 
+test("autoGenerateSchedule groups 5h subject into consecutive 2+2+1 pairs when only 1-hour blocks exist", () => {
+  const days = ["lunes", "martes", "miercoles", "jueves", "viernes"] as const;
+  const oneHourBlocks = [
+    { id: "h1", order: 1, label: "H1", kind: "class" as const, startTime: "08:15", endTime: "09:00", pedagogicalHours: 1 },
+    { id: "h2", order: 2, label: "H2", kind: "class" as const, startTime: "09:00", endTime: "09:45", pedagogicalHours: 1 },
+    { id: "h3", order: 3, label: "H3", kind: "class" as const, startTime: "10:00", endTime: "10:45", pedagogicalHours: 1 },
+    { id: "h4", order: 4, label: "H4", kind: "class" as const, startTime: "10:45", endTime: "11:30", pedagogicalHours: 1 },
+  ];
+  const fullAvail = Object.fromEntries(days.map((d) => [d, oneHourBlocks.map((b) => b.id)])) as Record<(typeof days)[number], string[]>;
 
+  const syntheticData = {
+    institutionName: "Test School",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks: oneHourBlocks,
+    courses: [
+      { id: "1A", name: "1ºA", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+    ],
+    subjects: [
+      {
+        id: "sub-mat",
+        name: "Matemática",
+        code: "MAT",
+        planTypes: ["plan_general" as const],
+        accentColor: "#2563EB",
+      },
+    ],
+    teachers: [
+      {
+        id: "t-mat",
+        name: "Prof. Mat",
+        email: "mat@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-mat"],
+        courseIds: ["1A"],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 30,
+        availability: fullAvail,
+      },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-mat", weeklyHours: 5, preferredTeacherId: "t-mat" },
+    ],
+    entries: [],
+  };
 
+  const result = autoGenerateSchedule(syntheticData);
+  const matEntries = result.entries.filter((e) => e.subjectId === "sub-mat");
+  assert.equal(matEntries.length, 5);
+
+  const byDay = new Map<string, string[]>();
+  for (const e of matEntries) {
+    byDay.set(e.day, [...(byDay.get(e.day) ?? []), e.blockId]);
+  }
+  const counts = Array.from(byDay.values())
+    .map((arr) => arr.length)
+    .sort((a, b) => b - a);
+  assert.deepEqual(counts, [2, 2, 1], `Expected 2+2+1 grouping, got ${counts.join("+")}`);
+
+  for (const [day, blockIds] of byDay.entries()) {
+    if (blockIds.length === 2) {
+      assert.equal(
+        areBlocksConsecutiveOnDay(oneHourBlocks, day as (typeof days)[number], blockIds),
+        true,
+        `Expected consecutive 1h pair on ${day}, got ${blockIds.join(",")}`
+      );
+    }
+  }
+});
+
+test("dual-division Artes auto-schedules simultaneously in distinct rooms and rejects same teacher, same room, or secondary teacher clash", () => {
+  const days = ["lunes", "martes", "miercoles", "jueves", "viernes"] as const;
+  const blocks = [
+    { id: "b1", order: 1, label: "B1", kind: "class" as const, startTime: "08:15", endTime: "09:45", pedagogicalHours: 2 },
+    { id: "b2", order: 2, label: "B2", kind: "class" as const, startTime: "10:00", endTime: "11:30", pedagogicalHours: 2 },
+  ];
+  const fullAvail = Object.fromEntries(days.map((d) => [d, ["b1", "b2"]])) as Record<(typeof days)[number], string[]>;
+
+  const artData = {
+    institutionName: "Test School",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks,
+    courses: [
+      { id: "1A", name: "1ºA", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+      { id: "1B", name: "1ºB", grade: 1 as const, section: "B", specialty: "plan_general" as const, room: "Sala 102" },
+    ],
+    subjects: [
+      {
+        id: "sub-art",
+        name: "Artes",
+        code: "ART",
+        planTypes: ["plan_general" as const],
+        accentColor: "#9333EA",
+        isDualDivision: true,
+        divisionLabels: ["Artes Visuales", "Música"] as [string, string],
+      },
+    ],
+    teachers: [
+      {
+        id: "t-vis",
+        name: "Prof. Visuales",
+        email: "vis@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-art"],
+        courseIds: ["1A"],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 20,
+        availability: fullAvail,
+      },
+      {
+        id: "t-mus",
+        name: "Prof. Música",
+        email: "mus@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-art"],
+        courseIds: ["1A", "1B"],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 20,
+        availability: fullAvail,
+      },
+    ],
+    requirements: [
+      {
+        courseId: "1A",
+        subjectId: "sub-art",
+        weeklyHours: 2,
+        preferredTeacherId: "t-vis",
+        secondaryTeacherId: "t-mus",
+        room: "Sala Artes",
+        secondaryRoom: "Sala Música",
+      },
+    ],
+    entries: [],
+  };
+
+  // Auto-generate assigns both teachers and rooms on one simultaneous entry
+  const generated = autoGenerateSchedule(artData);
+  const artEntries = generated.entries.filter((e) => e.subjectId === "sub-art");
+  assert.equal(artEntries.length, 1);
+  assert.equal(artEntries[0].teacherId, "t-vis");
+  assert.equal(artEntries[0].secondaryTeacherId, "t-mus");
+  assert.equal(artEntries[0].room, "Sala Artes");
+  assert.equal(artEntries[0].secondaryRoom, "Sala Música");
+
+  // Same teacher for both divisions -> DUAL_DIVISION_SAME_TEACHER
+  const sameTeacherV = validateAssignment(artData, {
+    courseId: "1A",
+    day: "lunes",
+    blockId: "b1",
+    subjectId: "sub-art",
+    teacherId: "t-vis",
+    secondaryTeacherId: "t-vis",
+    room: "Sala Artes",
+    secondaryRoom: "Sala Música",
+  });
+  assert.ok(sameTeacherV.some((v) => v.code === "DUAL_DIVISION_SAME_TEACHER"));
+
+  // Same room for both divisions -> DUAL_DIVISION_SAME_ROOM
+  const sameRoomV = validateAssignment(artData, {
+    courseId: "1A",
+    day: "lunes",
+    blockId: "b1",
+    subjectId: "sub-art",
+    teacherId: "t-vis",
+    secondaryTeacherId: "t-mus",
+    room: "Sala Artes",
+    secondaryRoom: "Sala Artes",
+  });
+  assert.ok(sameRoomV.some((v) => v.code === "DUAL_DIVISION_SAME_ROOM"));
+
+  // Secondary teacher clash in another course -> SECONDARY_TEACHER_CLASH
+  const clashData = {
+    ...artData,
+    entries: [
+      {
+        id: "other",
+        courseId: "1B",
+        day: "lunes" as const,
+        blockId: "b1",
+        subjectId: "sub-art",
+        teacherId: "t-mus",
+        room: "Sala 102",
+      },
+    ],
+  };
+  const clashV = validateAssignment(clashData, {
+    courseId: "1A",
+    day: "lunes",
+    blockId: "b1",
+    subjectId: "sub-art",
+    teacherId: "t-vis",
+    secondaryTeacherId: "t-mus",
+    room: "Sala Artes",
+    secondaryRoom: "Sala Música",
+  });
+  assert.ok(clashV.some((v) => v.code === "SECONDARY_TEACHER_CLASH"));
+});

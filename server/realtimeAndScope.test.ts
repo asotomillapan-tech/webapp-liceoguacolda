@@ -18,6 +18,7 @@ import type { PublicUser } from "./auth.ts";
 let createApiApp: typeof import("./app.ts").createApiApp;
 let attachRealtimeServer: typeof import("./realtime.ts").attachRealtimeServer;
 let scopeSchoolDataForUser: typeof import("./schoolScope.ts").scopeSchoolDataForUser;
+let getTeacherDivisionForPair: typeof import("./schoolScope.ts").getTeacherDivisionForPair;
 let createUserAccount: typeof import("./auth.ts").createUserAccount;
 let createSessionForUser: typeof import("./auth.ts").createSessionForUser;
 let writeSchoolStateRow: typeof import("./db.ts").writeSchoolStateRow;
@@ -223,6 +224,7 @@ before(async () => {
   createApiApp = appMod.createApiApp;
   attachRealtimeServer = rtMod.attachRealtimeServer;
   scopeSchoolDataForUser = scopeMod.scopeSchoolDataForUser;
+  getTeacherDivisionForPair = scopeMod.getTeacherDivisionForPair;
   createUserAccount = authMod.createUserAccount;
   createSessionForUser = authMod.createSessionForUser;
   writeSchoolStateRow = dbMod.writeSchoolStateRow;
@@ -560,3 +562,155 @@ describe("Real-time WebSocket multi-client sync & strict course isolation", () =
     }
   });
 });
+
+describe("Dual-division Artes authorization and scoping", () => {
+  it("isolates Artes Visuales and Música teachers in scopeSchoolDataForUser and blocks cross-division grade edits", async () => {
+    const dualSchool: StoredSchoolPayload = {
+      blocks: SAMPLE_SCHOOL.blocks,
+      courses: [
+        { id: "c-1a", name: "1º Medio A", grade: 1, section: "A", specialty: "Plan Común", room: "Sala 1" },
+      ],
+      subjects: [
+        { id: "sub-art", name: "Artes", code: "ART", isDualDivision: true, divisionLabels: ["Artes Visuales", "Música"] },
+      ],
+      teachers: [
+        {
+          id: "t-vis",
+          name: "Prof Visuales",
+          email: "vis@liceo.cl",
+          role: "asignatura",
+          systemRole: "docente",
+          subjectIds: ["sub-art"],
+          courseIds: ["c-1a"],
+          homeroomCourseId: null,
+          availability: { lunes: ["b1"], martes: [], miercoles: [], jueves: [], viernes: [] },
+        },
+        {
+          id: "t-mus",
+          name: "Prof Musica",
+          email: "mus@liceo.cl",
+          role: "asignatura",
+          systemRole: "docente",
+          subjectIds: ["sub-art"],
+          courseIds: ["c-1a"],
+          homeroomCourseId: null,
+          availability: { lunes: ["b1"], martes: [], miercoles: [], jueves: [], viernes: [] },
+        },
+      ],
+      requirements: [
+        {
+          courseId: "c-1a",
+          subjectId: "sub-art",
+          weeklyHours: 2,
+          preferredTeacherId: "t-vis",
+          secondaryTeacherId: "t-mus",
+          room: "Sala Artes",
+          secondaryRoom: "Sala Música",
+        },
+      ],
+      entries: [
+        {
+          id: "e-art",
+          courseId: "c-1a",
+          day: "lunes",
+          blockId: "b1",
+          subjectId: "sub-art",
+          teacherId: "t-vis",
+          secondaryTeacherId: "t-mus",
+          room: "Sala Artes",
+          secondaryRoom: "Sala Música",
+        },
+      ],
+      gradebook: {
+        students: [
+          { id: "st-v", courseId: "c-1a", apellidoPaterno: "Visual", nombres: "Uno" },
+          { id: "st-m", courseId: "c-1a", apellidoPaterno: "Musica", nombres: "Dos" },
+        ],
+        columns: [
+          { courseId: "c-1a", subjectId: "sub-art", semesters: { "1": { count: 2, lockedIndices: [] }, "2": { count: 2, lockedIndices: [] } } },
+        ],
+        grades: [
+          { studentId: "st-v", courseId: "c-1a", subjectId: "sub-art", semester: 1, slotIndex: 0, value: 6.2 },
+          { studentId: "st-m", courseId: "c-1a", subjectId: "sub-art", semester: 1, slotIndex: 0, value: 5.4 },
+        ],
+        subjectOrderByCourse: {},
+        subjectDivisions: {
+          "c-1a|sub-art": { "st-v": 0, "st-m": 1 },
+        },
+      },
+    };
+
+    assert.equal(getTeacherDivisionForPair(dualSchool, "t-vis", "c-1a", "sub-art"), 0);
+    assert.equal(getTeacherDivisionForPair(dualSchool, "t-mus", "c-1a", "sub-art"), 1);
+
+    const visUser = makeUser({ id: "u-vis", role: "docente", linkedTeacherId: "t-vis" });
+    const musUser = makeUser({ id: "u-mus", role: "docente", linkedTeacherId: "t-mus" });
+
+    const scopedVis = scopeSchoolDataForUser(dualSchool, visUser);
+    const scopedMus = scopeSchoolDataForUser(dualSchool, musUser);
+
+    assert.deepEqual(scopedVis.entries?.map((e) => e.id), ["e-art"]);
+    assert.deepEqual(scopedMus.entries?.map((e) => e.id), ["e-art"]);
+    assert.deepEqual(scopedVis.gradebook?.grades?.map((g) => g.studentId), ["st-v"]);
+    assert.deepEqual(scopedMus.gradebook?.grades?.map((g) => g.studentId), ["st-m"]);
+    assert.ok(scopedVis.gradebook?.subjectDivisions?.["c-1a|sub-art"]);
+    assert.ok(scopedMus.gradebook?.subjectDivisions?.["c-1a|sub-art"]);
+
+    // HTTP enforcement: write dualSchool, create accounts for t-vis & t-mus, verify 403 on cross-division and 400 on wrong course
+    await writeSchoolStateRow(JSON.stringify(dualSchool), "seed-dual", dualSchool);
+    const visAcc = await createUserAccount({
+      email: "vis-http@liceoguacolda.cl",
+      name: "Prof Visuales",
+      password: "password123",
+      role: "docente",
+      linkedTeacherId: "t-vis",
+    });
+    const visToken = (await createSessionForUser(visAcc.id)).token;
+
+    const okRes = await fetch(`${baseUrl}/api/grades`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${visToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "set_grade",
+        courseId: "c-1a",
+        subjectId: "sub-art",
+        semester: 1,
+        studentId: "st-v",
+        slotIndex: 0,
+        value: 6.8,
+      }),
+    });
+    assert.equal(okRes.status, 200);
+
+    const crossDivRes = await fetch(`${baseUrl}/api/grades`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${visToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "set_grade",
+        courseId: "c-1a",
+        subjectId: "sub-art",
+        semester: 1,
+        studentId: "st-m",
+        slotIndex: 0,
+        value: 4.0,
+      }),
+    });
+    assert.equal(crossDivRes.status, 403);
+
+    const wrongCourseStudentRes = await fetch(`${baseUrl}/api/grades`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${visToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "set_grade",
+        courseId: "c-1a",
+        subjectId: "sub-art",
+        semester: 1,
+        studentId: "st-nonexistent",
+        slotIndex: 0,
+        value: 5.0,
+      }),
+    });
+    assert.equal(wrongCourseStudentRes.status, 400);
+  });
+});
+

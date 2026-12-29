@@ -12,7 +12,6 @@ import {
   Plus,
   RefreshCw,
   Trash2,
-  UserCheck,
 } from "lucide-react";
 import {
   Course,
@@ -24,19 +23,16 @@ import {
   SchoolData,
   TimeBlock,
   ViewSimulationState,
+  getSubjectDivisionLabels,
+  isDualDivisionSubject,
 } from "../types/schedule";
 import {
-  getBlockScheduleForDay,
   getClassBlocksForDay,
   getCourseCoverageStats,
   getHomeroomTeacherForCourse,
-  getSortedBlocks,
-  getSortedBlocksForDay,
-  hasDifferentDayBlockOrders,
   formatMinutesAsHoursMinutes,
   getTeacherMineducHoursBreakdown,
   isBlockEnabledOnDay,
-  isTeacherAvailable,
   validateFullSchedule,
 } from "../utils/schedulerRules";
 import {
@@ -227,14 +223,6 @@ export function TimetableView({
     allowedCourses,
   ]);
 
-  const sortedBlocks = useMemo(
-    () => getSortedBlocks(data.blocks),
-    [data.blocks]
-  );
-  const differentDayOrders = useMemo(
-    () => hasDifferentDayBlockOrders(data.blocks),
-    [data.blocks]
-  );
   const allViolations = useMemo(
     () => violations ?? validateFullSchedule(data),
     [violations, data]
@@ -292,6 +280,7 @@ export function TimetableView({
     for (const entry of data.entries) {
       if (
         entry.teacherId === selectedTeacher.id ||
+        entry.secondaryTeacherId === selectedTeacher.id ||
         entry.supportTeacherId === selectedTeacher.id
       ) {
         map.set(`${entry.day}|${entry.blockId}`, entry);
@@ -354,14 +343,6 @@ export function TimetableView({
         ? DAYS_OF_WEEK.filter((d) => d.id === selectedDay)
         : DAYS_OF_WEEK,
     [granularity, selectedDay]
-  );
-
-  const displayBlocks = useMemo(
-    () =>
-      granularity === "day"
-        ? getSortedBlocksForDay(data.blocks, selectedDay)
-        : sortedBlocks,
-    [granularity, data.blocks, selectedDay, sortedBlocks]
   );
 
   const handleOpenCellEditor = (day: DayOfWeek, block: TimeBlock) => {
@@ -926,399 +907,30 @@ export function TimetableView({
             onSelectClassBlock={(day, block) => handleOpenCellEditor(day, block)}
           />
         </div>
-      ) : (
-      /* Dashed-Line Editorial Timetable Grid (Course View) */
-      <div className="bg-white overflow-hidden space-y-2">
-        {granularity === "week" && differentDayOrders && (
+      ) : viewMode === "course" && selectedCourse ? (
+        <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F6F7F9] border border-black/6 text-[11px] text-[#4B5563]">
             <span>
-              Algunos días tienen distinto orden de bloques o almuerzo (ej. lunes vs martes–viernes).
+              Cronograma ordenado por hora real (Días × Horas) según la jornada guardada de cada día.
             </span>
-            <button
-              type="button"
-              onClick={() => setGranularity("day")}
-              className="font-semibold text-[#A5000E] hover:underline whitespace-nowrap"
-            >
-              Ver secuencia por día
-            </button>
+            <span className="font-mono text-[10px] text-[#6B7280] tabular-nums whitespace-nowrap">
+              {granularity === "week" ? "Lunes a Viernes" : visibleDays[0]?.label}
+            </span>
           </div>
-        )}
-        <div className="overflow-x-auto touch-scroll-x">
-          <table
-            className={`w-full border-collapse ${
-              granularity === "week" ? "min-w-[780px]" : "min-w-full"
-            }`}
-          >
-            <thead>
-              <tr>
-                <th className="sticky left-0 z-10 bg-white w-[88px] sm:w-[100px] px-2 py-3 text-left text-xs font-semibold text-[#9CA3AF]" />
-                {visibleDays.map((day) => (
-                  <th
-                    key={day.id}
-                    className="px-3 py-3 text-center text-sm font-semibold text-[#111318]"
-                  >
-                    {day.label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {displayBlocks.map((block) => {
-                const visibleScheds = visibleDays.map((d) => ({
-                  day: d,
-                  sched: getBlockScheduleForDay(block, d.id),
-                }));
-                const enabledVisible = visibleScheds.filter(
-                  (item) => item.sched.enabled
-                );
-                if (enabledVisible.length === 0) {
-                  return null;
-                }
-
-                const uniformVisibleTime = enabledVisible.every(
-                  (item) =>
-                    item.sched.startTime === enabledVisible[0].sched.startTime &&
-                    item.sched.endTime === enabledVisible[0].sched.endTime
-                );
-                const allVisibleEnabled =
-                  enabledVisible.length === visibleScheds.length;
-
-                if (block.kind !== "class") {
-                  if (uniformVisibleTime && allVisibleEnabled) {
-                    const uniform = enabledVisible[0].sched;
-                    return (
-                      <tr
-                        key={block.id}
-                        className="border-t border-dashed border-black/10"
-                      >
-                        <td className="sticky left-0 z-10 bg-white px-2 py-2.5 align-middle">
-                          <p className="font-mono text-[11px] text-[#9CA3AF] tabular-nums">
-                            {uniform.startTime}
-                          </p>
-                        </td>
-                        <td
-                          colSpan={visibleDays.length}
-                          className="px-2 py-1.5"
-                        >
-                          <div className="rounded-xl bg-diagonal-hatch px-4 py-1.5 flex items-center justify-between text-[11px] font-medium text-[#6B7280]">
-                            <span>
-                              {block.kind === "lunch"
-                                ? "Horario de Almuerzo"
-                                : block.label}
-                            </span>
-                            <span className="font-mono text-[#9CA3AF] tabular-nums">
-                              {uniform.startTime} – {uniform.endTime}
-                            </span>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  }
-
-                  return (
-                    <tr
-                      key={block.id}
-                      className="border-t border-dashed border-black/10"
-                    >
-                      <td className="sticky left-0 z-10 bg-white px-2 py-2 align-middle">
-                        <p className="text-[10px] font-semibold text-[#9CA3AF]">
-                          {block.label}
-                        </p>
-                      </td>
-                      {visibleScheds.map(({ day, sched }) => (
-                        <td
-                          key={`${day.id}-${block.id}`}
-                          className="px-1.5 py-1.5 border-l border-dashed border-black/10"
-                        >
-                          {sched.enabled ? (
-                            <div className="rounded-xl bg-diagonal-hatch px-2.5 py-1.5 flex items-center justify-between gap-1 text-[10px] font-medium text-[#6B7280]">
-                              <span className="truncate">
-                                {block.kind === "lunch"
-                                  ? "Almuerzo"
-                                  : block.label}
-                              </span>
-                              <span className="font-mono text-[#9CA3AF] tabular-nums shrink-0">
-                                {sched.startTime}–{sched.endTime}
-                              </span>
-                            </div>
-                          ) : (
-                            <div className="rounded-xl bg-slate-50 px-2 py-1.5 text-center text-[10px] text-[#9CA3AF]">
-                              Sin pausa
-                            </div>
-                          )}
-                        </td>
-                      ))}
-                    </tr>
-                  );
-                }
-
-                return (
-                  <tr
-                    key={block.id}
-                    className="border-t border-dashed border-black/10"
-                  >
-                    <td className="sticky left-0 z-10 bg-white px-2 py-3 align-top">
-                      {uniformVisibleTime ? (
-                        <>
-                          <p className="font-mono text-xs font-semibold text-[#6B7280] tabular-nums">
-                            {enabledVisible[0].sched.startTime}
-                          </p>
-                          <p className="font-mono text-[10px] text-[#9CA3AF] tabular-nums mt-0.5">
-                            {enabledVisible[0].sched.endTime}
-                          </p>
-                        </>
-                      ) : (
-                        <p className="text-[10px] font-semibold text-amber-800 bg-amber-50 border border-amber-200/80 rounded-md px-1.5 py-0.5 inline-block">
-                          Según día
-                        </p>
-                      )}
-                      <p className="text-[10px] font-medium text-[#9CA3AF] mt-1">
-                        {block.label}
-                      </p>
-                    </td>
-
-                    {visibleScheds.map(({ day, sched: daySched }) => {
-                      if (!daySched.enabled) {
-                        return (
-                          <td
-                            key={`${day.id}-${block.id}`}
-                            className="p-1.5 align-top border-l border-dashed border-black/10"
-                          >
-                            <div className="w-full min-h-[104px] rounded-2xl bg-diagonal-hatch border border-black/[0.04] p-2.5 flex items-center justify-center text-center text-[11px] font-medium text-[#9CA3AF]">
-                              Sin jornada
-                            </div>
-                          </td>
-                        );
-                      }
-
-                      if (viewMode === "course" && selectedCourse) {
-                        const entry = courseEntryMap.get(
-                          `${day.id}|${block.id}`
-                        );
-                        const subject = entry
-                          ? subjectMap.get(entry.subjectId)
-                          : undefined;
-                        const teacher = entry
-                          ? teacherMap.get(entry.teacherId)
-                          : undefined;
-                        const support = entry?.supportTeacherId
-                          ? teacherMap.get(entry.supportTeacherId)
-                          : undefined;
-                        const hasError = entry
-                          ? violationEntryIds.has(entry.id)
-                          : false;
-
-                        return (
-                          <td
-                            key={`${day.id}-${block.id}`}
-                            className="p-1.5 align-top border-l border-dashed border-black/10"
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleOpenCellEditor(day.id, block)
-                              }
-                              aria-label={
-                                entry
-                                  ? `Editar ${subject?.name ?? "clase"} el ${day.label} en ${block.label}`
-                                  : `Asignar clase el ${day.label} en ${block.label}`
-                              }
-                              className={`relative w-full min-h-[104px] text-left rounded-2xl overflow-hidden transition-all flex flex-col justify-between ${
-                                entry
-                                  ? hasError
-                                    ? "bg-[#FDF2F2] pl-4 pr-3 py-2.5 ring-1 ring-[#FCA5A5]"
-                                    : "bg-[#F7F8FA] hover:bg-[#EFF1F5] pl-4 pr-3 py-2.5"
-                                  : "bg-transparent hover:bg-[#F7F8FA] p-3 border border-dashed border-transparent hover:border-black/12 text-[#9CA3AF]"
-                              }`}
-                            >
-                              {entry && subject ? (
-                                <>
-                                  <span
-                                    aria-hidden="true"
-                                    className="absolute left-0 top-2 bottom-2 w-[3.5px] rounded-r-full"
-                                    style={{
-                                      backgroundColor: hasError
-                                        ? "#DC2626"
-                                        : subject.accentColor,
-                                    }}
-                                  />
-
-                                  <div>
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className="font-mono text-[10px] text-[#9CA3AF] tabular-nums">
-                                        {daySched.startTime}–{daySched.endTime}
-                                      </span>
-                                      <span className="font-mono text-[10px] font-semibold text-[#525866]">
-                                        {subject.code}
-                                      </span>
-                                    </div>
-                                    <p className="font-display text-[13px] font-bold text-[#111318] leading-snug mt-1 line-clamp-2">
-                                      {subject.name}
-                                    </p>
-                                  </div>
-
-                                  <div className="mt-2 flex items-center justify-between gap-1.5">
-                                    <p className="text-[11px] text-[#6B7280] truncate">
-                                      {teacher?.name ?? "Sin docente"}
-                                    </p>
-                                    {entry.room && (
-                                      <span className="text-[10px] font-medium text-[#4B5563] shrink-0">
-                                        {entry.room}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {support && (
-                                    <p className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#92400E] truncate">
-                                      <UserCheck
-                                        className="h-3 w-3 shrink-0"
-                                        aria-hidden="true"
-                                      />
-                                      <span className="truncate">
-                                        PIE:{" "}
-                                        {support.name.replace(
-                                          "Prof. Ed. Dif. ",
-                                          ""
-                                        )}
-                                      </span>
-                                    </p>
-                                  )}
-                                </>
-                              ) : (
-                                <div className="m-auto flex flex-col items-center gap-1 text-[#9CA3AF]">
-                                  {!uniformVisibleTime && (
-                                    <span className="font-mono text-[10px] tabular-nums">
-                                      {daySched.startTime}–{daySched.endTime}
-                                    </span>
-                                  )}
-                                  {isAdmin ? (
-                                    <span className="inline-flex items-center gap-1 text-[11px]">
-                                      <Plus
-                                        className="h-3.5 w-3.5"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Asignar</span>
-                                    </span>
-                                  ) : (
-                                    <span className="text-[11px]">—</span>
-                                  )}
-                                </div>
-                              )}
-                            </button>
-                          </td>
-                        );
-                      }
-
-                      // Teacher View
-                      if (selectedTeacher) {
-                        const available = isTeacherAvailable(
-                          selectedTeacher,
-                          day.id,
-                          block.id
-                        );
-                        const entry = teacherEntryMap.get(
-                          `${day.id}|${block.id}`
-                        );
-                        const course = entry
-                          ? courseMap.get(entry.courseId)
-                          : undefined;
-                        const subject = entry
-                          ? subjectMap.get(entry.subjectId)
-                          : undefined;
-                        const isPieMode =
-                          entry?.supportTeacherId === selectedTeacher.id;
-
-                        return (
-                          <td
-                            key={`${day.id}-${block.id}`}
-                            className="p-1.5 align-top border-l border-dashed border-black/10"
-                          >
-                            {entry && course && subject ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleOpenCellEditor(day.id, block)
-                                }
-                                aria-label={`Ver o editar ${course.name} ${subject.name} el ${day.label} en ${block.label}`}
-                                className={`relative w-full min-h-[104px] text-left rounded-2xl overflow-hidden pl-4 pr-3 py-2.5 flex flex-col justify-between transition-colors ${
-                                  isPieMode
-                                    ? "bg-[#FEF3C7]/60 hover:bg-[#FEF3C7]"
-                                    : "bg-[#F7F8FA] hover:bg-[#EFF1F5]"
-                                }`}
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className="absolute left-0 top-2 bottom-2 w-[3.5px] rounded-r-full"
-                                  style={{
-                                    backgroundColor: isPieMode
-                                      ? "#D97706"
-                                      : subject.accentColor,
-                                  }}
-                                />
-                                <div>
-                                  <div className="flex items-center justify-between gap-1">
-                                    <span className="font-mono text-[10px] text-[#9CA3AF] tabular-nums">
-                                      {daySched.startTime}–{daySched.endTime}
-                                    </span>
-                                    <span className="font-mono text-[11px] font-bold text-[#111318]">
-                                      {course.name}
-                                    </span>
-                                  </div>
-                                  <p className="font-display text-[13px] font-bold text-[#111318] leading-snug mt-1 line-clamp-2">
-                                    {subject.name}
-                                  </p>
-                                </div>
-                                <div className="mt-2 flex items-center justify-between gap-1.5">
-                                  <p
-                                    className={`text-[10px] font-semibold ${
-                                      isPieMode
-                                        ? "text-[#92400E]"
-                                        : "text-[#6B7280]"
-                                    }`}
-                                  >
-                                    {isPieMode
-                                      ? "Acompañamiento PIE"
-                                      : "Docente Titular"}
-                                  </p>
-                                  {entry.room && (
-                                    <span className="text-[10px] text-[#4B5563] shrink-0">
-                                      {entry.room}
-                                    </span>
-                                  )}
-                                </div>
-                              </button>
-                            ) : (
-                              <div
-                                className={`w-full min-h-[104px] rounded-2xl p-2.5 flex flex-col items-center justify-center gap-0.5 text-center text-[11px] font-medium ${
-                                  available
-                                    ? "bg-[#DCFCE7]/35 text-[#14532D]"
-                                    : "bg-diagonal-hatch text-[#9CA3AF]"
-                                }`}
-                              >
-                                {!uniformVisibleTime && (
-                                  <span className="font-mono text-[10px] opacity-75 tabular-nums">
-                                    {daySched.startTime}–{daySched.endTime}
-                                  </span>
-                                )}
-                                <span>
-                                  {available ? "Disponible" : "No asiste"}
-                                </span>
-                              </div>
-                            )}
-                          </td>
-                        );
-                      }
-
-                      return <td key={`${day.id}-${block.id}`} />;
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <TeacherHourlyTimeline
+            mode="course"
+            data={data}
+            course={selectedCourse}
+            visibleDays={visibleDays}
+            entryMap={courseEntryMap}
+            subjectMap={subjectMap}
+            teacherMap={teacherMap}
+            violationEntryIds={violationEntryIds}
+            interactive={isAdmin}
+            onSelectClassBlock={(day, block) => handleOpenCellEditor(day, block)}
+          />
         </div>
-      </div>
-      )}
+      ) : null}
 
       {/* Course Curriculum Coverage Breakdown (Admin only) */}
       {isAdmin && viewMode === "course" && selectedCourse && courseCoverage && (
@@ -1357,6 +969,13 @@ export function TimetableView({
                   const teacher = data.teachers.find(
                     (t) => t.id === item.requirement.preferredTeacherId
                   );
+                  const secondaryTeacher = item.requirement.secondaryTeacherId
+                    ? data.teachers.find(
+                        (t) => t.id === item.requirement.secondaryTeacherId
+                      )
+                    : undefined;
+                  const isDual = isDualDivisionSubject(item.subject);
+                  const [div1Label, div2Label] = getSubjectDivisionLabels(item.subject);
                   const support = item.requirement.supportTeacherId
                     ? data.teachers.find(
                         (t) => t.id === item.requirement.supportTeacherId
@@ -1375,7 +994,24 @@ export function TimetableView({
                         {item.subject?.name}
                       </td>
                       <td className="px-4 py-3 text-[#4B5563]">
-                        {teacher?.name ?? "Sin asignar"}
+                        {isDual ? (
+                          <div className="space-y-0.5 text-[11px]">
+                            <p>
+                              <span className="font-semibold text-[#111318]">
+                                {div1Label}:
+                              </span>{" "}
+                              {teacher?.name ?? "Sin asignar"}
+                            </p>
+                            <p>
+                              <span className="font-semibold text-[#111318]">
+                                {div2Label}:
+                              </span>{" "}
+                              {secondaryTeacher?.name ?? "Sin asignar"}
+                            </p>
+                          </div>
+                        ) : (
+                          teacher?.name ?? "Sin asignar"
+                        )}
                       </td>
                       <td className="px-4 py-3 text-[#4B5563]">
                         {support ? (

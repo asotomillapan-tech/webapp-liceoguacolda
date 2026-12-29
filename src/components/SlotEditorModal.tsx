@@ -8,6 +8,8 @@ import {
   ScheduleEntry,
   SchoolData,
   TimeBlock,
+  getSubjectDivisionLabels,
+  isDualDivisionSubject,
   subjectMatchesPlan,
 } from "../types/schedule";
 import {
@@ -104,10 +106,27 @@ export function SlotEditorModal({
   const [teacherId, setTeacherId] = useState<string>(
     existingEntry?.teacherId ?? findDefaultTeacher(initialSubjectId)
   );
+  const findDefaultSecondaryTeacher = (subjId: string): string => {
+    const req = data.requirements.find(
+      (r) => r.courseId === course.id && r.subjectId === subjId
+    );
+    return req?.secondaryTeacherId ?? "";
+  };
+  const [secondaryTeacherId, setSecondaryTeacherId] = useState<string>(
+    existingEntry?.secondaryTeacherId ?? findDefaultSecondaryTeacher(initialSubjectId)
+  );
   const [supportTeacherId, setSupportTeacherId] = useState<string>(
     existingEntry?.supportTeacherId ?? ""
   );
-  const [room, setRoom] = useState<string>(existingEntry?.room ?? course.room);
+  const initialReq = data.requirements.find(
+    (r) => r.courseId === course.id && r.subjectId === initialSubjectId
+  );
+  const [room, setRoom] = useState<string>(
+    existingEntry?.room ?? initialReq?.room ?? course.room
+  );
+  const [secondaryRoom, setSecondaryRoom] = useState<string>(
+    existingEntry?.secondaryRoom ?? initialReq?.secondaryRoom ?? "Sala de Música"
+  );
 
   const handleSubjectChange = (nextSubjectId: string) => {
     setSubjectId(nextSubjectId);
@@ -115,11 +134,12 @@ export function SlotEditorModal({
     if (suggestedTeacher) setTeacherId(suggestedTeacher);
 
     const subj = data.subjects.find((s) => s.id === nextSubjectId);
-    setRoom(getDefaultRoomForSubject(subj, course));
-
     const req = data.requirements.find(
       (r) => r.courseId === course.id && r.subjectId === nextSubjectId
     );
+    setRoom(req?.room ?? getDefaultRoomForSubject(subj, course));
+    setSecondaryTeacherId(req?.secondaryTeacherId ?? "");
+    setSecondaryRoom(req?.secondaryRoom ?? "Sala de Música");
     setSupportTeacherId(req?.supportTeacherId ?? "");
   };
 
@@ -133,6 +153,10 @@ export function SlotEditorModal({
     [data.teachers]
   );
 
+  const selectedSubject = data.subjects.find((s) => s.id === subjectId);
+  const isDualDivision = isDualDivisionSubject(selectedSubject);
+  const [div1Label, div2Label] = getSubjectDivisionLabels(selectedSubject);
+
   const violations = useMemo(() => {
     if (!subjectId || !teacherId) return [];
     return validateAssignment(data, {
@@ -142,24 +166,31 @@ export function SlotEditorModal({
       blockId: block.id,
       subjectId,
       teacherId,
+      secondaryTeacherId: isDualDivision ? secondaryTeacherId || null : null,
       supportTeacherId: supportTeacherId || null,
+      room: room.trim() || course.room,
+      secondaryRoom: isDualDivision ? secondaryRoom.trim() : undefined,
     });
   }, [
     data,
     existingEntry?.id,
     course.id,
+    course.room,
     day,
     block.id,
     subjectId,
     teacherId,
+    secondaryTeacherId,
     supportTeacherId,
+    isDualDivision,
+    room,
+    secondaryRoom,
   ]);
 
   const hardErrors = violations.filter((v) => v.severity === "error");
   const dayLabel = DAYS_OF_WEEK.find((d) => d.id === day)?.label ?? day;
   const daySched = getBlockScheduleForDay(block, day);
   const homeroomTeacher = getHomeroomTeacherForCourse(data.teachers, course.id);
-  const selectedSubject = data.subjects.find((s) => s.id === subjectId);
   const selectedWorkshopSpec = getSubjectWorkshopSpecialty(
     selectedSubject,
     course
@@ -175,8 +206,14 @@ export function SlotEditorModal({
       blockId: block.id,
       subjectId,
       teacherId,
+      ...(isDualDivision && secondaryTeacherId
+        ? { secondaryTeacherId }
+        : { secondaryTeacherId: null }),
       supportTeacherId: supportTeacherId || null,
       room: room.trim() || course.room,
+      ...(isDualDivision && secondaryRoom.trim()
+        ? { secondaryRoom: secondaryRoom.trim() }
+        : {}),
     });
   };
 
@@ -279,7 +316,9 @@ export function SlotEditorModal({
               htmlFor="slot-teacher"
               className="block text-xs font-semibold text-slate-700 mb-1.5"
             >
-              Profesor Titular de Asignatura
+              {isDualDivision
+                ? `Docente División 1 · ${div1Label}`
+                : "Profesor Titular de Asignatura"}
             </label>
             <select
               id="slot-teacher"
@@ -302,6 +341,77 @@ export function SlotEditorModal({
               })}
             </select>
           </div>
+
+          {isDualDivision && (
+            <div className="rounded-lg border border-[#A5000E]/20 bg-[#FDF7F7] p-3.5 space-y-3">
+              <p className="text-[11px] font-semibold text-[#A5000E]">
+                Asignatura en simultáneo: ambas divisiones se dictan el mismo día y hora en espacios distintos.
+              </p>
+              <div>
+                <label
+                  htmlFor="slot-secondary-teacher"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  Docente División 2 · {div2Label}
+                </label>
+                <select
+                  id="slot-secondary-teacher"
+                  value={secondaryTeacherId}
+                  onChange={(e) => setSecondaryTeacherId(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
+                >
+                  <option value="">Sin asignar (2° docente)</option>
+                  {asignaturaTeachers.map((t) => {
+                    const avail = isTeacherAvailable(t, day, block.id);
+                    const teachesSubj = t.subjectIds.includes(subjectId);
+                    const teachesCourse = isTeacherAssignedToCourse(t, course.id);
+                    return (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                        {teachesSubj ? " (Especialidad)" : ""}
+                        {!teachesCourse ? " — Curso no asignado" : ""}
+                        {!avail ? " — No disponible este bloque" : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="slot-room"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Espacio {div1Label}
+                  </label>
+                  <input
+                    id="slot-room"
+                    type="text"
+                    value={room}
+                    onChange={(e) => setRoom(e.target.value)}
+                    placeholder="Ej. Sala de Artes"
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="slot-secondary-room"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Espacio {div2Label}
+                  </label>
+                  <input
+                    id="slot-secondary-room"
+                    type="text"
+                    value={secondaryRoom}
+                    onChange={(e) => setSecondaryRoom(e.target.value)}
+                    placeholder="Ej. Sala de Música"
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
 
           <div>
             <label
@@ -333,22 +443,24 @@ export function SlotEditorModal({
             </select>
           </div>
 
-          <div>
-            <label
-              htmlFor="slot-room"
-              className="block text-xs font-semibold text-slate-700 mb-1.5"
-            >
-              Sala o Taller
-            </label>
-            <input
-              id="slot-room"
-              type="text"
-              value={room}
-              onChange={(e) => setRoom(e.target.value)}
-              placeholder="Ej. Sala 201 o Taller Gastronomía"
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
-            />
-          </div>
+          {!isDualDivision && (
+            <div>
+              <label
+                htmlFor="slot-room"
+                className="block text-xs font-semibold text-slate-700 mb-1.5"
+              >
+                Sala o Taller
+              </label>
+              <input
+                id="slot-room"
+                type="text"
+                value={room}
+                onChange={(e) => setRoom(e.target.value)}
+                placeholder="Ej. Sala 201 o Taller Gastronomía"
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0E4D64] focus:outline-none focus:ring-2 focus:ring-[#0E4D64]/20"
+              />
+            </div>
+          )}
 
           {/* Live Rule Validation Feedback */}
           {hardErrors.length > 0 ? (

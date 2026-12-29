@@ -12,6 +12,7 @@ import {
   Teacher,
   ViewSimulationState,
   getSubjectPlans,
+  isDualDivisionSubject,
   isSpecialtySubject,
 } from "../types/schedule";
 
@@ -642,17 +643,119 @@ export function getTeacherTaughtPairs(
   };
 
   for (const e of data.entries) {
-    if (e.teacherId === teacherId) {
+    if (e.teacherId === teacherId || e.secondaryTeacherId === teacherId) {
       push(e.courseId, e.subjectId);
     }
   }
   for (const r of data.requirements) {
-    if (r.preferredTeacherId === teacherId) {
+    if (r.preferredTeacherId === teacherId || r.secondaryTeacherId === teacherId) {
       push(r.courseId, r.subjectId);
     }
   }
 
   return pairs;
+}
+
+export function makeDivisionPairKey(courseId: string, subjectId: string): string {
+  return `${courseId}|${subjectId}`;
+}
+
+export function getStudentDivision(
+  gradebook: GradebookData | undefined,
+  courseId: string,
+  subjectId: string,
+  studentId: string
+): 0 | 1 | null {
+  const val =
+    gradebook?.subjectDivisions?.[makeDivisionPairKey(courseId, subjectId)]?.[
+      studentId
+    ];
+  return val === 0 || val === 1 ? val : null;
+}
+
+/**
+ * Determines which division a teacher owns for a dual-division subject (e.g., Artes Visuales = 0, Música = 1).
+ * Returns "both" for non-dual subjects or if the teacher is assigned to both slots.
+ */
+export function getTeacherDivisionForSubject(
+  data: SchoolData,
+  teacherId: string,
+  courseId: string,
+  subjectId: string
+): 0 | 1 | "both" | null {
+  const subject = data.subjects.find((s) => s.id === subjectId);
+  if (!isDualDivisionSubject(subject)) {
+    const teaches = getTeacherTaughtPairs(data, teacherId).some(
+      (p) => p.courseId === courseId && p.subjectId === subjectId
+    );
+    return teaches ? "both" : null;
+  }
+
+  let hasPrimary = false;
+  let hasSecondary = false;
+
+  for (const e of data.entries) {
+    if (e.courseId !== courseId || e.subjectId !== subjectId) continue;
+    if (e.teacherId === teacherId) hasPrimary = true;
+    if (e.secondaryTeacherId === teacherId) hasSecondary = true;
+  }
+  for (const r of data.requirements) {
+    if (r.courseId !== courseId || r.subjectId !== subjectId) continue;
+    if (r.preferredTeacherId === teacherId) hasPrimary = true;
+    if (r.secondaryTeacherId === teacherId) hasSecondary = true;
+  }
+
+  if (hasPrimary && hasSecondary) return "both";
+  if (hasPrimary) return 0;
+  if (hasSecondary) return 1;
+  return null;
+}
+
+export function setStudentDivision(
+  gradebook: GradebookData,
+  courseId: string,
+  subjectId: string,
+  studentId: string,
+  division: 0 | 1 | null
+): GradebookData {
+  const key = makeDivisionPairKey(courseId, subjectId);
+  const existingMap = { ...(gradebook.subjectDivisions?.[key] ?? {}) };
+  if (division === null) {
+    delete existingMap[studentId];
+  } else {
+    existingMap[studentId] = division;
+  }
+  const nextDivisions = { ...(gradebook.subjectDivisions ?? {}) };
+  if (Object.keys(existingMap).length === 0) {
+    delete nextDivisions[key];
+  } else {
+    nextDivisions[key] = existingMap;
+  }
+  return {
+    ...gradebook,
+    subjectDivisions: nextDivisions,
+  };
+}
+
+export function splitCourseStudentsEvenly(
+  gradebook: GradebookData,
+  courseId: string,
+  subjectId: string
+): GradebookData {
+  const students = getStudentsForCourse(gradebook, courseId);
+  const key = makeDivisionPairKey(courseId, subjectId);
+  const nextMap: Record<string, 0 | 1> = {};
+  const midpoint = Math.ceil(students.length / 2);
+  students.forEach((student, idx) => {
+    nextMap[student.id] = idx < midpoint ? 0 : 1;
+  });
+  return {
+    ...gradebook,
+    subjectDivisions: {
+      ...(gradebook.subjectDivisions ?? {}),
+      [key]: nextMap,
+    },
+  };
 }
 
 export function canEditCourseSubject(

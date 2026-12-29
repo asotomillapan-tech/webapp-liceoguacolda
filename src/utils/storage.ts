@@ -225,6 +225,15 @@ export function normalizeSchoolData(
           : legacy.planType
             ? [legacy.planType]
             : ["plan_general"];
+      const divisionLabels =
+        Array.isArray(s.divisionLabels) &&
+        s.divisionLabels.length === 2 &&
+        typeof s.divisionLabels[0] === "string" &&
+        typeof s.divisionLabels[1] === "string" &&
+        s.divisionLabels[0].trim() &&
+        s.divisionLabels[1].trim()
+          ? ([s.divisionLabels[0].trim(), s.divisionLabels[1].trim()] as [string, string])
+          : undefined;
       return {
         ...s,
         code: typeof s.code === "string" ? s.code : s.name.slice(0, 4).toUpperCase(),
@@ -233,6 +242,10 @@ export function normalizeSchoolData(
         usesSpecialtyWorkshop: s.usesSpecialtyWorkshop === true ? true : undefined,
         consecutiveHours: s.consecutiveHours === true ? true : undefined,
         preferAfternoon: s.preferAfternoon === true ? true : undefined,
+        ...(typeof s.isDualDivision === "boolean"
+          ? { isDualDivision: s.isDualDivision }
+          : {}),
+        ...(divisionLabels ? { divisionLabels } : {}),
       };
     });
 
@@ -359,7 +372,14 @@ export function normalizeSchoolData(
       subjectId: r.subjectId,
       weeklyHours,
       preferredTeacherId: r.preferredTeacherId,
+      ...(typeof r.secondaryTeacherId === "string" && r.secondaryTeacherId.trim()
+        ? { secondaryTeacherId: r.secondaryTeacherId.trim() }
+        : {}),
       supportTeacherId: r.supportTeacherId,
+      ...(typeof r.room === "string" && r.room.trim() ? { room: r.room.trim() } : {}),
+      ...(typeof r.secondaryRoom === "string" && r.secondaryRoom.trim()
+        ? { secondaryRoom: r.secondaryRoom.trim() }
+        : {}),
     });
   }
 
@@ -472,7 +492,31 @@ export function normalizeSchoolData(
         }
       }
     }
-    normalizedGradebook = { students, columns, grades, subjectOrderByCourse };
+    const subjectDivisions: Record<string, Record<string, 0 | 1>> = {};
+    if (rawGb.subjectDivisions && typeof rawGb.subjectDivisions === "object") {
+      for (const [pairKey, rawMap] of Object.entries(rawGb.subjectDivisions)) {
+        const [cid] = pairKey.split("|");
+        if (!cid || !validCourseIds.has(cid) || !rawMap || typeof rawMap !== "object") {
+          continue;
+        }
+        const cleanMap: Record<string, 0 | 1> = {};
+        for (const [sid, div] of Object.entries(rawMap)) {
+          if (validStudentIds.has(sid) && (div === 0 || div === 1)) {
+            cleanMap[sid] = div;
+          }
+        }
+        if (Object.keys(cleanMap).length > 0) {
+          subjectDivisions[pairKey] = cleanMap;
+        }
+      }
+    }
+    normalizedGradebook = {
+      students,
+      columns,
+      grades,
+      subjectOrderByCourse,
+      ...(Object.keys(subjectDivisions).length > 0 ? { subjectDivisions } : {}),
+    };
   }
 
   return {

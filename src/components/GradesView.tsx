@@ -28,6 +28,8 @@ import {
   Student,
   Subject,
   ViewSimulationState,
+  getSubjectDivisionLabels,
+  isDualDivisionSubject,
   isSpecialtySubject,
 } from "../types/schedule";
 import {
@@ -48,7 +50,9 @@ import {
   getCourseSummaries,
   getGradebook,
   getOrderedSubjectsForCourse,
+  getStudentDivision,
   getStudentsForCourse,
+  getTeacherDivisionForSubject,
   getTeacherTaughtPairs,
   isColumnLocked,
   makeGradeKey,
@@ -99,6 +103,13 @@ interface GradesViewProps {
     courseId: string,
     parsed: Array<{ apellidoPaterno: string; apellidoMaterno: string; nombres: string }>
   ) => void;
+  onSetStudentDivision?: (
+    courseId: string,
+    subjectId: string,
+    studentId: string,
+    division: 0 | 1 | null
+  ) => void;
+  onSplitCourseEvenly?: (courseId: string, subjectId: string) => void;
 }
 
 type GradesTab = "asignatura" | "curso" | "nomina";
@@ -154,6 +165,8 @@ export function GradesView({
   onSaveStudent,
   onDeleteStudent,
   onBulkAddStudents,
+  onSetStudentDivision,
+  onSplitCourseEvenly,
 }: GradesViewProps) {
   const [searchParams] = useSearchParams();
   const isAdmin = activeView.mode === "administrador";
@@ -212,6 +225,7 @@ export function GradesView({
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [gradeError, setGradeError] = useState<string | null>(null);
   const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null);
+  const [divisionFilter, setDivisionFilter] = useState<"all" | "0" | "1" | "unassigned">("all");
 
   // Sync URL params if navigated from Config -> Vista shortcuts
   useEffect(() => {
@@ -291,10 +305,77 @@ export function GradesView({
   const gradebook = useMemo(() => getGradebook(data), [data]);
   const lookup = useMemo(() => buildGradeLookup(gradebook), [gradebook]);
 
-  const courseStudents = useMemo(
+  const isDualSubject = Boolean(effectiveSubject && isDualDivisionSubject(effectiveSubject));
+  const [div1Label, div2Label] = useMemo(
+    () => getSubjectDivisionLabels(effectiveSubject ?? undefined),
+    [effectiveSubject]
+  );
+
+  const teacherDivision = useMemo<0 | 1 | "both" | null>(() => {
+    if (isAdmin) return "both";
+    if (!activeTeacher || !effectiveCourse || !effectiveSubject) return null;
+    return getTeacherDivisionForSubject(
+      data,
+      activeTeacher.id,
+      effectiveCourse.id,
+      effectiveSubject.id
+    );
+  }, [isAdmin, activeTeacher, data, effectiveCourse, effectiveSubject]);
+
+  useEffect(() => {
+    setDivisionFilter("all");
+  }, [effectiveCourseId, effectiveSubject?.id]);
+
+  const allCourseStudents = useMemo(
     () => (effectiveCourseId ? getStudentsForCourse(gradebook, effectiveCourseId) : []),
     [gradebook, effectiveCourseId]
   );
+
+  const divisionCounts = useMemo(() => {
+    if (!isDualSubject || !effectiveCourse || !effectiveSubject) {
+      return { div0: 0, div1: 0, unassigned: 0 };
+    }
+    let div0 = 0;
+    let div1 = 0;
+    let unassigned = 0;
+    for (const st of allCourseStudents) {
+      const d = getStudentDivision(gradebook, effectiveCourse.id, effectiveSubject.id, st.id);
+      if (d === 0) div0 += 1;
+      else if (d === 1) div1 += 1;
+      else unassigned += 1;
+    }
+    return { div0, div1, unassigned };
+  }, [isDualSubject, effectiveCourse, effectiveSubject, allCourseStudents, gradebook]);
+
+  const courseStudents = useMemo(() => {
+    if (!isDualSubject || !effectiveCourse || !effectiveSubject) {
+      return allCourseStudents;
+    }
+    if (!isAdmin && (teacherDivision === 0 || teacherDivision === 1)) {
+      return allCourseStudents.filter(
+        (st) =>
+          getStudentDivision(gradebook, effectiveCourse.id, effectiveSubject.id, st.id) ===
+          teacherDivision
+      );
+    }
+    if (isAdmin && divisionFilter !== "all") {
+      return allCourseStudents.filter((st) => {
+        const d = getStudentDivision(gradebook, effectiveCourse.id, effectiveSubject.id, st.id);
+        if (divisionFilter === "unassigned") return d === null;
+        return String(d) === divisionFilter;
+      });
+    }
+    return allCourseStudents;
+  }, [
+    isDualSubject,
+    effectiveCourse,
+    effectiveSubject,
+    allCourseStudents,
+    isAdmin,
+    teacherDivision,
+    gradebook,
+    divisionFilter,
+  ]);
 
   const filteredStudents = useMemo(() => {
     if (!studentSearch.trim()) return courseStudents;
@@ -632,6 +713,11 @@ export function GradesView({
                   <span className="font-semibold text-[#111318]">
                     {effectiveSubject.name} · {effectiveCourse.name}
                   </span>
+                  {isDualSubject && !isAdmin && (teacherDivision === 0 || teacherDivision === 1) && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#EEF2FF] text-[#3730A3] font-semibold">
+                      División: {teacherDivision === 0 ? div1Label : div2Label}
+                    </span>
+                  )}
                   <span aria-hidden="true">·</span>
                   <span className="tabular-nums">
                     {courseStudents.length} estudiantes
@@ -673,6 +759,52 @@ export function GradesView({
                   </div>
                 )}
               </div>
+
+              {isDualSubject && isAdmin && (
+                <div className="rounded-xl bg-[#F6F7F9] border border-black/8 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-[#111318]">
+                      Dividir curso:
+                    </span>
+                    <div className="inline-flex flex-wrap items-center gap-1">
+                      {(
+                        [
+                          { id: "all", label: `Todos (${allCourseStudents.length})` },
+                          { id: "0", label: `${div1Label} (${divisionCounts.div0})` },
+                          { id: "1", label: `${div2Label} (${divisionCounts.div1})` },
+                          ...(divisionCounts.unassigned > 0
+                            ? [{ id: "unassigned" as const, label: `Sin asignar (${divisionCounts.unassigned})` }]
+                            : []),
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setDivisionFilter(opt.id)}
+                          className={`min-h-[30px] px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                            divisionFilter === opt.id
+                              ? "bg-[#111318] text-white"
+                              : "bg-white border border-black/10 text-[#4B5563] hover:text-[#111318]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {onSplitCourseEvenly && allCourseStudents.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSplitCourseEvenly(effectiveCourse.id, effectiveSubject.id)
+                      }
+                      className="min-h-[30px] px-3 py-1 rounded-lg bg-white border border-black/12 hover:bg-[#EFEFF2] font-semibold text-[#111318] transition-colors whitespace-nowrap"
+                    >
+                      Mitad y mitad
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="rounded-2xl border border-black/8 bg-white overflow-hidden">
                 <div className="max-h-[68vh] overflow-auto touch-scroll-x">
@@ -776,9 +908,11 @@ export function GradesView({
                             colSpan={colConfig.count + 4}
                             className="px-4 py-10 text-center text-[#6B7280]"
                           >
-                            {courseStudents.length === 0
+                            {allCourseStudents.length === 0
                               ? "No hay estudiantes registrados en este curso."
-                              : "No hay coincidencias con la búsqueda."}
+                              : isDualSubject && !isAdmin && (teacherDivision === 0 || teacherDivision === 1) && courseStudents.length === 0
+                                ? `Administración aún no ha dividido este curso entre ${div1Label} y ${div2Label}.`
+                                : "No hay coincidencias con el filtro o la búsqueda."}
                           </td>
                         </tr>
                       ) : (
@@ -809,8 +943,48 @@ export function GradesView({
 
                           return (
                             <tr key={student.id} className="group hover:bg-[#F9FAFB] transition-colors">
-                              <td className="sticky left-0 z-10 bg-white group-hover:bg-[#F9FAFB] transition-colors px-3 sm:px-4 py-2.5 text-[11.5px] sm:text-xs font-medium text-[#111318] max-w-[165px] sm:max-w-none truncate sm:whitespace-nowrap shadow-[1px_0_0_rgba(17,19,24,0.08)]">
-                                {formatStudentFullName(student)}
+                              <td className="sticky left-0 z-10 bg-white group-hover:bg-[#F9FAFB] transition-colors px-3 sm:px-4 py-2.5 text-[11.5px] sm:text-xs font-medium text-[#111318] max-w-[165px] sm:max-w-none shadow-[1px_0_0_rgba(17,19,24,0.08)]">
+                                <div className="flex items-center justify-between gap-2 min-w-0">
+                                  <span className="truncate sm:whitespace-nowrap">
+                                    {formatStudentFullName(student)}
+                                  </span>
+                                  {isDualSubject && isAdmin && onSetStudentDivision && (() => {
+                                    const assignedDiv = getStudentDivision(
+                                      gradebook,
+                                      effectiveCourse.id,
+                                      effectiveSubject.id,
+                                      student.id
+                                    );
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const nextDiv: 0 | 1 = assignedDiv === 0 ? 1 : 0;
+                                          onSetStudentDivision(
+                                            effectiveCourse.id,
+                                            effectiveSubject.id,
+                                            student.id,
+                                            nextDiv
+                                          );
+                                        }}
+                                        title={`Cambiar división (${assignedDiv === 0 ? div1Label : assignedDiv === 1 ? div2Label : "Sin asignar"})`}
+                                        className={`shrink-0 px-2 py-0.5 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                                          assignedDiv === 0
+                                            ? "bg-[#EEF2FF] text-[#3730A3] hover:bg-[#E0E7FF]"
+                                            : assignedDiv === 1
+                                              ? "bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]"
+                                              : "bg-[#F3F4F6] text-[#6B7280] hover:bg-[#E5E7EB]"
+                                        }`}
+                                      >
+                                        {assignedDiv === 0
+                                          ? div1Label.replace(/^Artes\s+/i, "")
+                                          : assignedDiv === 1
+                                            ? div2Label.replace(/^Artes\s+/i, "")
+                                            : "Asignar"}
+                                      </button>
+                                    );
+                                  })()}
+                                </div>
                               </td>
                               {Array.from({ length: colConfig.count }, (_, idx) => {
                                 const val = lookup.get(

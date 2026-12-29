@@ -47,6 +47,8 @@ export interface StoredSubject {
   id: string;
   name: string;
   code: string;
+  isDualDivision?: boolean;
+  divisionLabels?: [string, string];
   [key: string]: unknown;
 }
 
@@ -58,7 +60,9 @@ export interface StoredEntry {
   subjectId: string;
   teacherId: string;
   supportTeacherId?: string | null;
+  secondaryTeacherId?: string | null;
   room?: string;
+  secondaryRoom?: string;
   [key: string]: unknown;
 }
 
@@ -68,6 +72,9 @@ export interface StoredRequirement {
   weeklyHours: number;
   preferredTeacherId?: string;
   supportTeacherId?: string;
+  secondaryTeacherId?: string;
+  room?: string;
+  secondaryRoom?: string;
   [key: string]: unknown;
 }
 
@@ -92,8 +99,51 @@ export interface StoredSchoolPayload {
     columns?: StoredGradeColumn[];
     grades?: StoredGradeRecord[];
     subjectOrderByCourse?: Record<string, string[]>;
+    subjectDivisions?: Record<string, Record<string, 0 | 1>>;
   };
   [key: string]: unknown;
+}
+
+export function isStoredDualDivisionSubject(
+  subject: StoredSubject | undefined | null
+): boolean {
+  if (!subject) return false;
+  if (typeof subject.isDualDivision === "boolean") {
+    return subject.isDualDivision;
+  }
+  return subject.code.toUpperCase() === "ART" || subject.id === "sub-art";
+}
+
+export function getTeacherDivisionForPair(
+  school: StoredSchoolPayload | null,
+  teacherId: string | null,
+  courseId: string,
+  subjectId: string
+): 0 | 1 | "both" | null {
+  if (!school || !teacherId) return null;
+  const subject = (school.subjects ?? []).find((s) => s.id === subjectId);
+  if (!isStoredDualDivisionSubject(subject)) {
+    const pairs = getTeacherTaughtPairKeys(school, teacherId);
+    return pairs.has(`${courseId}|${subjectId}`) ? "both" : null;
+  }
+
+  let hasPrimary = false;
+  let hasSecondary = false;
+  for (const e of school.entries ?? []) {
+    if (e.courseId !== courseId || e.subjectId !== subjectId) continue;
+    if (e.teacherId === teacherId) hasPrimary = true;
+    if (e.secondaryTeacherId === teacherId) hasSecondary = true;
+  }
+  for (const r of school.requirements ?? []) {
+    if (r.courseId !== courseId || r.subjectId !== subjectId) continue;
+    if (r.preferredTeacherId === teacherId) hasPrimary = true;
+    if (r.secondaryTeacherId === teacherId) hasSecondary = true;
+  }
+
+  if (hasPrimary && hasSecondary) return "both";
+  if (hasPrimary) return 0;
+  if (hasSecondary) return 1;
+  return null;
 }
 
 export function getTeacherHomeroomCourseId(
@@ -117,12 +167,20 @@ export function getTeacherTaughtPairKeys(
   if (!school || !teacherId) return keys;
 
   for (const e of school.entries ?? []) {
-    if (e.teacherId === teacherId || e.supportTeacherId === teacherId) {
+    if (
+      e.teacherId === teacherId ||
+      e.supportTeacherId === teacherId ||
+      e.secondaryTeacherId === teacherId
+    ) {
       keys.add(`${e.courseId}|${e.subjectId}`);
     }
   }
   for (const r of school.requirements ?? []) {
-    if (r.preferredTeacherId === teacherId || r.supportTeacherId === teacherId) {
+    if (
+      r.preferredTeacherId === teacherId ||
+      r.supportTeacherId === teacherId ||
+      r.secondaryTeacherId === teacherId
+    ) {
       keys.add(`${r.courseId}|${r.subjectId}`);
     }
   }
@@ -147,12 +205,20 @@ export function getTeacherVisibleCourseIds(
     ids.add(cid);
   }
   for (const e of school.entries ?? []) {
-    if (e.teacherId === teacherId || e.supportTeacherId === teacherId) {
+    if (
+      e.teacherId === teacherId ||
+      e.supportTeacherId === teacherId ||
+      e.secondaryTeacherId === teacherId
+    ) {
       ids.add(e.courseId);
     }
   }
   for (const r of school.requirements ?? []) {
-    if (r.preferredTeacherId === teacherId || r.supportTeacherId === teacherId) {
+    if (
+      r.preferredTeacherId === teacherId ||
+      r.supportTeacherId === teacherId ||
+      r.secondaryTeacherId === teacherId
+    ) {
       ids.add(r.courseId);
     }
   }
@@ -217,6 +283,37 @@ export function canUserReadGradePair(
   }
   const pairs = getTeacherTaughtPairKeys(school, user.linkedTeacherId);
   return pairs.has(`${courseId}|${subjectId}`);
+}
+
+export function canUserReadStudentGrade(
+  school: StoredSchoolPayload | null,
+  user: PublicUser,
+  courseId: string,
+  subjectId: string,
+  studentId: string
+): boolean {
+  if (!canUserReadGradePair(school, user, courseId, subjectId)) {
+    return false;
+  }
+  if (
+    user.role === "administrador" ||
+    user.role === "inspector_general" ||
+    user.role === "coordinador_convivencia"
+  ) {
+    return true;
+  }
+  if (!user.linkedTeacherId) return false;
+  if (user.role === "profesor_jefe") {
+    const hr = getTeacherHomeroomCourseId(school, user.linkedTeacherId);
+    if (hr && hr === courseId) return true;
+  }
+  const div = getTeacherDivisionForPair(school, user.linkedTeacherId, courseId, subjectId);
+  if (div === 0 || div === 1) {
+    return (
+      school?.gradebook?.subjectDivisions?.[`${courseId}|${subjectId}`]?.[studentId] === div
+    );
+  }
+  return true;
 }
 
 export function canUserReadSupportCourse(
@@ -294,6 +391,7 @@ export function scopeSchoolDataForUser(
   const allColumns = gb.columns ?? [];
   const allGrades = gb.grades ?? [];
   const allSubjectOrders = gb.subjectOrderByCourse ?? {};
+  const allSubjectDivisions = gb.subjectDivisions ?? {};
 
   // Inspector General & Coordinador de Convivencia: school-wide read without private teacher emails
   if (
@@ -324,6 +422,7 @@ export function scopeSchoolDataForUser(
     for (const e of scopedEntries) {
       referencedTeacherIds.add(e.teacherId);
       if (e.supportTeacherId) referencedTeacherIds.add(e.supportTeacherId);
+      if (e.secondaryTeacherId) referencedTeacherIds.add(e.secondaryTeacherId);
     }
     for (const t of allTeachers) {
       if (t.homeroomCourseId && courseSet.has(t.homeroomCourseId)) {
@@ -349,6 +448,7 @@ export function scopeSchoolDataForUser(
         columns: [],
         grades: [],
         subjectOrderByCourse: {},
+        subjectDivisions: {},
       },
     };
   }
@@ -368,6 +468,7 @@ export function scopeSchoolDataForUser(
         columns: [],
         grades: [],
         subjectOrderByCourse: {},
+        subjectDivisions: {},
       },
     };
   }
@@ -387,7 +488,11 @@ export function scopeSchoolDataForUser(
   const scopedCourses = allCourses.filter((c) => allowedCourseSet.has(c.id));
 
   const scopedEntries = allEntries.filter((e) => {
-    if (e.teacherId === teacherId || e.supportTeacherId === teacherId) {
+    if (
+      e.teacherId === teacherId ||
+      e.supportTeacherId === teacherId ||
+      e.secondaryTeacherId === teacherId
+    ) {
       return true;
     }
     if (homeroomCourseId && e.courseId === homeroomCourseId) {
@@ -412,13 +517,24 @@ export function scopeSchoolDataForUser(
     isAuthorizedPair(c.courseId, c.subjectId)
   );
   const scopedGrades = allGrades.filter((g) =>
-    isAuthorizedPair(g.courseId, g.subjectId)
+    canUserReadStudentGrade(school, user, g.courseId, g.subjectId, g.studentId)
   );
 
   const scopedSubjectOrder: Record<string, string[]> = {};
   for (const cid of allowedCourseSet) {
     if (Array.isArray(allSubjectOrders[cid])) {
       scopedSubjectOrder[cid] = allSubjectOrders[cid];
+    }
+  }
+
+  const scopedSubjectDivisions: Record<string, Record<string, 0 | 1>> = {};
+  for (const [pairKey, divMap] of Object.entries(allSubjectDivisions)) {
+    const sepIdx = pairKey.indexOf("|");
+    if (sepIdx <= 0) continue;
+    const cid = pairKey.slice(0, sepIdx);
+    const sid = pairKey.slice(sepIdx + 1);
+    if (isAuthorizedPair(cid, sid) && divMap && typeof divMap === "object") {
+      scopedSubjectDivisions[pairKey] = divMap;
     }
   }
 
@@ -429,11 +545,13 @@ export function scopeSchoolDataForUser(
       if (e.courseId === homeroomCourseId) {
         referencedTeacherIds.add(e.teacherId);
         if (e.supportTeacherId) referencedTeacherIds.add(e.supportTeacherId);
+        if (e.secondaryTeacherId) referencedTeacherIds.add(e.secondaryTeacherId);
       }
     }
     for (const r of scopedRequirements) {
-      if (r.courseId === homeroomCourseId && r.preferredTeacherId) {
-        referencedTeacherIds.add(r.preferredTeacherId);
+      if (r.courseId === homeroomCourseId) {
+        if (r.preferredTeacherId) referencedTeacherIds.add(r.preferredTeacherId);
+        if (r.secondaryTeacherId) referencedTeacherIds.add(r.secondaryTeacherId);
       }
     }
   }
@@ -460,6 +578,7 @@ export function scopeSchoolDataForUser(
       columns: scopedColumns,
       grades: scopedGrades,
       subjectOrderByCourse: scopedSubjectOrder,
+      subjectDivisions: scopedSubjectDivisions,
     },
   };
 }

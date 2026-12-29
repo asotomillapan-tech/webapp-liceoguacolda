@@ -13,7 +13,9 @@ import {
   TP_SPECIALTIES,
   formatSubjectPlans,
   getAllowedSpecialtiesForGrade,
+  getSubjectDivisionLabels,
   getSubjectPlans,
+  isDualDivisionSubject,
   isSpecialtySubject,
   subjectMatchesPlan,
 } from "../types/schedule";
@@ -979,6 +981,8 @@ export function SubjectsView({
                     if (!subj) return null;
                     const isJefatura = subjectMatchesPlan(subj, "jefatura");
                     const isSpecialty = isSpecialtySubject(subj);
+                    const isDual = isDualDivisionSubject(subj);
+                    const [div1Label, div2Label] = getSubjectDivisionLabels(subj);
                     return (
                       <tr key={req.subjectId} className="hover:bg-slate-50/70">
                         <td className="px-5 py-2.5 font-medium text-slate-900">
@@ -1081,35 +1085,147 @@ export function SubjectsView({
                               </button>
                             </div>
                           ) : (
-                            <span className="text-[11px] text-slate-400">—</span>
+                            <button
+                              type="button"
+                              aria-pressed={isDual}
+                              aria-label={`Doble división simultánea: ${subj.name}`}
+                              onClick={() =>
+                                onUpdateSubject({
+                                  ...subj,
+                                  isDualDivision: !isDual,
+                                })
+                              }
+                              className={`px-2 py-1 rounded border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                isDual
+                                  ? "bg-[#FDF2F2] border-[#A5000E]/35 text-[#A5000E]"
+                                  : "bg-white border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-700"
+                              }`}
+                            >
+                              {isDual ? "2 divisiones" : "1 división"}
+                            </button>
                           )}
                         </td>
                         <td className="px-4 py-2.5">
-                          <select
-                            aria-label={`Profesor titular de ${subj.name}`}
-                            value={req.preferredTeacherId ?? ""}
-                            onChange={(e) =>
-                              onUpdateRequirement({
-                                ...req,
-                                preferredTeacherId: e.target.value || undefined,
-                              })
-                            }
-                            className="w-full max-w-[230px] rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
-                          >
-                            <option value="">Sin asignar</option>
-                            {asignaturaTeachers.map((t) => {
-                              const assignedToCourse = isTeacherAssignedToCourse(
-                                t,
-                                selectedCourse.id
-                              );
-                              return (
-                                <option key={t.id} value={t.id}>
-                                  {t.name}
-                                  {!assignedToCourse ? " (Otro curso)" : ""}
-                                </option>
-                              );
-                            })}
-                          </select>
+                          {isDual ? (
+                            <div className="space-y-2 min-w-[210px]">
+                              <div className="space-y-1">
+                                <span className="block text-[10px] font-semibold text-slate-500">
+                                  {div1Label}
+                                </span>
+                                <select
+                                  aria-label={`Profesor ${div1Label} de ${subj.name}`}
+                                  value={req.preferredTeacherId ?? ""}
+                                  onChange={(e) =>
+                                    onUpdateRequirement({
+                                      ...req,
+                                      preferredTeacherId:
+                                        e.target.value || undefined,
+                                    })
+                                  }
+                                  className="w-full max-w-[230px] rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                                >
+                                  <option value="">Sin asignar</option>
+                                  {asignaturaTeachers.map((t) => {
+                                    const assignedToCourse =
+                                      isTeacherAssignedToCourse(
+                                        t,
+                                        selectedCourse.id
+                                      );
+                                    return (
+                                      <option key={t.id} value={t.id}>
+                                        {t.name}
+                                        {!assignedToCourse ? " (Otro curso)" : ""}
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                                <input
+                                  type="text"
+                                  aria-label={`Espacio ${div1Label} de ${subj.name}`}
+                                  value={req.room ?? ""}
+                                  placeholder={`Espacio ${div1Label}`}
+                                  onChange={(e) =>
+                                    onUpdateRequirement({
+                                      ...req,
+                                      room: e.target.value || undefined,
+                                    })
+                                  }
+                                  className="w-full max-w-[230px] rounded border border-slate-200 px-2 py-0.5 text-[11px] text-slate-700"
+                                />
+                              </div>
+                              <div className="space-y-1 pt-1.5 border-t border-slate-100">
+                                <span className="block text-[10px] font-semibold text-slate-500">
+                                  {div2Label}
+                                </span>
+                                <select
+                                  aria-label={`Profesor ${div2Label} de ${subj.name}`}
+                                  value={req.secondaryTeacherId ?? ""}
+                                  onChange={(e) =>
+                                    onUpdateRequirement({
+                                      ...req,
+                                      secondaryTeacherId:
+                                        e.target.value || undefined,
+                                    })
+                                  }
+                                  className="w-full max-w-[230px] rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                                >
+                                  <option value="">Sin asignar</option>
+                                  {asignaturaTeachers.map((t) => {
+                                    const assignedToCourse =
+                                      isTeacherAssignedToCourse(
+                                        t,
+                                        selectedCourse.id
+                                      );
+                                    return (
+                                      <option key={t.id} value={t.id}>
+                                        {t.name}
+                                        {!assignedToCourse ? " (Otro curso)" : ""}
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                                <input
+                                  type="text"
+                                  aria-label={`Espacio ${div2Label} de ${subj.name}`}
+                                  value={req.secondaryRoom ?? ""}
+                                  placeholder={`Espacio ${div2Label}`}
+                                  onChange={(e) =>
+                                    onUpdateRequirement({
+                                      ...req,
+                                      secondaryRoom: e.target.value || undefined,
+                                    })
+                                  }
+                                  className="w-full max-w-[230px] rounded border border-slate-200 px-2 py-0.5 text-[11px] text-slate-700"
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <select
+                              aria-label={`Profesor titular de ${subj.name}`}
+                              value={req.preferredTeacherId ?? ""}
+                              onChange={(e) =>
+                                onUpdateRequirement({
+                                  ...req,
+                                  preferredTeacherId: e.target.value || undefined,
+                                })
+                              }
+                              className="w-full max-w-[230px] rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                            >
+                              <option value="">Sin asignar</option>
+                              {asignaturaTeachers.map((t) => {
+                                const assignedToCourse = isTeacherAssignedToCourse(
+                                  t,
+                                  selectedCourse.id
+                                );
+                                return (
+                                  <option key={t.id} value={t.id}>
+                                    {t.name}
+                                    {!assignedToCourse ? " (Otro curso)" : ""}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          )}
                         </td>
                         <td className="px-4 py-2.5">
                           <select

@@ -13,12 +13,17 @@ import {
   formatGrade,
   getColumnConfig,
   getOrderedSubjectsForCourse,
+  getStudentDivision,
+  getTeacherDivisionForSubject,
+  getTeacherTaughtPairs,
   moveCourseSubjectInOrder,
   parseBulkStudentsText,
   parseGradeInput,
   removeLastEmptyGradeColumn,
   resetCourseSubjectOrder,
+  setStudentDivision,
   sortStudentsAlphabetically,
+  splitCourseStudentsEvenly,
   toggleGradeColumnLock,
   truncateToTenth,
   upsertGradeValue,
@@ -181,3 +186,82 @@ test("permissions enforce Admin, Docente, and Profesor Jefe access boundaries", 
     false
   );
 });
+
+test("dual-division Artes helpers handle secondaryTeacherId, division ownership, and student splitting", () => {
+  const base = createInitialGuacoldaData();
+  const t1 = base.teachers[0];
+  const t2 = base.teachers[1];
+  const course = base.courses[0];
+  const artSubject = {
+    id: "sub-art-test",
+    name: "Artes",
+    code: "ART",
+    planTypes: ["plan_general" as const],
+    accentColor: "#9333EA",
+    isDualDivision: true,
+    divisionLabels: ["Artes Visuales", "Música"] as [string, string],
+  };
+
+  const school = {
+    ...base,
+    subjects: [...base.subjects, artSubject],
+    requirements: [
+      {
+        courseId: course.id,
+        subjectId: artSubject.id,
+        weeklyHours: 2,
+        preferredTeacherId: t1.id,
+        secondaryTeacherId: t2.id,
+        room: "Sala Artes",
+        secondaryRoom: "Sala Música",
+      },
+    ],
+    entries: [
+      {
+        id: "e-art",
+        courseId: course.id,
+        day: "lunes" as const,
+        blockId: base.blocks[0].id,
+        subjectId: artSubject.id,
+        teacherId: t1.id,
+        secondaryTeacherId: t2.id,
+        room: "Sala Artes",
+        secondaryRoom: "Sala Música",
+      },
+    ],
+  };
+
+  // Both teachers appear in taught pairs
+  assert.ok(
+    getTeacherTaughtPairs(school, t1.id).some(
+      (p) => p.courseId === course.id && p.subjectId === artSubject.id
+    )
+  );
+  assert.ok(
+    getTeacherTaughtPairs(school, t2.id).some(
+      (p) => p.courseId === course.id && p.subjectId === artSubject.id
+    )
+  );
+  assert.equal(getTeacherDivisionForSubject(school, t1.id, course.id, artSubject.id), 0);
+  assert.equal(getTeacherDivisionForSubject(school, t2.id, course.id, artSubject.id), 1);
+
+  // Split students evenly and toggle individual student
+  let gb = {
+    ...EMPTY_GRADEBOOK,
+    students: [
+      { id: "s1", courseId: course.id, apellidoPaterno: "A", apellidoMaterno: "", nombres: "Uno" },
+      { id: "s2", courseId: course.id, apellidoPaterno: "B", apellidoMaterno: "", nombres: "Dos" },
+      { id: "s3", courseId: course.id, apellidoPaterno: "C", apellidoMaterno: "", nombres: "Tres" },
+    ],
+  };
+  gb = splitCourseStudentsEvenly(gb, course.id, artSubject.id);
+  assert.equal(getStudentDivision(gb, course.id, artSubject.id, "s1"), 0);
+  assert.equal(getStudentDivision(gb, course.id, artSubject.id, "s2"), 0);
+  assert.equal(getStudentDivision(gb, course.id, artSubject.id, "s3"), 1);
+
+  gb = setStudentDivision(gb, course.id, artSubject.id, "s1", 1);
+  assert.equal(getStudentDivision(gb, course.id, artSubject.id, "s1"), 1);
+  gb = setStudentDivision(gb, course.id, artSubject.id, "s1", null);
+  assert.equal(getStudentDivision(gb, course.id, artSubject.id, "s1"), null);
+});
+

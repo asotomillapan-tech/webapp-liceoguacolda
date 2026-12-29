@@ -8,6 +8,8 @@ import {
   Subject,
   Teacher,
   TimeBlock,
+  getSubjectDivisionLabels,
+  isDualDivisionSubject,
 } from "../types/schedule";
 import { getDayTimeSpan, isTeacherAvailable } from "../utils/schedulerRules";
 import {
@@ -18,13 +20,13 @@ import {
 
 interface BaseProps {
   data: SchoolData;
-  teacher: Teacher;
   visibleDays?: Array<{ id: DayOfWeek; label: string; short: string }>;
   pxPerMinute?: number;
 }
 
 interface ScheduleModeProps extends BaseProps {
   mode: "schedule";
+  teacher: Teacher;
   entryMap: Map<string, ScheduleEntry>;
   courseMap: Map<string, Course>;
   subjectMap: Map<string, Subject>;
@@ -32,8 +34,20 @@ interface ScheduleModeProps extends BaseProps {
   interactive?: boolean;
 }
 
+interface CourseModeProps extends BaseProps {
+  mode: "course";
+  course: Course;
+  entryMap: Map<string, ScheduleEntry>;
+  subjectMap: Map<string, Subject>;
+  teacherMap: Map<string, Teacher>;
+  violationEntryIds?: Set<string>;
+  onSelectClassBlock?: (day: DayOfWeek, block: TimeBlock) => void;
+  interactive?: boolean;
+}
+
 interface AvailabilityModeProps extends BaseProps {
   mode: "availability";
+  teacher: Teacher;
   onToggleBlock: (day: DayOfWeek, blockId: string) => void;
   onSetDayAvailability?: (
     day: DayOfWeek,
@@ -43,13 +57,14 @@ interface AvailabilityModeProps extends BaseProps {
 
 export type TeacherHourlyTimelineProps =
   | ScheduleModeProps
+  | CourseModeProps
   | AvailabilityModeProps;
 
 export function TeacherHourlyTimeline(props: TeacherHourlyTimelineProps) {
-  const { data, teacher, mode } = props;
+  const { data, mode } = props;
   const visibleDays = props.visibleDays ?? DAYS_OF_WEEK;
   const pxPerMinute =
-    props.pxPerMinute ?? (mode === "availability" ? 1.45 : 1.75);
+    props.pxPerMinute ?? (mode === "availability" ? 1.45 : mode === "course" ? 1.85 : 1.75);
 
   const visibleDayIds = useMemo(
     () => visibleDays.map((d) => d.id),
@@ -349,10 +364,191 @@ export function TeacherHourlyTimeline(props: TeacherHourlyTimelineProps) {
                   );
                 }
 
+                // Class Block — Course Mode
+                if (props.mode === "course") {
+                  const entry = props.entryMap.get(`${dayInfo.id}|${block.id}`);
+                  const subject = entry
+                    ? props.subjectMap.get(entry.subjectId)
+                    : undefined;
+                  const primaryTeacher = entry
+                    ? props.teacherMap.get(entry.teacherId)
+                    : undefined;
+                  const secondaryTeacher = entry?.secondaryTeacherId
+                    ? props.teacherMap.get(entry.secondaryTeacherId)
+                    : undefined;
+                  const supportTeacher = entry?.supportTeacherId
+                    ? props.teacherMap.get(entry.supportTeacherId)
+                    : undefined;
+                  const hasError = entry
+                    ? Boolean(props.violationEntryIds?.has(entry.id))
+                    : false;
+                  const isDual = isDualDivisionSubject(subject);
+                  const [div1Label, div2Label] = getSubjectDivisionLabels(subject);
+                  const baseBlock = baseBlockMap.get(block.id) ?? block;
+                  const canClick =
+                    Boolean(props.interactive) &&
+                    Boolean(props.onSelectClassBlock);
+
+                  if (entry && subject) {
+                    const cardContent = (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="absolute left-0 top-1.5 bottom-1.5 w-[3.5px] rounded-r-full"
+                          style={{
+                            backgroundColor: hasError
+                              ? "#DC2626"
+                              : subject.accentColor,
+                          }}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-mono text-[10px] text-[#6B7280] tabular-nums truncate">
+                              {block.startTime}–{block.endTime}
+                            </span>
+                            <span className="font-mono text-[10px] font-bold text-[#525866] shrink-0">
+                              {subject.code}
+                            </span>
+                          </div>
+                          {isDual ? (
+                            <div className="mt-0.5 space-y-0.5">
+                              <div className="flex items-center justify-between gap-1 text-[10.5px] leading-tight">
+                                <span className="font-bold text-[#111318] truncate">
+                                  {div1Label}
+                                </span>
+                                {entry.room && (
+                                  <span className="text-[9.5px] text-[#6B7280] truncate max-w-[44%]">
+                                    {entry.room}
+                                  </span>
+                                )}
+                              </div>
+                              {heightPx >= 56 && primaryTeacher && (
+                                <p className="text-[9.5px] text-[#4B5563] truncate leading-tight">
+                                  {primaryTeacher.name}
+                                </p>
+                              )}
+                              <div className="border-t border-dashed border-black/12 pt-0.5 flex items-center justify-between gap-1 text-[10.5px] leading-tight">
+                                <span className="font-bold text-[#111318] truncate">
+                                  {div2Label}
+                                </span>
+                                {entry.secondaryRoom && (
+                                  <span className="text-[9.5px] text-[#6B7280] truncate max-w-[44%]">
+                                    {entry.secondaryRoom}
+                                  </span>
+                                )}
+                              </div>
+                              {heightPx >= 68 && (
+                                <p className="text-[9.5px] text-[#4B5563] truncate leading-tight">
+                                  {secondaryTeacher?.name ?? "Sin 2° prof."}
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <p className="font-display text-[12px] sm:text-[13px] font-bold text-[#111318] leading-snug mt-0.5 line-clamp-2">
+                              {subject.name}
+                            </p>
+                          )}
+                        </div>
+                        {!isDual && heightPx >= 58 && (
+                          <div className="space-y-0.5 mt-0.5 min-w-0">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[10px] font-medium text-[#4B5563] truncate">
+                                {primaryTeacher?.name ?? entry.teacherId}
+                              </span>
+                              {entry.room && heightPx >= 70 && (
+                                <span className="text-[9.5px] text-[#6B7280] truncate max-w-[42%]">
+                                  {entry.room}
+                                </span>
+                              )}
+                            </div>
+                            {supportTeacher && heightPx >= 78 && (
+                              <p className="text-[9.5px] font-semibold text-[#92400E] truncate">
+                                PIE: {supportTeacher.name}
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    );
+
+                    const cardClasses = `absolute inset-x-1 rounded-xl overflow-hidden pl-3.5 pr-2 py-1.5 text-left flex flex-col justify-between transition-colors shadow-[0_1px_2px_rgba(0,0,0,0.03)] border ${
+                      hasError
+                        ? "bg-[#FDF2F2] border-[#FCA5A5]"
+                        : isDual
+                          ? "bg-[#FBF7F8] border-[#A5000E]/18"
+                          : "bg-[#F7F8FA] border-black/[0.06]"
+                    } ${canClick ? (hasError ? "hover:bg-[#FEECEC]" : "hover:bg-[#EFF1F5]") : ""}`;
+
+                    if (canClick) {
+                      return (
+                        <button
+                          key={`${dayInfo.id}-${block.id}`}
+                          type="button"
+                          style={boxStyle}
+                          onClick={() =>
+                            props.onSelectClassBlock?.(dayInfo.id, baseBlock)
+                          }
+                          aria-label={`Editar ${subject.name} el ${dayInfo.label} de ${block.startTime} a ${block.endTime}`}
+                          className={cardClasses}
+                        >
+                          {cardContent}
+                        </button>
+                      );
+                    }
+                    return (
+                      <div
+                        key={`${dayInfo.id}-${block.id}`}
+                        style={boxStyle}
+                        className={cardClasses}
+                      >
+                        {cardContent}
+                      </div>
+                    );
+                  }
+
+                  // Empty slot in Course mode
+                  if (canClick) {
+                    return (
+                      <button
+                        key={`${dayInfo.id}-${block.id}`}
+                        type="button"
+                        style={boxStyle}
+                        onClick={() =>
+                          props.onSelectClassBlock?.(dayInfo.id, baseBlock)
+                        }
+                        aria-label={`Asignar clase el ${dayInfo.label} de ${block.startTime} a ${block.endTime}`}
+                        className="absolute inset-x-1 rounded-xl border border-dashed border-black/10 hover:border-black/25 hover:bg-[#F7F8FA] px-2 py-1 flex flex-col items-center justify-center text-center text-[#9CA3AF] hover:text-[#4B5563] transition-colors overflow-hidden"
+                      >
+                        <span className="font-mono text-[10px] tabular-nums opacity-80">
+                          {block.startTime}–{block.endTime}
+                        </span>
+                        <span className="text-[10.5px] font-medium mt-0.5">
+                          + Asignar
+                        </span>
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={`${dayInfo.id}-${block.id}`}
+                      style={boxStyle}
+                      className="absolute inset-x-1 rounded-xl border border-dashed border-black/[0.06] bg-[#FAFAFB] px-2 py-1 flex flex-col items-center justify-center text-center text-[#9CA3AF] overflow-hidden"
+                    >
+                      <span className="font-mono text-[10px] tabular-nums opacity-75">
+                        {block.startTime}–{block.endTime}
+                      </span>
+                      <span className="text-[10px] font-medium mt-0.5">
+                        Libre
+                      </span>
+                    </div>
+                  );
+                }
+
                 // Class Block — Availability Editor Mode
-                if (mode === "availability") {
+                if (props.mode === "availability") {
                   const available = isTeacherAvailable(
-                    teacher,
+                    props.teacher,
                     dayInfo.id,
                     block.id
                   );
@@ -391,7 +587,7 @@ export function TeacherHourlyTimeline(props: TeacherHourlyTimelineProps) {
                   );
                 }
 
-                // Class Block — Schedule Mode
+                // Class Block — Schedule Mode (Teacher)
                 const entry = props.entryMap.get(`${dayInfo.id}|${block.id}`);
                 const course = entry
                   ? props.courseMap.get(entry.courseId)
@@ -399,9 +595,21 @@ export function TeacherHourlyTimeline(props: TeacherHourlyTimelineProps) {
                 const subject = entry
                   ? props.subjectMap.get(entry.subjectId)
                   : undefined;
-                const isPieMode = entry?.supportTeacherId === teacher.id;
+                const isPieMode = entry?.supportTeacherId === props.teacher.id;
+                const isDual = isDualDivisionSubject(subject);
+                const [div1Label, div2Label] = getSubjectDivisionLabels(subject);
+                const isSecondaryDivision =
+                  isDual && entry?.secondaryTeacherId === props.teacher.id;
+                const divisionRoom = isSecondaryDivision
+                  ? entry?.secondaryRoom || entry?.room
+                  : entry?.room;
+                const divisionLabel = isDual
+                  ? isSecondaryDivision
+                    ? div2Label
+                    : div1Label
+                  : null;
                 const available = isTeacherAvailable(
-                  teacher,
+                  props.teacher,
                   dayInfo.id,
                   block.id
                 );
@@ -432,7 +640,7 @@ export function TeacherHourlyTimeline(props: TeacherHourlyTimelineProps) {
                           </span>
                         </div>
                         <p className="font-display text-[12px] sm:text-[13px] font-bold text-[#111318] leading-snug mt-0.5 line-clamp-2">
-                          {subject.name}
+                          {divisionLabel ?? subject.name}
                         </p>
                       </div>
                       {heightPx >= 64 && (
@@ -442,12 +650,15 @@ export function TeacherHourlyTimeline(props: TeacherHourlyTimelineProps) {
                               isPieMode ? "text-[#92400E]" : "text-[#6B7280]"
                             }`}
                           >
-                            {isPieMode ? "Apoyo PIE" : "Titular"}
-                            {` · ${block.label}`}
+                            {isPieMode
+                              ? "Apoyo PIE"
+                              : divisionLabel
+                                ? `Div. ${isSecondaryDivision ? "2" : "1"}`
+                                : "Titular"}
                           </span>
-                          {entry.room && heightPx >= 78 && (
-                            <span className="text-[10px] text-[#4B5563] truncate max-w-[48%]">
-                              {entry.room}
+                          {divisionRoom && heightPx >= 72 && (
+                            <span className="text-[10px] text-[#4B5563] truncate max-w-[52%]">
+                              {divisionRoom}
                             </span>
                           )}
                         </div>

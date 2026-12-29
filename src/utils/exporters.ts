@@ -2,21 +2,26 @@ import type { jsPDF as JsPDFType } from "jspdf";
 import {
   Course,
   DAYS_OF_WEEK,
+  DayOfWeek,
   SPECIALTY_LABELS,
   ScheduleEntry,
   SchoolData,
   Subject,
   Teacher,
+  getSubjectDivisionLabels,
+  isDualDivisionSubject,
 } from "../types/schedule";
 import {
-  blockHasCustomDaySchedule,
   getBlockScheduleForDay,
   getHomeroomTeacherForCourse,
-  getSortedBlocks,
   getTeacherAssignedBlocks,
   formatMinutesAsHoursMinutes,
   getTeacherMineducHoursBreakdown,
 } from "./schedulerRules";
+import {
+  buildHourlyMatrixIntervals,
+  findDayBlockAtInterval,
+} from "./timelineLayout";
 
 // Lazy-load heavy PDF & Excel libraries only when the user triggers a download
 async function loadPdfTools() {
@@ -90,11 +95,110 @@ export function getTeacherExportFilename(
   return `Horario_Docente_${safeName || "Profesor"}.${ext}`;
 }
 
-export function buildCourseMatrixRows(
+interface MatrixCellDescriptor {
+  text: string;
+  rowSpan: number;
+  skip: boolean;
+}
+
+function buildMatrixWithMerges(
+  data: SchoolData,
+  resolveClassCell: (
+    dayId: DayOfWeek,
+    blockId: string,
+    blockStart: string,
+    blockEnd: string,
+    spansMultipleRows: boolean
+  ) => string
+): {
+  rows: string[][];
+  cells: MatrixCellDescriptor[][];
+} {
+  const days = DAYS_OF_WEEK.map((d) => d.id);
+  const intervals = buildHourlyMatrixIntervals(data.blocks, days);
+  if (intervals.length === 0) {
+    return { rows: [], cells: [] };
+  }
+
+  // First determine which block covers each (rowIdx, dayIdx)
+  const placements = intervals.map((iv) =>
+    days.map((dayId) =>
+      findDayBlockAtInterval(data.blocks, dayId, iv.startMinute, iv.endMinute)
+    )
+  );
+
+  const cells: MatrixCellDescriptor[][] = intervals.map((iv) => [
+    { text: iv.label, rowSpan: 1, skip: false },
+    ...days.map(() => ({ text: "Sin jornada", rowSpan: 1, skip: false })),
+  ]);
+  const rows: string[][] = intervals.map((iv) => [
+    iv.label,
+    ...days.map(() => "Sin jornada"),
+  ]);
+
+  for (let dIdx = 0; dIdx < days.length; dIdx++) {
+    const dayId = days[dIdx];
+    let r = 0;
+    while (r < intervals.length) {
+      const p = placements[r][dIdx];
+      if (!p) {
+        cells[r][dIdx + 1] = { text: "Sin jornada", rowSpan: 1, skip: false };
+        rows[r][dIdx + 1] = "Sin jornada";
+        r++;
+        continue;
+      }
+
+      // Compute consecutive rows belonging to the exact same block instance on this day
+      let span = 1;
+      while (
+        r + span < intervals.length &&
+        placements[r + span][dIdx]?.block.id === p.block.id &&
+        placements[r + span][dIdx]?.startMinute === p.startMinute &&
+        placements[r + span][dIdx]?.endMinute === p.endMinute
+      ) {
+        span++;
+      }
+
+      const spansMultiple = span > 1;
+      const timeRange = `${p.block.startTime} - ${p.block.endTime}`;
+      let cellText = "";
+      if (p.block.kind === "lunch") {
+        cellText = spansMultiple ? `ALMUERZO\n${timeRange}` : "ALMUERZO";
+      } else if (p.block.kind === "break") {
+        cellText = spansMultiple ? `RECREO\n${timeRange}` : "RECREO";
+      } else {
+        cellText = resolveClassCell(
+          dayId,
+          p.block.id,
+          p.block.startTime,
+          p.block.endTime,
+          spansMultiple
+        );
+      }
+
+      cells[r][dIdx + 1] = { text: cellText, rowSpan: span, skip: false };
+      rows[r][dIdx + 1] = cellText;
+      for (let k = 1; k < span; k++) {
+        cells[r + k][dIdx + 1] = { text: "", rowSpan: 1, skip: true };
+        rows[r + k][dIdx + 1] =
+          p.block.kind === "lunch"
+            ? "ALMUERZO"
+            : p.block.kind === "break"
+              ? "RECREO"
+              : `${timeRange} (cont.)`;
+      }
+
+      r += span;
+    }
+  }
+
+  return { rows, cells };
+}
+
+function buildCourseMatrixCells(
   data: SchoolData,
   course: Course
-): string[][] {
-  const sortedBlocks = getSortedBlocks(data.blocks);
+): { rows: string[][]; cells: MatrixCellDescriptor[][] } {
   const subjectMap = new Map<string, Subject>(
     data.subjects.map((s) => [s.id, s])
   );
@@ -108,78 +212,54 @@ export function buildCourseMatrixRows(
     }
   }
 
-  return sortedBlocks.map((block) => {
-    const customDay = blockHasCustomDaySchedule(block);
-    const uniformSched = getBlockScheduleForDay(block, "lunes");
-    const timeLabel = customDay
-      ? `${block.label}\n(Según día)`
-      : `${block.label}\n${uniformSched.startTime} - ${uniformSched.endTime}`;
-
-    if (block.kind !== "class") {
-      const pauseText = block.kind === "lunch" ? "ALMUERZO" : "RECREO";
-      if (!customDay) {
-        return [
-          timeLabel,
-          pauseText,
-          pauseText,
-          pauseText,
-          pauseText,
-          pauseText,
-        ];
-      }
-      return [
-        timeLabel,
-        ...DAYS_OF_WEEK.map((day) => {
-          const sched = getBlockScheduleForDay(block, day.id);
-          if (!sched.enabled) return "Sin jornada";
-          return `${pauseText}\n${sched.startTime} - ${sched.endTime}`;
-        }),
-      ];
-    }
-
-    const row: string[] = [timeLabel];
-    for (const day of DAYS_OF_WEEK) {
-      const sched = getBlockScheduleForDay(block, day.id);
-      if (!sched.enabled) {
-        row.push("Sin jornada");
-        continue;
-      }
-      const entry = entryMap.get(`${day.id}:${block.id}`);
+  return buildMatrixWithMerges(
+    data,
+    (dayId, blockId, blockStart, blockEnd, spansMultiple) => {
+      const entry = entryMap.get(`${dayId}:${blockId}`);
       if (!entry) {
-        row.push(customDay ? `${sched.startTime} - ${sched.endTime}\n—` : "—");
-        continue;
+        return spansMultiple ? `${blockStart} - ${blockEnd}\n—` : "—";
       }
       const subject = subjectMap.get(entry.subjectId);
       const teacher = teacherMap.get(entry.teacherId);
+      const secondaryTeacher = entry.secondaryTeacherId
+        ? teacherMap.get(entry.secondaryTeacherId)
+        : undefined;
       const support = entry.supportTeacherId
         ? teacherMap.get(entry.supportTeacherId)
         : undefined;
 
       const lines: string[] = [];
-      if (customDay) {
-        lines.push(`${sched.startTime} - ${sched.endTime}`);
+      if (spansMultiple) {
+        lines.push(`${blockStart} - ${blockEnd}`);
       }
-      lines.push(
-        subject?.name ?? entry.subjectId,
-        teacher?.name ?? entry.teacherId
-      );
-      if (support) {
-        lines.push(`PIE: ${support.name}`);
+
+      if (isDualDivisionSubject(subject)) {
+        const [div1, div2] = getSubjectDivisionLabels(subject);
+        lines.push(
+          `${div1}: ${teacher?.name ?? entry.teacherId}${entry.room ? ` (${entry.room})` : ""}`,
+          `${div2}: ${secondaryTeacher?.name ?? "Sin asignar"}${entry.secondaryRoom ? ` (${entry.secondaryRoom})` : ""}`
+        );
+      } else {
+        lines.push(
+          subject?.name ?? entry.subjectId,
+          teacher?.name ?? entry.teacherId
+        );
+        if (support) {
+          lines.push(`PIE: ${support.name}`);
+        }
+        if (entry.room) {
+          lines.push(entry.room);
+        }
       }
-      if (entry.room) {
-        lines.push(entry.room);
-      }
-      row.push(lines.join("\n"));
+      return lines.join("\n");
     }
-    return row;
-  });
+  );
 }
 
-export function buildTeacherMatrixRows(
+function buildTeacherMatrixCells(
   data: SchoolData,
   teacher: Teacher
-): string[][] {
-  const sortedBlocks = getSortedBlocks(data.blocks);
+): { rows: string[][]; cells: MatrixCellDescriptor[][] } {
   const courseMap = new Map<string, Course>(
     data.courses.map((c) => [c.id, c])
   );
@@ -188,76 +268,90 @@ export function buildTeacherMatrixRows(
   );
   const entryMap = new Map<string, ScheduleEntry>();
   for (const e of data.entries) {
-    if (e.teacherId === teacher.id || e.supportTeacherId === teacher.id) {
+    if (
+      e.teacherId === teacher.id ||
+      e.secondaryTeacherId === teacher.id ||
+      e.supportTeacherId === teacher.id
+    ) {
       entryMap.set(`${e.day}:${e.blockId}`, e);
     }
   }
 
-  return sortedBlocks.map((block) => {
-    const customDay = blockHasCustomDaySchedule(block);
-    const uniformSched = getBlockScheduleForDay(block, "lunes");
-    const timeLabel = customDay
-      ? `${block.label}\n(Según día)`
-      : `${block.label}\n${uniformSched.startTime} - ${uniformSched.endTime}`;
-
-    if (block.kind !== "class") {
-      const pauseText = block.kind === "lunch" ? "ALMUERZO" : "RECREO";
-      if (!customDay) {
-        return [
-          timeLabel,
-          pauseText,
-          pauseText,
-          pauseText,
-          pauseText,
-          pauseText,
-        ];
-      }
-      return [
-        timeLabel,
-        ...DAYS_OF_WEEK.map((day) => {
-          const sched = getBlockScheduleForDay(block, day.id);
-          if (!sched.enabled) return "Sin jornada";
-          return `${pauseText}\n${sched.startTime} - ${sched.endTime}`;
-        }),
-      ];
-    }
-
-    const row: string[] = [timeLabel];
-    for (const day of DAYS_OF_WEEK) {
-      const sched = getBlockScheduleForDay(block, day.id);
-      if (!sched.enabled) {
-        row.push("Sin jornada");
-        continue;
-      }
-      const available = (teacher.availability[day.id] ?? []).includes(block.id);
-      const entry = entryMap.get(`${day.id}:${block.id}`);
+  return buildMatrixWithMerges(
+    data,
+    (dayId, blockId, blockStart, blockEnd, spansMultiple) => {
+      const available = (teacher.availability[dayId] ?? []).includes(blockId);
+      const entry = entryMap.get(`${dayId}:${blockId}`);
 
       if (!entry) {
         const status = available ? "Disponible" : "No asiste";
-        row.push(
-          customDay ? `${sched.startTime} - ${sched.endTime}\n${status}` : status
-        );
-        continue;
+        return spansMultiple ? `${blockStart} - ${blockEnd}\n${status}` : status;
       }
 
       const course = courseMap.get(entry.courseId);
       const subject = subjectMap.get(entry.subjectId);
       const isSupport = entry.supportTeacherId === teacher.id;
+      const isDual = isDualDivisionSubject(subject);
+      const [div1, div2] = getSubjectDivisionLabels(subject);
+      const isSecondary = isDual && entry.secondaryTeacherId === teacher.id;
+      const room = isSecondary ? entry.secondaryRoom || entry.room : entry.room;
 
       const lines: string[] = [];
-      if (customDay) {
-        lines.push(`${sched.startTime} - ${sched.endTime}`);
+      if (spansMultiple) {
+        lines.push(`${blockStart} - ${blockEnd}`);
       }
       lines.push(
         `${course?.name ?? entry.courseId} · ${subject?.code ?? ""}`,
-        subject?.name ?? entry.subjectId,
-        isSupport ? "Acompañamiento PIE" : "Docente Titular"
+        isDual ? (isSecondary ? div2 : div1) : (subject?.name ?? entry.subjectId),
+        isSupport
+          ? "Acompañamiento PIE"
+          : isDual
+            ? `División ${isSecondary ? "2" : "1"}`
+            : "Docente Titular"
       );
-      if (entry.room) lines.push(entry.room);
-      row.push(lines.join("\n"));
+      if (room) lines.push(room);
+      return lines.join("\n");
     }
-    return row;
-  });
+  );
+}
+
+/**
+ * Chronological Day × Hour matrix rows (column 0 = "HH:MM - HH:MM").
+ */
+export function buildCourseMatrixRows(
+  data: SchoolData,
+  course: Course
+): string[][] {
+  return buildCourseMatrixCells(data, course).rows;
+}
+
+/**
+ * Chronological Day × Hour matrix rows for a teacher (column 0 = "HH:MM - HH:MM").
+ */
+export function buildTeacherMatrixRows(
+  data: SchoolData,
+  teacher: Teacher
+): string[][] {
+  return buildTeacherMatrixCells(data, teacher).rows;
+}
+
+function buildExcelMerges(
+  cells: MatrixCellDescriptor[][],
+  rowOffset: number
+): Array<{ s: { r: number; c: number }; e: { r: number; c: number } }> {
+  const merges: Array<{ s: { r: number; c: number }; e: { r: number; c: number } }> = [];
+  for (let r = 0; r < cells.length; r++) {
+    for (let c = 0; c < cells[r].length; c++) {
+      const cell = cells[r][c];
+      if (!cell.skip && cell.rowSpan > 1) {
+        merges.push({
+          s: { r: rowOffset + r, c },
+          e: { r: rowOffset + r + cell.rowSpan - 1, c },
+        });
+      }
+    }
+  }
+  return merges;
 }
 
 function renderPdfHeader(
@@ -296,17 +390,26 @@ function renderPdfHeader(
 function renderScheduleAutoTable(
   doc: JsPDFType,
   autoTable: Awaited<ReturnType<typeof loadPdfTools>>["autoTable"],
-  body: string[][],
+  cells: MatrixCellDescriptor[][],
   highlightUnavailable = false
 ) {
+  const body = cells.map((row) =>
+    row
+      .filter((c) => !c.skip)
+      .map((c) => ({
+        content: c.text,
+        rowSpan: c.rowSpan,
+      }))
+  );
+
   autoTable(doc, {
     startY: 44,
-    head: [["Jornada", ...DAYS_OF_WEEK.map((d) => d.label)]],
+    head: [["Hora", ...DAYS_OF_WEEK.map((d) => d.label)]],
     body,
     theme: "grid",
     styles: {
-      fontSize: 7.5,
-      cellPadding: 2.3,
+      fontSize: 6.8,
+      cellPadding: 1.8,
       valign: "middle",
       lineColor: [203, 213, 225],
       lineWidth: 0.2,
@@ -319,11 +422,15 @@ function renderScheduleAutoTable(
       halign: "center",
     },
     columnStyles: {
-      0: { cellWidth: 32, fontStyle: "bold", fillColor: [248, 250, 252] },
+      0: { cellWidth: 28, fontStyle: "bold", fillColor: [248, 250, 252], halign: "center" },
     },
     didParseCell(hookData) {
       if (hookData.section !== "body") return;
-      const rawText = String(hookData.cell.raw ?? "");
+      const raw = hookData.cell.raw;
+      const rawText =
+        raw && typeof raw === "object" && "content" in raw
+          ? String((raw as { content?: unknown }).content ?? "")
+          : String(raw ?? "");
       if (
         rawText === "RECREO" ||
         rawText === "ALMUERZO" ||
@@ -380,7 +487,11 @@ export async function exportCourseSchedulePDF(
   const subtitle = `${SPECIALTY_LABELS[course.specialty]}  ·  Sala base: ${course.room}  ·  Profesor Jefe: ${homeroom?.name ?? "Sin asignar"}`;
 
   renderPdfHeader(doc, data, `Horario de Clases — ${course.name}`, subtitle);
-  renderScheduleAutoTable(doc, autoTable, buildCourseMatrixRows(data, course));
+  renderScheduleAutoTable(
+    doc,
+    autoTable,
+    buildCourseMatrixCells(data, course).cells
+  );
   doc.save(getCourseExportFilename(course, "pdf"));
 }
 
@@ -401,7 +512,11 @@ export async function exportAllCoursesPDF(data: SchoolData): Promise<void> {
     const homeroom = getHomeroomTeacherForCourse(data.teachers, course.id);
     const subtitle = `${SPECIALTY_LABELS[course.specialty]}  ·  Sala base: ${course.room}  ·  Profesor Jefe: ${homeroom?.name ?? "Sin asignar"}`;
     renderPdfHeader(doc, data, `Horario de Clases — ${course.name}`, subtitle);
-    renderScheduleAutoTable(doc, autoTable, buildCourseMatrixRows(data, course));
+    renderScheduleAutoTable(
+      doc,
+      autoTable,
+      buildCourseMatrixCells(data, course).cells
+    );
   });
 
   doc.save("Horarios_Todos_Los_Cursos_Liceo_TP_Guacolda.pdf");
@@ -425,7 +540,7 @@ export async function exportTeacherSchedulePDF(
   renderScheduleAutoTable(
     doc,
     autoTable,
-    buildTeacherMatrixRows(data, teacher),
+    buildTeacherMatrixCells(data, teacher).cells,
     true
   );
   doc.save(getTeacherExportFilename(teacher, "pdf"));
@@ -454,7 +569,7 @@ export async function exportAllTeachersPDF(data: SchoolData): Promise<void> {
     renderScheduleAutoTable(
       doc,
       autoTable,
-      buildTeacherMatrixRows(data, teacher),
+      buildTeacherMatrixCells(data, teacher).cells,
       true
     );
   });
@@ -481,6 +596,7 @@ export async function exportSchoolWorkbookExcel(
     const course = data.courses.find((c) => c.id === options.courseId);
     if (!course) return;
     const homeroom = getHomeroomTeacherForCourse(data.teachers, course.id);
+    const matrix = buildCourseMatrixCells(data, course);
     const aoa: string[][] = [
       [`${data.institutionName} · Comuna de ${data.commune}`],
       [
@@ -489,11 +605,13 @@ export async function exportSchoolWorkbookExcel(
         `Profesor Jefe: ${homeroom?.name ?? "Sin asignar"}`,
       ],
       [],
-      ["Jornada", ...DAYS_OF_WEEK.map((d) => d.label)],
-      ...buildCourseMatrixRows(data, course),
+      ["Hora", ...DAYS_OF_WEEK.map((d) => d.label)],
+      ...matrix.cells.map((row) => row.map((c) => (c.skip ? "" : c.text))),
     ];
     const ws = XLSX.utils.aoa_to_sheet(sanitizeAoaForExcel(aoa));
     ws["!cols"] = scheduleCols;
+    const merges = buildExcelMerges(matrix.cells, 4);
+    if (merges.length > 0) ws["!merges"] = merges;
     const safeCourse = `${course.grade}${course.section}`.replace(
       /[^a-zA-Z0-9]+/g,
       ""
@@ -509,6 +627,7 @@ export async function exportSchoolWorkbookExcel(
     const homeroom = teacher.homeroomCourseId
       ? data.courses.find((c) => c.id === teacher.homeroomCourseId)?.name
       : null;
+    const matrix = buildTeacherMatrixCells(data, teacher);
     const aoa: string[][] = [
       [`${data.institutionName} · Comuna de ${data.commune}`],
       [
@@ -519,11 +638,13 @@ export async function exportSchoolWorkbookExcel(
         homeroom ? `Jefatura: ${homeroom}` : "",
       ],
       [],
-      ["Jornada", ...DAYS_OF_WEEK.map((d) => d.label)],
-      ...buildTeacherMatrixRows(data, teacher),
+      ["Hora", ...DAYS_OF_WEEK.map((d) => d.label)],
+      ...matrix.cells.map((row) => row.map((c) => (c.skip ? "" : c.text))),
     ];
     const ws = XLSX.utils.aoa_to_sheet(sanitizeAoaForExcel(aoa));
     ws["!cols"] = scheduleCols;
+    const merges = buildExcelMerges(matrix.cells, 4);
+    if (merges.length > 0) ws["!merges"] = merges;
     XLSX.utils.book_append_sheet(wb, ws, "Horario_Docente");
     XLSX.writeFile(wb, getTeacherExportFilename(teacher, "xlsx"));
     return;
@@ -609,6 +730,7 @@ export async function exportSchoolWorkbookExcel(
   // 2) One sheet per course
   for (const course of data.courses) {
     const homeroom = getHomeroomTeacherForCourse(data.teachers, course.id);
+    const matrix = buildCourseMatrixCells(data, course);
     const aoa: string[][] = [
       [`${data.institutionName} · Comuna de ${data.commune}`],
       [
@@ -617,11 +739,13 @@ export async function exportSchoolWorkbookExcel(
         `Profesor Jefe: ${homeroom?.name ?? "Sin asignar"}`,
       ],
       [],
-      ["Jornada", ...DAYS_OF_WEEK.map((d) => d.label)],
-      ...buildCourseMatrixRows(data, course),
+      ["Hora", ...DAYS_OF_WEEK.map((d) => d.label)],
+      ...matrix.cells.map((row) => row.map((c) => (c.skip ? "" : c.text))),
     ];
     const ws = XLSX.utils.aoa_to_sheet(sanitizeAoaForExcel(aoa));
     ws["!cols"] = scheduleCols;
+    const merges = buildExcelMerges(matrix.cells, 4);
+    if (merges.length > 0) ws["!merges"] = merges;
     const safeSheet = `Curso_${course.grade}${course.section}`.replace(
       /[^a-zA-Z0-9_]+/g,
       ""
@@ -635,6 +759,9 @@ export async function exportSchoolWorkbookExcel(
     const block = blockMap.get(e.blockId);
     const subject = subjectMap.get(e.subjectId);
     const teacher = teacherMap.get(e.teacherId);
+    const secondaryTeacher = e.secondaryTeacherId
+      ? teacherMap.get(e.secondaryTeacherId)
+      : undefined;
     const support = e.supportTeacherId
       ? teacherMap.get(e.supportTeacherId)
       : undefined;
@@ -648,8 +775,10 @@ export async function exportSchoolWorkbookExcel(
       "Hrs Ped.": block?.pedagogicalHours ?? 2,
       Asignatura: subject?.name ?? e.subjectId,
       "Profesor Titular": teacher?.name ?? e.teacherId,
+      "Prof. División 2": secondaryTeacher?.name ?? "—",
       "Ed. Diferencial (PIE)": support?.name ?? "—",
       Sala: e.room ?? "",
+      "Sala División 2": e.secondaryRoom ?? "—",
     };
   });
   const wsMaster = XLSX.utils.json_to_sheet(sanitizeRecordsForExcel(masterRows));
@@ -663,7 +792,9 @@ export async function exportSchoolWorkbookExcel(
     { wch: 34 },
     { wch: 26 },
     { wch: 26 },
-    { wch: 24 },
+    { wch: 26 },
+    { wch: 22 },
+    { wch: 22 },
   ];
   XLSX.utils.book_append_sheet(wb, wsMaster, "Base_Consolidada");
 

@@ -98,6 +98,8 @@ import {
   moveCourseSubjectInOrder,
   removeLastEmptyGradeColumn,
   resetCourseSubjectOrder,
+  setStudentDivision,
+  splitCourseStudentsEvenly,
   toggleGradeColumnLock,
   upsertGradeValue,
   upsertStudentInGradebook,
@@ -1638,6 +1640,32 @@ export default function App() {
     );
   };
 
+  const handleSetStudentDivision = (
+    courseId: string,
+    subjectId: string,
+    studentId: string,
+    division: 0 | 1 | null
+  ) => {
+    setData((prev) => ({
+      ...prev,
+      gradebook: setStudentDivision(
+        getGradebook(prev),
+        courseId,
+        subjectId,
+        studentId,
+        division
+      ),
+    }));
+  };
+
+  const handleSplitCourseEvenly = (courseId: string, subjectId: string) => {
+    setData((prev) => ({
+      ...prev,
+      gradebook: splitCourseStudentsEvenly(getGradebook(prev), courseId, subjectId),
+    }));
+    showNotice("Curso dividido mitad y mitad entre las dos divisiones.");
+  };
+
   if (authChecking) {
     return (
       <div className="min-h-screen bg-[#F6F7F9] flex items-center justify-center p-6">
@@ -1815,6 +1843,8 @@ export default function App() {
                       onSaveStudent={handleSaveStudent}
                       onDeleteStudent={handleDeleteStudent}
                       onBulkAddStudents={handleBulkAddStudents}
+                      onSetStudentDivision={handleSetStudentDivision}
+                      onSplitCourseEvenly={handleSplitCourseEvenly}
                     />
                   ) : (
                     <Navigate to="/asistencia" replace />

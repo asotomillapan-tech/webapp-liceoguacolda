@@ -83,6 +83,7 @@ import {
 } from "./notifications.ts";
 import {
   type StoredSchoolPayload,
+  getTeacherDivisionForPair,
   getTeacherHomeroomCourseId,
   getTeacherVisibleCourseIds,
   scopeSchoolDataForUser,
@@ -135,14 +136,14 @@ function teacherTeachesPair(
     (e) =>
       e.courseId === courseId &&
       e.subjectId === subjectId &&
-      e.teacherId === teacherId
+      (e.teacherId === teacherId || e.secondaryTeacherId === teacherId)
   );
   if (hasEntry) return true;
   return (school.requirements ?? []).some(
     (r) =>
       r.courseId === courseId &&
       r.subjectId === subjectId &&
-      r.preferredTeacherId === teacherId
+      (r.preferredTeacherId === teacherId || r.secondaryTeacherId === teacherId)
   );
 }
 
@@ -716,6 +717,40 @@ export function createApiApp(options?: { finalizeApi404?: boolean }): express.Ex
             error: "Esta columna está bloqueada por Administración.",
           });
           return;
+        }
+        const studentInCourse = (gb.students ?? []).some(
+          (s) => s.id === studentId && s.courseId === courseId
+        );
+        if (!studentInCourse) {
+          res.status(400).json({
+            error: "El estudiante no pertenece a este curso.",
+          });
+          return;
+        }
+        if (auth.user.role !== "administrador" && auth.user.linkedTeacherId) {
+          const teacherDiv = getTeacherDivisionForPair(
+            school,
+            auth.user.linkedTeacherId,
+            courseId,
+            subjectId
+          );
+          if (teacherDiv === null) {
+            res.status(403).json({
+              error: "No tienes permiso para modificar calificaciones de esta asignatura.",
+            });
+            return;
+          }
+          if (teacherDiv === 0 || teacherDiv === 1) {
+            const assignedDiv =
+              gb.subjectDivisions?.[`${courseId}|${subjectId}`]?.[studentId];
+            if (assignedDiv !== teacherDiv) {
+              res.status(403).json({
+                error:
+                  "Solo puedes editar calificaciones de los estudiantes asignados a tu división.",
+              });
+              return;
+            }
+          }
         }
 
         const idx = gb.grades.findIndex(
