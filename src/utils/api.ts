@@ -89,6 +89,16 @@ export function getAuthHeaders(extra?: HeadersInit): HeadersInit {
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   const contentType = res.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) {
+    if (res.redirected && res.url && !res.url.includes("/api/")) {
+      throw new Error(
+        "La sesión de acceso del navegador fue redirigida antes de llegar al servidor. Recarga la página para renovar la sesión."
+      );
+    }
+    if (res.status === 403) {
+      throw new Error(
+        "El acceso a /api fue bloqueado por el proxy o la sesión del sitio antes de llegar al servidor (403). Recarga la página para renovar el acceso; si abriste un enlace compartido o externo, verifica los permisos del dominio o inicia sesión nuevamente."
+      );
+    }
     throw new Error(
       `El servidor respondió en un formato inesperado (${res.status}). Verifica el despliegue de las rutas /api y las variables de entorno.`
     );
@@ -104,6 +114,9 @@ export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
   const res = await fetch("/api/auth/status", {
     cache: "no-store",
     credentials: "include",
+    headers: {
+      Accept: "application/json",
+    },
   });
   return parseJsonOrThrow<AuthStatusResponse>(res);
 }

@@ -31,7 +31,12 @@ if (hasPrecachedIndex) {
   const navigationHandler = createHandlerBoundToURL("/index.html");
   registerRoute(
     new NavigationRoute(navigationHandler, {
-      denylist: [/^\/api\//, /^\/ws$/],
+      denylist: [
+        /^\/api\//,
+        /^\/ws$/,
+        /^\/__cookie_check\.html/,
+        /^\/_aistudio/,
+      ],
     })
   );
 }

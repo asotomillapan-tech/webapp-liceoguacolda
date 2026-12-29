@@ -82,7 +82,7 @@ export function isSameOriginRequest(req: {
   const rawFwdHost = Array.isArray(fwdHost) ? fwdHost[0] : fwdHost;
   const hostHeader = req.headers.host;
   const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  const candidateHost = (rawFwdHost?.split(",")[0] ?? rawHost ?? "").trim();
+  const candidateHost = (rawFwdHost?.split(",")[0]?.trim() || rawHost?.trim() || "");
   const normalizedTarget = normalizeRequestHost(
     candidateHost,
     parsedOrigin.protocol

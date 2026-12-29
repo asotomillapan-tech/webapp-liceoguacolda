@@ -139,13 +139,22 @@ export function LoginView({
                     <p className="mt-1">{statusError}</p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={onRetryStatus}
-                  className="min-h-[44px] px-5 rounded-xl bg-[#111318] text-white text-sm font-semibold hover:bg-[#262932] transition-colors"
-                >
-                  Reintentar conexión
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={onRetryStatus}
+                    className="min-h-[44px] px-5 rounded-xl bg-[#111318] text-white text-sm font-semibold hover:bg-[#262932] transition-colors"
+                  >
+                    Reintentar conexión
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => window.location.reload()}
+                    className="min-h-[44px] px-5 rounded-xl border border-black/15 bg-white text-[#111318] text-sm font-semibold hover:bg-[#F6F7F9] transition-colors"
+                  >
+                    Recargar página
+                  </button>
+                </div>
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-5">
