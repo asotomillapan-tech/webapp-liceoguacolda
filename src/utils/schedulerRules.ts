@@ -538,13 +538,15 @@ export function syncTeachersAvailabilityWithBlocks(
 export function getConsecutiveClassBlockPairsForDay(
   blocks: TimeBlock[],
   day: DayOfWeek,
-  durationEach = 2
+  durationEach = 2,
+  options?: { breakOnRecess?: boolean }
 ): Array<[TimeBlock, TimeBlock]> {
   const sortedForDay = getSortedBlocksForDay(blocks, day);
+  const breakOnRecess = options?.breakOnRecess ?? durationEach === 1;
   const pairs: Array<[TimeBlock, TimeBlock]> = [];
   let prevClass: TimeBlock | null = null;
   for (const block of sortedForDay) {
-    if (block.kind === "lunch") {
+    if (block.kind === "lunch" || (breakOnRecess && block.kind === "break")) {
       prevClass = null;
       continue;
     }
@@ -565,18 +567,20 @@ export function getConsecutiveClassBlockPairsForDay(
 export function areBlocksConsecutiveOnDay(
   blocks: TimeBlock[],
   day: DayOfWeek,
-  blockIds: string[]
+  blockIds: string[],
+  options?: { breakOnRecess?: boolean }
 ): boolean {
   if (blockIds.length <= 1) return true;
   const uniqueIds = Array.from(new Set(blockIds));
   if (uniqueIds.length !== blockIds.length) return false;
 
+  const breakOnRecess = options?.breakOnRecess ?? false;
   const sortedForDay = getSortedBlocksForDay(blocks, day);
   const segments: string[][] = [];
   let currentSegment: string[] = [];
 
   for (const block of sortedForDay) {
-    if (block.kind === "lunch") {
+    if (block.kind === "lunch" || (breakOnRecess && block.kind === "break")) {
       if (currentSegment.length > 0) {
         segments.push(currentSegment);
         currentSegment = [];
@@ -753,8 +757,8 @@ export function validateAssignment(
     }
 
     // Rule 4: Same subject on the same day
-    // - If consecutiveHours is true: must be contiguous without crossing lunch.
-    // - If school uses ONLY 1-hour blocks: allow up to 2 consecutive 1-hour blocks (no lunch cross) so e.g. 5h -> 2+2+1.
+    // - If consecutiveHours is true: must be contiguous without crossing lunch (and without crossing recess when using 1h blocks only and unbroken pairs exist).
+    // - If school uses ONLY 1-hour blocks: allow up to 2 consecutive 1-hour blocks without crossing lunch or recess (when unbroken pairs exist on that day) so e.g. 5h -> 2+2+1.
     // - Otherwise: reject duplicate same teacher + same subject same day.
     const sameSubjectEntriesToday = otherEntries.filter(
       (e) =>
@@ -768,6 +772,14 @@ export function validateAssignment(
         !data.blocks.some((b) => b.kind === "class" && b.pedagogicalHours >= 2)
     );
     if (sameSubjectEntriesToday.length > 0) {
+      const hasUnbrokenOneHourPairs =
+        usesOnlyOneHourBlocks &&
+        Boolean(
+          data.blocks &&
+            getConsecutiveClassBlockPairsForDay(data.blocks, candidate.day, 1, {
+              breakOnRecess: true,
+            }).length > 0
+        );
       if (subject?.consecutiveHours) {
         const allBlockIds = [
           ...sameSubjectEntriesToday.map((e) => e.blockId),
@@ -776,12 +788,21 @@ export function validateAssignment(
         if (
           data.blocks &&
           data.blocks.length > 0 &&
-          !areBlocksConsecutiveOnDay(data.blocks, candidate.day, allBlockIds)
+          !areBlocksConsecutiveOnDay(data.blocks, candidate.day, allBlockIds, {
+            breakOnRecess: hasUnbrokenOneHourPairs,
+          })
         ) {
+          const splitByRecess =
+            hasUnbrokenOneHourPairs &&
+            areBlocksConsecutiveOnDay(data.blocks, candidate.day, allBlockIds, {
+              breakOnRecess: false,
+            });
           violations.push({
             code: "CONSECUTIVE_HOURS_SPLIT",
             severity: "error",
-            message: `${subject.name} en ${course?.name ?? candidate.courseId} está configurado con horas juntas: sus bloques del mismo día deben quedar consecutivos sin saltos ni cruce de almuerzo.`,
+            message: splitByRecess
+              ? `${subject.name} en ${course?.name ?? candidate.courseId} no puede quedar dividida por un recreo: sus bloques del mismo día deben ir seguidos antes o después del recreo.`
+              : `${subject.name} en ${course?.name ?? candidate.courseId} está configurado con horas juntas: sus bloques del mismo día deben quedar consecutivos sin saltos ni cruce de almuerzo.`,
             entryId: candidate.id,
             courseId: candidate.courseId,
             day: candidate.day,
@@ -794,14 +815,26 @@ export function validateAssignment(
           ...sameSubjectEntriesToday.map((e) => e.blockId),
           candidate.blockId,
         ];
-        if (
-          allBlockIds.length > 2 ||
-          !areBlocksConsecutiveOnDay(data.blocks, candidate.day, allBlockIds)
-        ) {
+        const tooMany = allBlockIds.length > 2;
+        const notConsecutive = !areBlocksConsecutiveOnDay(
+          data.blocks,
+          candidate.day,
+          allBlockIds,
+          { breakOnRecess: hasUnbrokenOneHourPairs }
+        );
+        if (tooMany || notConsecutive) {
+          const splitByRecess =
+            !tooMany &&
+            hasUnbrokenOneHourPairs &&
+            areBlocksConsecutiveOnDay(data.blocks, candidate.day, allBlockIds, {
+              breakOnRecess: false,
+            });
           violations.push({
             code: "SAME_SUBJECT_SAME_DAY",
             severity: "error",
-            message: `En bloques de 1 hora, ${subject?.name ?? "la asignatura"} solo puede agruparse hasta 2 horas consecutivas el mismo día en ${course?.name ?? candidate.courseId}.`,
+            message: splitByRecess
+              ? `En bloques de 1 hora, ${subject?.name ?? "la asignatura"} no puede quedar dividida por un recreo en ${course?.name ?? candidate.courseId}: agrupa las 2 horas seguidas antes o después del recreo.`
+              : `En bloques de 1 hora, ${subject?.name ?? "la asignatura"} solo puede agruparse hasta 2 horas consecutivas el mismo día en ${course?.name ?? candidate.courseId}.`,
             entryId: candidate.id,
             courseId: candidate.courseId,
             day: candidate.day,
@@ -2364,8 +2397,17 @@ export function autoGenerateSchedule(
           const blockerSubject = data.subjects.find(
             (s) => s.id === blocker.subjectId
           );
-          // Do not split consecutive-hour workshop pairs during single-slot repair
-          if (blockerSubject?.consecutiveHours) continue;
+          // Do not split consecutive-hour workshop pairs or grouped 2x1h pairs during single-slot repair
+          const isPartOfOneHourPair =
+            usesOnlyOneHourBlocks &&
+            workingEntries.some(
+              (e, i) =>
+                i !== blockerIdx &&
+                e.courseId === blocker.courseId &&
+                e.day === blocker.day &&
+                e.subjectId === blocker.subjectId
+            );
+          if (blockerSubject?.consecutiveHours || isPartOfOneHourPair) continue;
 
           const withoutBlocker = workingEntries.filter(
             (_, i) => i !== blockerIdx

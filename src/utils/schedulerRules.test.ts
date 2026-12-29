@@ -1978,3 +1978,90 @@ test("teacher.subjectDivisions is sanitized on normalize and autoGenerateSchedul
   assert.equal(artEntries[0].secondaryTeacherId, "t-mus");
 });
 
+test("1-hour block grouping and validation never split a subject across a recess (recreo)", () => {
+  const days = ["lunes", "martes", "miercoles", "jueves", "viernes"] as const;
+  const mondayBlocks = [
+    { id: "h1", order: 1, label: "H1", kind: "class" as const, startTime: "09:55", endTime: "10:35", pedagogicalHours: 1 },
+    { id: "h2", order: 2, label: "H2", kind: "class" as const, startTime: "10:35", endTime: "11:15", pedagogicalHours: 1 },
+    { id: "r1", order: 3, label: "Recreo", kind: "break" as const, startTime: "11:15", endTime: "11:25", pedagogicalHours: 0 },
+    { id: "h3", order: 4, label: "H3", kind: "class" as const, startTime: "11:25", endTime: "12:05", pedagogicalHours: 1 },
+    { id: "h4", order: 5, label: "H4", kind: "class" as const, startTime: "12:05", endTime: "12:45", pedagogicalHours: 1 },
+    { id: "alm", order: 6, label: "Almuerzo", kind: "lunch" as const, startTime: "12:45", endTime: "13:35", pedagogicalHours: 0 },
+  ];
+  const mondayOnlyAvail = {
+    lunes: ["h1", "h2", "h3", "h4"],
+    martes: [],
+    miercoles: [],
+    jueves: [],
+    viernes: [],
+  };
+
+  assert.equal(areBlocksConsecutiveOnDay(mondayBlocks, "lunes", ["h1", "h2"], { breakOnRecess: true }), true);
+  assert.equal(areBlocksConsecutiveOnDay(mondayBlocks, "lunes", ["h3", "h4"], { breakOnRecess: true }), true);
+  assert.equal(areBlocksConsecutiveOnDay(mondayBlocks, "lunes", ["h2", "h3"], { breakOnRecess: true }), false);
+
+  const schoolData = {
+    institutionName: "Test School",
+    commune: "Cholchol",
+    academicYear: 2026,
+    blocks: mondayBlocks,
+    courses: [
+      { id: "1A", name: "1ºA", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 101" },
+    ],
+    subjects: [
+      { id: "sub-efi", name: "Educación Física", code: "EFI", planTypes: ["plan_general" as const], accentColor: "#0D9488" },
+      { id: "sub-art", name: "Artes", code: "ART", planTypes: ["plan_general" as const], accentColor: "#BE123C", isDualDivision: true, divisionLabels: ["Artes Visuales", "Música"] as [string, string] },
+      { id: "sub-map", name: "Lengua Mapuche", code: "MAP", planTypes: ["plan_general" as const], accentColor: "#0F766E" },
+    ],
+    teachers: [
+      { id: "t-efi", name: "Prof. EFI", email: "efi@test.cl", role: "asignatura" as const, subjectIds: ["sub-efi"], courseIds: ["1A"], homeroomCourseId: null, chronologicalHours: 44, maxWeeklyBlocks: 20, availability: mondayOnlyAvail },
+      { id: "t-vis", name: "Prof. Visuales", email: "vis@test.cl", role: "asignatura" as const, subjectIds: ["sub-art"], subjectDivisions: { "sub-art": 0 as const }, courseIds: ["1A"], homeroomCourseId: null, chronologicalHours: 44, maxWeeklyBlocks: 20, availability: mondayOnlyAvail },
+      { id: "t-mus", name: "Prof. Música", email: "mus@test.cl", role: "asignatura" as const, subjectIds: ["sub-art"], subjectDivisions: { "sub-art": 1 as const }, courseIds: ["1A"], homeroomCourseId: null, chronologicalHours: 44, maxWeeklyBlocks: 20, availability: mondayOnlyAvail },
+      { id: "t-map", name: "Prof. MAP", email: "map@test.cl", role: "asignatura" as const, subjectIds: ["sub-map"], courseIds: ["1A"], homeroomCourseId: null, chronologicalHours: 44, maxWeeklyBlocks: 20, availability: mondayOnlyAvail },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-efi", weeklyHours: 1, preferredTeacherId: "t-efi" },
+      { courseId: "1A", subjectId: "sub-art", weeklyHours: 2, preferredTeacherId: "t-vis", secondaryTeacherId: "t-mus", room: "Sala 101", secondaryRoom: "Sala de Música" },
+      { courseId: "1A", subjectId: "sub-map", weeklyHours: 1, preferredTeacherId: "t-map" },
+    ],
+    entries: [],
+  };
+
+  // Manual assignment splitting Artes across recess (h2 + r1 + h3) must be rejected
+  const splitCheck = validateAssignment(
+    {
+      ...schoolData,
+      entries: [
+        { id: "a1", courseId: "1A", day: "lunes", blockId: "h2", subjectId: "sub-art", teacherId: "t-vis", secondaryTeacherId: "t-mus", room: "Sala 101", secondaryRoom: "Sala de Música" },
+      ],
+    },
+    {
+      courseId: "1A",
+      day: "lunes",
+      blockId: "h3",
+      subjectId: "sub-art",
+      teacherId: "t-vis",
+      secondaryTeacherId: "t-mus",
+      room: "Sala 101",
+      secondaryRoom: "Sala de Música",
+    }
+  );
+  assert.ok(splitCheck.some((v) => v.code === "SAME_SUBJECT_SAME_DAY" && /recreo/i.test(v.message)));
+
+  // Auto-generation must place both hours of Artes together either [h1, h2] or [h3, h4]
+  const generated = autoGenerateSchedule(schoolData);
+  assert.equal(generated.unplacedCount, 0);
+  const artIds = generated.entries
+    .filter((e) => e.subjectId === "sub-art")
+    .map((e) => e.blockId)
+    .sort();
+  assert.ok(
+    (artIds[0] === "h1" && artIds[1] === "h2") ||
+      (artIds[0] === "h3" && artIds[1] === "h4"),
+    `Expected Artes grouped before or after recess, got ${artIds.join(",")}`
+  );
+  // Suppress unused variable lint notice for days
+  assert.equal(days.length, 5);
+});
+
+
