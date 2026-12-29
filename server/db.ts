@@ -9,8 +9,20 @@ let initializedPromise: Promise<void> | null = null;
 let currentMode: DbMode = "local-libsql";
 let lastTursoError: string | null = null;
 
+function cleanEnvValue(raw: string | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function isTursoConfigured(): boolean {
-  const url = process.env.TURSO_DATABASE_URL?.trim() ?? "";
+  const url = cleanEnvValue(process.env.TURSO_DATABASE_URL);
   return Boolean(url && !url.startsWith("file:") && !url.includes("MY_"));
 }
 
@@ -328,8 +340,8 @@ async function migrateUsersTableIfNeeded(db: Client): Promise<void> {
 export function getDb(): Client {
   if (clientInstance) return clientInstance;
 
-  const envUrl = process.env.TURSO_DATABASE_URL?.trim();
-  const envToken = process.env.TURSO_AUTH_TOKEN?.trim();
+  const envUrl = cleanEnvValue(process.env.TURSO_DATABASE_URL);
+  const envToken = cleanEnvValue(process.env.TURSO_AUTH_TOKEN);
 
   if (envUrl && !envUrl.includes("MY_")) {
     if (envUrl.startsWith("file:")) {

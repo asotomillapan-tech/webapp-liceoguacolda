@@ -536,6 +536,8 @@ export interface SchedulingRulesConfig {
   preventRecessSplit: boolean;
   enforceConsecutiveHours: boolean;
   enforceHomeroomDaySeparation: boolean;
+  allowHomeroomMorningRegularAfternoonJefatura: boolean;
+  allowHomeroomSameDayWhenMultiSubjectTP: boolean;
   jefaturaPairMode: JefaturaPairMode;
   enforceWorkshopExclusivity: boolean;
   enforceGastronomiaSameDaySeparation: boolean;

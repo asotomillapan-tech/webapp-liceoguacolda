@@ -6,9 +6,10 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "build": "vite build",
+    "build:api": "esbuild server/vercelEntry.ts --bundle --platform=node --format=esm --packages=external --outfile=api/index.mjs",
+    "build": "npm run build:api && vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist server.js api/index.mjs",
     "lint": "tsc --noEmit",
     "cf:dev": "npm run build && wrangler dev",
     "cf:check": "npm run build && wrangler deploy --dry-run",

@@ -34,6 +34,8 @@ export const DEFAULT_SCHEDULING_RULES: SchedulingRulesConfig = {
   preventRecessSplit: true,
   enforceConsecutiveHours: true,
   enforceHomeroomDaySeparation: true,
+  allowHomeroomMorningRegularAfternoonJefatura: true,
+  allowHomeroomSameDayWhenMultiSubjectTP: true,
   jefaturaPairMode: "adjacent_or_separate_days",
   enforceWorkshopExclusivity: true,
   enforceGastronomiaSameDaySeparation: true,
@@ -92,6 +94,14 @@ export function normalizeSchedulingRules(raw: unknown): SchedulingRulesConfig {
     enforceHomeroomDaySeparation: boolOr(
       obj.enforceHomeroomDaySeparation,
       DEFAULT_SCHEDULING_RULES.enforceHomeroomDaySeparation
+    ),
+    allowHomeroomMorningRegularAfternoonJefatura: boolOr(
+      obj.allowHomeroomMorningRegularAfternoonJefatura,
+      DEFAULT_SCHEDULING_RULES.allowHomeroomMorningRegularAfternoonJefatura
+    ),
+    allowHomeroomSameDayWhenMultiSubjectTP: boolOr(
+      obj.allowHomeroomSameDayWhenMultiSubjectTP,
+      DEFAULT_SCHEDULING_RULES.allowHomeroomSameDayWhenMultiSubjectTP
     ),
     jefaturaPairMode: modeRaw,
     enforceWorkshopExclusivity: boolOr(
@@ -533,6 +543,82 @@ export function isJefaturaSubject(subject: Subject | undefined): boolean {
   return subjectMatchesPlan(subject, "jefatura");
 }
 
+export function countHomeroomRegularSubjectsForCourse(
+  data: Pick<SchoolData, "subjects" | "entries"> & {
+    requirements?: SchoolData["requirements"];
+  },
+  courseId: string,
+  homeroomTeacher: Teacher,
+  extraEntry?: Pick<ScheduleEntry, "courseId" | "subjectId" | "teacherId" | "secondaryTeacherId">
+): number {
+  const subjectById = new Map(data.subjects.map((s) => [s.id, s]));
+  const distinctSubjects = new Set<string>();
+
+  for (const req of data.requirements ?? []) {
+    if (req.courseId !== courseId || req.weeklyHours <= 0) continue;
+    const subj = subjectById.get(req.subjectId);
+    if (!subj || isJefaturaSubject(subj)) continue;
+    const explicitlyAssigned =
+      req.preferredTeacherId === homeroomTeacher.id ||
+      req.secondaryTeacherId === homeroomTeacher.id;
+    const implicitlyAssigned =
+      !req.preferredTeacherId &&
+      homeroomTeacher.subjectIds.includes(req.subjectId) &&
+      isTeacherAssignedToCourse(homeroomTeacher, courseId);
+    if (explicitlyAssigned || implicitlyAssigned) {
+      distinctSubjects.add(req.subjectId);
+    }
+  }
+
+  for (const entry of data.entries ?? []) {
+    if (entry.courseId !== courseId) continue;
+    if (
+      entry.teacherId !== homeroomTeacher.id &&
+      entry.secondaryTeacherId !== homeroomTeacher.id
+    ) {
+      continue;
+    }
+    const subj = subjectById.get(entry.subjectId);
+    if (subj && !isJefaturaSubject(subj)) {
+      distinctSubjects.add(entry.subjectId);
+    }
+  }
+
+  if (
+    extraEntry &&
+    extraEntry.courseId === courseId &&
+    (extraEntry.teacherId === homeroomTeacher.id ||
+      extraEntry.secondaryTeacherId === homeroomTeacher.id)
+  ) {
+    const subj = subjectById.get(extraEntry.subjectId);
+    if (subj && !isJefaturaSubject(subj)) {
+      distinctSubjects.add(extraEntry.subjectId);
+    }
+  }
+
+  return distinctSubjects.size;
+}
+
+export function isHomeroomMultiSubjectSpecialtyExempt(
+  data: Pick<SchoolData, "subjects" | "entries"> & {
+    requirements?: SchoolData["requirements"];
+  },
+  course: Course | undefined,
+  homeroomTeacher: Teacher | undefined,
+  extraEntry?: Pick<ScheduleEntry, "courseId" | "subjectId" | "teacherId" | "secondaryTeacherId">
+): boolean {
+  if (!course || !homeroomTeacher) return false;
+  if (course.grade < 3 || course.specialty === "plan_general") return false;
+  return (
+    countHomeroomRegularSubjectsForCourse(
+      data,
+      course.id,
+      homeroomTeacher,
+      extraEntry
+    ) >= 2
+  );
+}
+
 export function isTeacherAssignedToCourse(
   teacher: Teacher,
   courseId: string
@@ -781,6 +867,7 @@ function entryInvolvesTeacher(
 export function validateAssignment(
   data: Pick<SchoolData, "courses" | "subjects" | "teachers" | "entries"> & {
     blocks?: TimeBlock[];
+    requirements?: SchoolData["requirements"];
     schedulingRules?: SchedulingRulesConfig;
   },
   candidate: AssignmentCandidate
@@ -1165,60 +1252,99 @@ export function validateAssignment(
   }
 
   // Rule 5: Profesor Jefe cannot have Consejo de Curso / Orientación on the same day
-  // they teach their regular subject to their homeroom course
+  // they teach their regular subject to their homeroom course, with optional exceptions:
+  // (a) 3º/4º Medio specialty courses where the Profesor Jefe teaches 2+ distinct regular subjects
+  //     to that same course (excluding Consejo de curso) can have Consejo de curso on the same day.
+  // (b) Optional morning-regular + afternoon-jefatura fallback.
   if (rules.enforceHomeroomDaySeparation && course && subject) {
     const homeroomTeacher = getHomeroomTeacherForCourse(
       data.teachers,
       course.id
     );
-    if (homeroomTeacher) {
+    const exemptByMultiSubjectTP =
+      rules.allowHomeroomSameDayWhenMultiSubjectTP &&
+      isHomeroomMultiSubjectSpecialtyExempt(
+        data,
+        course,
+        homeroomTeacher,
+        candidate
+      );
+    if (homeroomTeacher && !exemptByMultiSubjectTP) {
       const courseSameDayEntries = otherEntries.filter(
         (e) => e.courseId === course.id && e.day === candidate.day
+      );
+      const allowMorningAfternoon =
+        rules.allowHomeroomMorningRegularAfternoonJefatura;
+      const blocksForCheck = data.blocks ?? [];
+      const candidateIsAfternoon = isAfternoonBlock(
+        blocksForCheck,
+        candidate.blockId,
+        candidate.day
       );
 
       if (isJefaturaSubject(subject)) {
         // Placing Consejo de Curso / Orientación -> check if homeroom teacher teaches a regular subject today
-        const homeroomRegularToday = courseSameDayEntries.find((e) => {
+        const homeroomRegularEntriesToday = courseSameDayEntries.filter((e) => {
           const entrySubj = data.subjects.find((s) => s.id === e.subjectId);
           return (
             e.teacherId === homeroomTeacher.id && !isJefaturaSubject(entrySubj)
           );
         });
-        if (homeroomRegularToday) {
-          const regularSubj = data.subjects.find(
-            (s) => s.id === homeroomRegularToday.subjectId
+        if (homeroomRegularEntriesToday.length > 0) {
+          const allRegularInMorning = homeroomRegularEntriesToday.every(
+            (e) => !isAfternoonBlock(blocksForCheck, e.blockId, e.day)
           );
-          violations.push({
-            code: "HOMEROOM_CONSEJO_CONFLICT",
-            severity: "error",
-            message: `Conflicto de jefatura: ${homeroomTeacher.name} (Prof. Jefe de ${course.name}) imparte ${regularSubj?.name ?? "su asignatura"} este mismo día, por lo que no puede tener ${subject.name}.`,
-            entryId: candidate.id,
-            courseId: candidate.courseId,
-            day: candidate.day,
-            blockId: candidate.blockId,
-            teacherId: homeroomTeacher.id,
-          });
+          const allowedByMorningAfternoon =
+            allowMorningAfternoon && candidateIsAfternoon && allRegularInMorning;
+          if (!allowedByMorningAfternoon) {
+            const regularSubj = data.subjects.find(
+              (s) => s.id === homeroomRegularEntriesToday[0].subjectId
+            );
+            violations.push({
+              code: "HOMEROOM_CONSEJO_CONFLICT",
+              severity: "error",
+              message: allowMorningAfternoon
+                ? `Conflicto de jefatura: ${homeroomTeacher.name} (Prof. Jefe de ${course.name}) imparte ${regularSubj?.name ?? "su asignatura"} este mismo día. Solo se permite si la asignatura regular es en la mañana y ${subject.name} en la tarde.`
+                : `Conflicto de jefatura: ${homeroomTeacher.name} (Prof. Jefe de ${course.name}) imparte ${regularSubj?.name ?? "su asignatura"} este mismo día, por lo que no puede tener ${subject.name}.`,
+              entryId: candidate.id,
+              courseId: candidate.courseId,
+              day: candidate.day,
+              blockId: candidate.blockId,
+              teacherId: homeroomTeacher.id,
+            });
+          }
         }
       } else if (candidate.teacherId === homeroomTeacher.id) {
         // Homeroom teacher placing their regular subject -> check if Consejo de Curso / Orientación is today
-        const jefaturaToday = courseSameDayEntries.find((e) => {
+        const jefaturaEntriesToday = courseSameDayEntries.filter((e) => {
           const entrySubj = data.subjects.find((s) => s.id === e.subjectId);
           return isJefaturaSubject(entrySubj);
         });
-        if (jefaturaToday) {
-          const jefSubj = data.subjects.find(
-            (s) => s.id === jefaturaToday.subjectId
+        if (jefaturaEntriesToday.length > 0) {
+          const allJefaturaInAfternoon = jefaturaEntriesToday.every((e) =>
+            isAfternoonBlock(blocksForCheck, e.blockId, e.day)
           );
-          violations.push({
-            code: "HOMEROOM_CONSEJO_CONFLICT",
-            severity: "error",
-            message: `Conflicto de jefatura: ${course.name} tiene ${jefSubj?.name ?? "Consejo de Curso"} este día; su Profesor Jefe (${homeroomTeacher.name}) no puede impartir ${subject.name} el mismo día.`,
-            entryId: candidate.id,
-            courseId: candidate.courseId,
-            day: candidate.day,
-            blockId: candidate.blockId,
-            teacherId: homeroomTeacher.id,
-          });
+          const allowedByMorningAfternoon =
+            allowMorningAfternoon &&
+            !candidateIsAfternoon &&
+            allJefaturaInAfternoon;
+          if (!allowedByMorningAfternoon) {
+            const jefSubj = data.subjects.find(
+              (s) => s.id === jefaturaEntriesToday[0].subjectId
+            );
+            violations.push({
+              code: "HOMEROOM_CONSEJO_CONFLICT",
+              severity: "error",
+              message: allowMorningAfternoon
+                ? `Conflicto de jefatura: ${course.name} tiene ${jefSubj?.name ?? "Consejo de Curso"} este día; su Profesor Jefe (${homeroomTeacher.name}) solo puede impartir ${subject.name} el mismo día si la asignatura queda en la mañana y ${jefSubj?.name ?? "Consejo/Orientación"} en la tarde.`
+                : `Conflicto de jefatura: ${course.name} tiene ${jefSubj?.name ?? "Consejo de Curso"} este día; su Profesor Jefe (${homeroomTeacher.name}) no puede impartir ${subject.name} el mismo día.`,
+              entryId: candidate.id,
+              courseId: candidate.courseId,
+              day: candidate.day,
+              blockId: candidate.blockId,
+              teacherId: homeroomTeacher.id,
+            });
+          }
         }
       }
     }
@@ -2765,7 +2891,10 @@ export function diagnoseMissingScheduleHours(
           );
           if (!recommendedFix) {
             suggestions.push(
-              "Usa Reorganizar para dejar Consejo de curso y Orientación seguidas (sin recreo ni almuerzo en medio) o en días separados de las clases regulares del Profesor Jefe."
+              getEffectiveSchedulingRules(data.schedulingRules)
+                .allowHomeroomMorningRegularAfternoonJefatura
+                ? "Usa Reorganizar para separar en días distintos o dejar la asignatura del Profesor Jefe en la mañana y Consejo de curso/Orientación en la tarde."
+                : "Usa Reorganizar para dejar Consejo de curso y Orientación seguidas (sin recreo ni almuerzo en medio) o en días separados de las clases regulares del Profesor Jefe."
             );
           }
           break;
@@ -2992,8 +3121,16 @@ export function analyzeSchedulingRuleImpacts(
     {
       key: "homeroomDaySeparation",
       title: "Separación diaria Profesor Jefe",
-      description:
-        "Impide que el Profesor Jefe dicte su asignatura regular el mismo día de Consejo de curso u Orientación.",
+      description: [
+        rules.allowHomeroomMorningRegularAfternoonJefatura
+          ? "Prioriza días distintos entre la asignatura regular del Profesor Jefe y Consejo de curso/Orientación; como respaldo permite asignatura en la mañana y jefatura en la tarde."
+          : "Impide que el Profesor Jefe dicte su asignatura regular el mismo día de Consejo de curso u Orientación.",
+        rules.allowHomeroomSameDayWhenMultiSubjectTP
+          ? "En 3º y 4º Medio (especialidades) se permite el mismo día si el Profesor Jefe dicta 2 o más asignaturas a su curso."
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" "),
       category: "jefatura",
       enabled: rules.enforceHomeroomDaySeparation,
     },
@@ -3621,23 +3758,112 @@ export function autoGenerateSchedule(
     "viernes",
   ];
 
+  const effectiveRules = getEffectiveSchedulingRules(data.schedulingRules);
+  const homeroomTeacherByCourse = new Map<string, Teacher>();
+  for (const t of data.teachers) {
+    if (t.homeroomCourseId) homeroomTeacherByCourse.set(t.homeroomCourseId, t);
+  }
+  const courseByIdForScore = new Map(data.courses.map((c) => [c.id, c]));
+  const subjectByIdForScore = new Map(data.subjects.map((s) => [s.id, s]));
+
+  const countHomeroomSameDayPairs = (entries: ScheduleEntry[]): number => {
+    const byCourseDay = new Map<
+      string,
+      { hasRegular: boolean; hasJefatura: boolean }
+    >();
+    const scoreData = {
+      subjects: data.subjects,
+      requirements: data.requirements,
+      entries,
+    };
+    for (const e of entries) {
+      const hr = homeroomTeacherByCourse.get(e.courseId);
+      if (!hr) continue;
+      if (
+        effectiveRules.allowHomeroomSameDayWhenMultiSubjectTP &&
+        isHomeroomMultiSubjectSpecialtyExempt(
+          scoreData,
+          courseByIdForScore.get(e.courseId),
+          hr
+        )
+      ) {
+        continue;
+      }
+      const subj = subjectByIdForScore.get(e.subjectId);
+      const isJef = isJefaturaSubject(subj);
+      if (!isJef && e.teacherId !== hr.id) continue;
+      const key = `${e.courseId}|${e.day}`;
+      let st = byCourseDay.get(key);
+      if (!st) {
+        st = { hasRegular: false, hasJefatura: false };
+        byCourseDay.set(key, st);
+      }
+      if (isJef) st.hasJefatura = true;
+      else st.hasRegular = true;
+    }
+    let count = 0;
+    for (const st of byCourseDay.values()) {
+      if (st.hasRegular && st.hasJefatura) count++;
+    }
+    return count;
+  };
+
   const isBetterResult = (
     candidate: { unplacedCount: number; entries: ScheduleEntry[] },
     baseline: { unplacedCount: number; entries: ScheduleEntry[] }
-  ): boolean =>
-    candidate.unplacedCount < baseline.unplacedCount ||
-    (candidate.unplacedCount === baseline.unplacedCount &&
-      candidate.entries.length > baseline.entries.length);
+  ): boolean => {
+    if (candidate.unplacedCount !== baseline.unplacedCount) {
+      return candidate.unplacedCount < baseline.unplacedCount;
+    }
+    if (candidate.entries.length !== baseline.entries.length) {
+      return candidate.entries.length > baseline.entries.length;
+    }
+    return (
+      countHomeroomSameDayPairs(candidate.entries) <
+      countHomeroomSameDayPairs(baseline.entries)
+    );
+  };
 
   const formatOutput = (
     winner: { unplacedCount: number; entries: ScheduleEntry[] },
     totalAttempts: number
-  ) => ({
-    entries: winner.entries,
-    unplacedCount: winner.unplacedCount,
-    placedCount: Math.max(0, winner.entries.length - initialLockedIds.size),
-    attempts: totalAttempts,
-  });
+  ) => {
+    let finalWinner = winner;
+    let finalAttempts = totalAttempts;
+    if (
+      finalWinner.unplacedCount === 0 &&
+      maxAttempts > 1 &&
+      effectiveRules.enforceHomeroomDaySeparation &&
+      effectiveRules.allowHomeroomMorningRegularAfternoonJefatura &&
+      countHomeroomSameDayPairs(finalWinner.entries) > 0
+    ) {
+      const remainingMs = Math.max(80, Math.min(250, deadlineMs - Date.now()));
+      const strictCandidate = autoGenerateSchedule(
+        {
+          ...data,
+          schedulingRules: {
+            ...effectiveRules,
+            allowHomeroomMorningRegularAfternoonJefatura: false,
+          },
+        },
+        {
+          keepExisting,
+          maxAttempts: Math.min(maxAttempts, 12),
+          timeBudgetMs: remainingMs,
+        }
+      );
+      finalAttempts += strictCandidate.attempts ?? 0;
+      if (isBetterResult(strictCandidate, finalWinner)) {
+        finalWinner = strictCandidate;
+      }
+    }
+    return {
+      entries: finalWinner.entries,
+      unplacedCount: finalWinner.unplacedCount,
+      placedCount: Math.max(0, finalWinner.entries.length - initialLockedIds.size),
+      attempts: finalAttempts,
+    };
+  };
 
   // Attempt 1: Standard priority & default weekday order
   const first = runSingleSchedulePass(data, {
@@ -4427,6 +4653,77 @@ function runSingleSchedulePass(
     });
   };
 
+  const homeroomTeacherByCourseId = new Map<string, Teacher>();
+  for (const t of data.teachers) {
+    if (t.homeroomCourseId) {
+      homeroomTeacherByCourseId.set(t.homeroomCourseId, t);
+    }
+  }
+  const courseByIdMap = new Map(data.courses.map((c) => [c.id, c]));
+  const subjectByIdMap = new Map(data.subjects.map((s) => [s.id, s]));
+  const wouldPairHomeroomSameDay = (
+    task: (typeof tasks)[number],
+    day: DayOfWeek
+  ): boolean => {
+    const hr = homeroomTeacherByCourseId.get(task.courseId);
+    if (!hr) return false;
+    if (
+      rules.allowHomeroomSameDayWhenMultiSubjectTP &&
+      isHomeroomMultiSubjectSpecialtyExempt(
+        {
+          subjects: data.subjects,
+          requirements: data.requirements,
+          entries: workingEntries,
+        },
+        courseByIdMap.get(task.courseId),
+        hr
+      )
+    ) {
+      return false;
+    }
+    if (task.isJefatura) {
+      return workingEntries.some(
+        (e) =>
+          e.courseId === task.courseId &&
+          e.day === day &&
+          e.teacherId === hr.id &&
+          !isJefaturaSubject(subjectByIdMap.get(e.subjectId))
+      );
+    }
+    if (task.teacherId === hr.id) {
+      return workingEntries.some(
+        (e) =>
+          e.courseId === task.courseId &&
+          e.day === day &&
+          isJefaturaSubject(subjectByIdMap.get(e.subjectId))
+      );
+    }
+    return false;
+  };
+  const preferSeparateHomeroomDays = (
+    task: (typeof tasks)[number],
+    candidateDays: DayOfWeek[]
+  ): DayOfWeek[] => {
+    if (
+      !rules.enforceHomeroomDaySeparation ||
+      !rules.allowHomeroomMorningRegularAfternoonJefatura
+    ) {
+      return candidateDays;
+    }
+    const separate: DayOfWeek[] = [];
+    const sameDayFallback: DayOfWeek[] = [];
+    for (const d of candidateDays) {
+      if (wouldPairHomeroomSameDay(task, d)) {
+        sameDayFallback.push(d);
+      } else {
+        separate.push(d);
+      }
+    }
+    return sameDayFallback.length > 0 && separate.length > 0
+      ? [...separate, ...sameDayFallback]
+      : candidateDays;
+  };
+
   for (const task of tasks) {
     // Handle 4-hour consecutive pairs (2x2h) AND 2-hour consecutive pairs when school uses 1-hour blocks only (2x1h)
     const isOneHourPairTask =
@@ -4466,7 +4763,8 @@ function runSingleSchedulePass(
       });
 
       const tryPlacePair = (afternoonOnly: boolean): boolean => {
-        for (const day of rankedDays) {
+        const orderedDays = preferSeparateHomeroomDays(task, rankedDays);
+        for (const day of orderedDays) {
           const pairs = getConsecutiveClassBlockPairsForDay(
             data.blocks,
             day,
@@ -4764,7 +5062,8 @@ function runSingleSchedulePass(
       candidateDays: DayOfWeek[],
       blockFilter?: (block: TimeBlock, day: DayOfWeek) => boolean
     ): boolean => {
-      for (const day of candidateDays) {
+      const orderedDays = preferSeparateHomeroomDays(task, candidateDays);
+      for (const day of orderedDays) {
         const orderedBlocks = task.isJefatura
           ? [...eligibleBlocks].reverse()
           : eligibleBlocks;

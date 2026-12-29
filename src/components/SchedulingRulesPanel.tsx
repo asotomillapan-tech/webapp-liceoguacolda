@@ -291,6 +291,45 @@ export function SchedulingRulesPanel({
                 </div>
               )}
 
+              {impact.key === "homeroomDaySeparation" && impact.enabled && (
+                <div className="pt-1.5 border-t border-black/8 flex flex-col gap-1.5 text-[11px] text-[#374151]">
+                  <label className="inline-flex items-start gap-1.5 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rules.allowHomeroomSameDayWhenMultiSubjectTP}
+                      onChange={(e) =>
+                        onChangeRules({
+                          ...rules,
+                          allowHomeroomSameDayWhenMultiSubjectTP:
+                            e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 h-3.5 w-3.5 accent-[#0E4D64] rounded shrink-0"
+                    />
+                    <span>
+                      Permitir en 3º y 4º Medio (especialidades) cuando el Profesor Jefe imparte 2 o más asignaturas al mismo curso
+                    </span>
+                  </label>
+                  <label className="inline-flex items-start gap-1.5 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rules.allowHomeroomMorningRegularAfternoonJefatura}
+                      onChange={(e) =>
+                        onChangeRules({
+                          ...rules,
+                          allowHomeroomMorningRegularAfternoonJefatura:
+                            e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 h-3.5 w-3.5 accent-[#0E4D64] rounded shrink-0"
+                    />
+                    <span>
+                      Permitir como respaldo: asignatura en la mañana y Consejo/Orientación en la tarde
+                    </span>
+                  </label>
+                </div>
+              )}
+
               {impact.key === "jefaturaPairRule" && (
                 <div className="pt-1.5 border-t border-black/8 flex flex-wrap items-center gap-2 text-[11px] text-[#374151]">
                   <label className="flex flex-wrap items-center gap-1.5 font-medium w-full">

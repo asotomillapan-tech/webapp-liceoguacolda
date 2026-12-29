@@ -67,6 +67,7 @@ export function getAuthToken(): string | null {
 
 export function getAuthHeaders(extra?: HeadersInit): HeadersInit {
   const headers: Record<string, string> = {
+    Accept: "application/json",
     "Content-Type": "application/json",
   };
   if (inMemoryToken) {
@@ -86,6 +87,70 @@ export function getAuthHeaders(extra?: HeadersInit): HeadersInit {
   return headers;
 }
 
+export function extractApiErrorMessage(
+  body: unknown,
+  status: number,
+  fallback?: string
+): string {
+  const defaultMsg =
+    fallback || `Error ${status} al comunicarse con el servidor.`;
+
+  if (typeof body === "string") {
+    const trimmed = body.trim();
+    return trimmed || defaultMsg;
+  }
+
+  if (!body || typeof body !== "object") {
+    return defaultMsg;
+  }
+
+  const record = body as Record<string, unknown>;
+  const rawError = record.error;
+
+  if (typeof rawError === "string" && rawError.trim()) {
+    return rawError.trim();
+  }
+
+  if (rawError && typeof rawError === "object") {
+    const errObj = rawError as Record<string, unknown>;
+    const code =
+      typeof errObj.code === "string" || typeof errObj.code === "number"
+        ? String(errObj.code).trim()
+        : "";
+    const msg =
+      typeof errObj.message === "string" ? errObj.message.trim() : "";
+
+    if (
+      /FUNCTION_INVOCATION_FAILED|MIDDLEWARE_INVOCATION_FAILED/i.test(code) ||
+      status === 500 ||
+      code === "500"
+    ) {
+      return "Error interno en el servidor de la API (500). Verifica las variables de entorno (TURSO_DATABASE_URL, TURSO_AUTH_TOKEN) y el despliegue en Vercel.";
+    }
+    if (/FUNCTION_INVOCATION_TIMEOUT/i.test(code) || status === 504) {
+      return "El servidor tardó demasiado en responder (504). Intenta nuevamente en unos segundos.";
+    }
+    if (/NOT_FOUND/i.test(code) || status === 404) {
+      return "No se encontró la ruta del servidor (/api). Verifica el despliegue de las funciones API.";
+    }
+    if (status === 403 || code === "403") {
+      return "Acceso denegado por el servidor o el despliegue (403). Recarga la página o revisa los permisos de acceso del sitio.";
+    }
+    if (msg && msg !== "[object Object]") {
+      return code ? `${msg} (${code})` : msg;
+    }
+    if (code) {
+      return `Error del servidor (${code}). Intenta nuevamente o revisa la configuración del despliegue.`;
+    }
+  }
+
+  if (typeof record.message === "string" && record.message.trim()) {
+    return record.message.trim();
+  }
+
+  return defaultMsg;
+}
+
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   const contentType = res.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) {
@@ -103,9 +168,9 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
       `El servidor respondió en un formato inesperado (${res.status}). Verifica el despliegue de las rutas /api y las variables de entorno.`
     );
   }
-  const body = (await res.json().catch(() => ({}))) as { error?: string } & T;
+  const body = (await res.json().catch(() => ({}))) as { error?: unknown } & T;
   if (!res.ok) {
-    throw new Error(body.error || `Error ${res.status} al comunicarse con el servidor.`);
+    throw new Error(extractApiErrorMessage(body, res.status));
   }
   return body;
 }
@@ -130,7 +195,10 @@ export async function bootstrapAdmin(input: {
   const res = await fetch("/api/auth/bootstrap-admin", {
     method: "POST",
     credentials: "include",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify(input),
   });
   return parseJsonOrThrow(res);
@@ -144,7 +212,10 @@ export async function loginWithPassword(input: {
   const res = await fetch("/api/auth/login", {
     method: "POST",
     credentials: "include",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify(input),
   });
   return parseJsonOrThrow(res);
@@ -158,6 +229,9 @@ export async function restoreRememberedSession(): Promise<{
   const res = await fetch("/api/auth/session", {
     cache: "no-store",
     credentials: "include",
+    headers: {
+      Accept: "application/json",
+    },
   });
   if (!res.ok) return { authenticated: false };
   return parseJsonOrThrow(res);

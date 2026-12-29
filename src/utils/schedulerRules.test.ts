@@ -167,52 +167,148 @@ test("blocks Profesor Jefe having Consejo de curso or Orientación (1º-2º) on 
     },
   ];
 
-  // Direction 1: Adding Consejo de curso or Orientación on Lunes when Prof. Jefe teaches Lenguaje on Lunes
-  const v1 = validateAssignment(data, {
+  // Default rules allow morning regular subject + afternoon Consejo de curso / Orientación (b5 is after lunch alm)
+  const v1Flex = validateAssignment(data, {
     courseId: "1A",
     day: "lunes",
-    blockId: "b4",
+    blockId: "b5",
+    subjectId: "sub-ccu",
+    teacherId: "t-len-1",
+  });
+  assert.equal(
+    v1Flex.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    false,
+    "Should allow afternoon Consejo de curso when homeroom teacher teaches regular subject in the morning"
+  );
+
+  const v1OriFlex = validateAssignment(data, {
+    courseId: "1A",
+    day: "lunes",
+    blockId: "b5",
+    subjectId: "sub-ori",
+    teacherId: "t-len-1",
+  });
+  assert.equal(
+    v1OriFlex.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    false,
+    "Should allow afternoon Orientación when homeroom teacher teaches regular subject in the morning"
+  );
+
+  // Same half-day (both morning) is still blocked under default rules
+  const v1SameMorning = validateAssignment(data, {
+    courseId: "1A",
+    day: "lunes",
+    blockId: "b2",
     subjectId: "sub-ccu",
     teacherId: "t-len-1",
   });
   assert.ok(
-    v1.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
-    "Should reject Consejo de curso on same day homeroom teacher teaches their subject"
+    v1SameMorning.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    "Should reject Consejo de curso in the morning when homeroom teacher teaches regular subject in the morning"
   );
 
-  const v1Ori = validateAssignment(data, {
+  // Strict mode (flexibility disabled) rejects morning regular + afternoon Consejo/Orientación
+  const strictData = {
+    ...data,
+    schedulingRules: {
+      ...DEFAULT_SCHEDULING_RULES,
+      allowHomeroomMorningRegularAfternoonJefatura: false,
+    },
+  };
+  const v1Strict = validateAssignment(strictData, {
     courseId: "1A",
     day: "lunes",
-    blockId: "b4",
+    blockId: "b5",
+    subjectId: "sub-ccu",
+    teacherId: "t-len-1",
+  });
+  assert.ok(
+    v1Strict.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    "Strict mode should reject Consejo de curso on same day homeroom teacher teaches their subject"
+  );
+
+  const v1OriStrict = validateAssignment(strictData, {
+    courseId: "1A",
+    day: "lunes",
+    blockId: "b5",
     subjectId: "sub-ori",
     teacherId: "t-len-1",
   });
   assert.ok(
-    v1Ori.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
-    "Should reject Orientación on same day homeroom teacher teaches their subject"
+    v1OriStrict.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    "Strict mode should reject Orientación on same day homeroom teacher teaches their subject"
   );
 
-  // Direction 2: Orientación exists on Martes -> homeroom teacher tries to teach Lenguaje on Martes
+  // Direction 2: Orientación exists on Martes afternoon (b5 is after lunch alm)
   data.entries = [
     {
       id: "e-ori-tue",
       courseId: "1A",
       day: "martes",
-      blockId: "b4",
+      blockId: "b5",
       subjectId: "sub-ori",
       teacherId: "t-len-1",
     },
   ];
-  const v2 = validateAssignment(data, {
+  // Regular subject in morning (b1) is allowed under default flexibility
+  const v2MorningOk = validateAssignment(data, {
     courseId: "1A",
     day: "martes",
     blockId: "b1",
     subjectId: "sub-len",
     teacherId: "t-len-1",
   });
+  assert.equal(
+    v2MorningOk.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    false,
+    "Should allow homeroom teacher teaching regular subject in morning on same day as afternoon Orientación"
+  );
+  // Reversed order (Orientación in morning b1 + regular subject in afternoon b5) is blocked
+  const v2AfternoonBlocked = validateAssignment(
+    {
+      ...data,
+      entries: [
+        {
+          id: "e-ori-tue-am",
+          courseId: "1A",
+          day: "martes",
+          blockId: "b1",
+          subjectId: "sub-ori",
+          teacherId: "t-len-1",
+        },
+      ],
+    },
+    {
+      courseId: "1A",
+      day: "martes",
+      blockId: "b5",
+      subjectId: "sub-len",
+      teacherId: "t-len-1",
+    }
+  );
   assert.ok(
-    v2.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
-    "Should reject homeroom teacher teaching regular subject on same day as Orientación"
+    v2AfternoonBlocked.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    "Should reject reversed order: Orientación in morning and regular subject in afternoon"
+  );
+  const v2Strict = validateAssignment(
+    {
+      ...data,
+      schedulingRules: {
+        ...DEFAULT_SCHEDULING_RULES,
+        allowHomeroomMorningRegularAfternoonJefatura: false,
+      },
+    },
+    {
+      courseId: "1A",
+      day: "martes",
+      blockId: "b1",
+      subjectId: "sub-len",
+      teacherId: "t-len-1",
+    }
+  );
+  assert.ok(
+    v2Strict.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    "Strict mode should reject homeroom teacher teaching regular subject on same day as Orientación"
   );
 });
 
@@ -230,16 +326,42 @@ test("blocks Profesor Jefe having Consejo de curso (3º-4º) on same day as TP m
     },
   ];
 
-  const conflict = validateAssignment(data, {
+  // Default rules allow same-day Consejo de curso for 3º/4º Medio specialty Profesor Jefe
+  // who teaches 2+ regular subjects to their course (even in the same morning!)
+  const allowedMultiSubjectMorning = validateAssignment(data, {
     courseId: "3A",
     day: "miercoles",
-    blockId: "b4",
+    blockId: "b3",
     subjectId: "sub-ccu",
     teacherId: "t-gas-1",
   });
+  assert.equal(
+    allowedMultiSubjectMorning.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    false,
+    "Should allow same-day morning Consejo de curso in 3º Medio specialty when Profesor Jefe teaches 2+ subjects to 3A"
+  );
+
+  // Strict mode (both flexibilities disabled) blocks same-day TP + Consejo
+  const conflict = validateAssignment(
+    {
+      ...data,
+      schedulingRules: {
+        ...DEFAULT_SCHEDULING_RULES,
+        allowHomeroomMorningRegularAfternoonJefatura: false,
+        allowHomeroomSameDayWhenMultiSubjectTP: false,
+      },
+    },
+    {
+      courseId: "3A",
+      day: "miercoles",
+      blockId: "b5",
+      subjectId: "sub-ccu",
+      teacherId: "t-gas-1",
+    }
+  );
   assert.ok(
     conflict.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
-    "Should block Consejo de curso for 3º Medio on day homeroom teacher teaches TP subject"
+    "Should block Consejo de curso for 3º Medio on day homeroom teacher teaches TP subject when flexibilities are disabled"
   );
 
   // Orientación is only for 1º-2º Medio
@@ -364,19 +486,48 @@ test("blocks Profesor Jefe of 4ºC (Administración RR.HH.) and 4ºD (Atención 
     },
   ];
 
-  const v4C = validateAssignment(data, {
+  // With default rules: 4ºC & 4ºD specialty homeroom teachers teach 2+ subjects to their course,
+  // so Consejo de curso is allowed on the same day (even in morning b2!)
+  const v4CFlex = validateAssignment(data, {
     courseId: "4C",
     day: "lunes",
-    blockId: "b4",
+    blockId: "b2",
+    subjectId: "sub-ccu",
+    teacherId: "t-adm-1",
+  });
+  assert.equal(v4CFlex.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"), false);
+
+  const v4DFlex = validateAssignment(data, {
+    courseId: "4D",
+    day: "martes",
+    blockId: "b2",
+    subjectId: "sub-ccu",
+    teacherId: "t-par-1",
+  });
+  assert.equal(v4DFlex.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"), false);
+
+  // With strict mode (both flexibilities disabled): blocked
+  const strictData = {
+    ...data,
+    schedulingRules: {
+      ...DEFAULT_SCHEDULING_RULES,
+      allowHomeroomMorningRegularAfternoonJefatura: false,
+      allowHomeroomSameDayWhenMultiSubjectTP: false,
+    },
+  };
+  const v4C = validateAssignment(strictData, {
+    courseId: "4C",
+    day: "lunes",
+    blockId: "b5",
     subjectId: "sub-ccu",
     teacherId: "t-adm-1",
   });
   assert.ok(v4C.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"));
 
-  const v4D = validateAssignment(data, {
+  const v4D = validateAssignment(strictData, {
     courseId: "4D",
     day: "martes",
-    blockId: "b4",
+    blockId: "b5",
     subjectId: "sub-ccu",
     teacherId: "t-par-1",
   });
@@ -2770,11 +2921,256 @@ test("configurable schedulingRules toggle/modify behavior, persist cleanly, and 
       ...DEFAULT_SCHEDULING_RULES,
       maxSameSubjectHoursPerDay: 99,
       preventRecessSplit: false,
+      allowHomeroomMorningRegularAfternoonJefatura: false,
+      allowHomeroomSameDayWhenMultiSubjectTP: false,
     },
   });
   assert.ok(normalized?.schedulingRules);
   assert.equal(normalized!.schedulingRules!.maxSameSubjectHoursPerDay, 4);
   assert.equal(normalized!.schedulingRules!.preventRecessSplit, false);
+  assert.equal(
+    normalized!.schedulingRules!.allowHomeroomMorningRegularAfternoonJefatura,
+    false
+  );
+  assert.equal(
+    normalized!.schedulingRules!.allowHomeroomSameDayWhenMultiSubjectTP,
+    false
+  );
+});
+
+test("3º/4º Medio specialty homeroom rule exempts 2+ regular subjects only, keeping 1-subject TP and 1º/2º Medio protected", () => {
+  const mkDayAv = (ids: string[]) => ({
+    lunes: [...ids],
+    martes: [...ids],
+    miercoles: [...ids],
+    jueves: [...ids],
+    viernes: [...ids],
+  });
+  const blocks = [
+    { id: "h1", label: "1ª", startTime: "08:00", endTime: "08:45", kind: "class" as const, order: 1, pedagogicalHours: 1 },
+    { id: "h2", label: "2ª", startTime: "08:45", endTime: "09:30", kind: "class" as const, order: 2, pedagogicalHours: 1 },
+  ];
+  const subjects = [
+    { id: "sub-m1", name: "Módulo TP 1", code: "TP1", category: "gastronomia_cocina" as const, planTypes: ["gastronomia_cocina" as const], accentColor: "#0E4D64", usesSpecialtyWorkshop: false, consecutiveHours: false },
+    { id: "sub-m2", name: "Módulo TP 2", code: "TP2", category: "gastronomia_cocina" as const, planTypes: ["gastronomia_cocina" as const], accentColor: "#0E4D64", usesSpecialtyWorkshop: false, consecutiveHours: false },
+    { id: "sub-len", name: "Lenguaje", code: "LEN", category: "plan_general" as const, planTypes: ["plan_general" as const], accentColor: "#0E4D64", usesSpecialtyWorkshop: false, consecutiveHours: false },
+    { id: "sub-his", name: "Historia", code: "HIS", category: "plan_general" as const, planTypes: ["plan_general" as const], accentColor: "#0E4D64", usesSpecialtyWorkshop: false, consecutiveHours: false },
+    { id: "sub-ccu", name: "Consejo de curso", code: "CCU", category: "jefatura" as const, planTypes: ["jefatura" as const], jefaturaKind: "consejo_curso" as const, accentColor: "#2563EB", usesSpecialtyWorkshop: false, consecutiveHours: false },
+  ];
+
+  // 1) 3º Medio specialty Profesor Jefe with ONLY 1 regular subject -> still blocked on same morning
+  const singleSubjectTpData = {
+    institutionName: "Test School",
+    commune: "Test",
+    academicYear: 2026,
+    blocks,
+    courses: [
+      { id: "3A", name: "3º Medio A", grade: 3 as const, section: "A", specialty: "gastronomia_cocina" as const, room: "Sala 3A", accentColor: "#0E4D64" },
+    ],
+    subjects,
+    teachers: [
+      {
+        id: "t-tp",
+        name: "Prof. TP",
+        email: "tp@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-m1", "sub-m2", "sub-ccu"],
+        courseIds: ["3A"],
+        homeroomCourseId: "3A",
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 20,
+        availability: mkDayAv(["h1", "h2"]),
+      },
+    ],
+    requirements: [
+      { courseId: "3A", subjectId: "sub-m1", weeklyHours: 2, preferredTeacherId: "t-tp" },
+      { courseId: "3A", subjectId: "sub-ccu", weeklyHours: 1, preferredTeacherId: "t-tp" },
+    ],
+    entries: [
+      { id: "e-m1", courseId: "3A", day: "lunes" as const, blockId: "h1", subjectId: "sub-m1", teacherId: "t-tp" },
+    ],
+  };
+  const singleTpViol = validateAssignment(singleSubjectTpData, {
+    courseId: "3A",
+    day: "lunes",
+    blockId: "h2",
+    subjectId: "sub-ccu",
+    teacherId: "t-tp",
+  });
+  assert.ok(
+    singleTpViol.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    "3º Medio Profesor Jefe with only 1 regular subject must still trigger HOMEROOM_CONSEJO_CONFLICT on same morning"
+  );
+
+  // 2) Same 3º Medio Profesor Jefe now teaching 2 regular subjects to 3A -> ALLOWED same day!
+  const multiSubjectTpData = {
+    ...singleSubjectTpData,
+    requirements: [
+      ...singleSubjectTpData.requirements,
+      { courseId: "3A", subjectId: "sub-m2", weeklyHours: 2, preferredTeacherId: "t-tp" },
+    ],
+  };
+  const multiTpViol = validateAssignment(multiSubjectTpData, {
+    courseId: "3A",
+    day: "lunes",
+    blockId: "h2",
+    subjectId: "sub-ccu",
+    teacherId: "t-tp",
+  });
+  assert.equal(
+    multiTpViol.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    false,
+    "3º Medio specialty Profesor Jefe with 2+ regular subjects must be allowed Consejo de curso on the same day"
+  );
+
+  // 3) 1º Medio (plan general) Profesor Jefe teaching 2 regular subjects -> NOT exempted by TP rule
+  const firstGradeMultiData = {
+    institutionName: "Test School",
+    commune: "Test",
+    academicYear: 2026,
+    blocks,
+    courses: [
+      { id: "1A", name: "1º Medio A", grade: 1 as const, section: "A", specialty: "plan_general" as const, room: "Sala 1A", accentColor: "#0E4D64" },
+    ],
+    subjects,
+    teachers: [
+      {
+        id: "t-pg",
+        name: "Prof. PG",
+        email: "pg@test.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-len", "sub-his", "sub-ccu"],
+        courseIds: ["1A"],
+        homeroomCourseId: "1A",
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 20,
+        availability: mkDayAv(["h1", "h2"]),
+      },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-len", weeklyHours: 2, preferredTeacherId: "t-pg" },
+      { courseId: "1A", subjectId: "sub-his", weeklyHours: 2, preferredTeacherId: "t-pg" },
+      { courseId: "1A", subjectId: "sub-ccu", weeklyHours: 1, preferredTeacherId: "t-pg" },
+    ],
+    entries: [
+      { id: "e-len", courseId: "1A", day: "lunes" as const, blockId: "h1", subjectId: "sub-len", teacherId: "t-pg" },
+    ],
+  };
+  const pgViol = validateAssignment(firstGradeMultiData, {
+    courseId: "1A",
+    day: "lunes",
+    blockId: "h2",
+    subjectId: "sub-ccu",
+    teacherId: "t-pg",
+  });
+  assert.ok(
+    pgViol.some((v) => v.code === "HOMEROOM_CONSEJO_CONFLICT"),
+    "1º Medio plan general must NOT be exempted by the 3º/4º specialty multi-subject rule"
+  );
+});
+
+test("autoGenerateSchedule prioritizes separate days for Profesor Jefe and falls back to morning-regular + afternoon-jefatura when needed", () => {
+  const mkDayAv = (days: Array<"lunes" | "martes">, ids: string[]) => ({
+    lunes: days.includes("lunes") ? [...ids] : [],
+    martes: days.includes("martes") ? [...ids] : [],
+    miercoles: [],
+    jueves: [],
+    viernes: [],
+  });
+  const baseData = {
+    institutionName: "Test School",
+    commune: "Test",
+    academicYear: 2026,
+    blocks: [
+      { id: "h1", label: "1ª", startTime: "08:00", endTime: "08:45", kind: "class" as const, order: 1, pedagogicalHours: 1 },
+      { id: "alm", label: "Almuerzo", startTime: "12:30", endTime: "13:30", kind: "lunch" as const, order: 2, pedagogicalHours: 0 },
+      { id: "h4", label: "4ª", startTime: "13:30", endTime: "14:15", kind: "class" as const, order: 3, pedagogicalHours: 1 },
+      { id: "h5", label: "5ª", startTime: "14:15", endTime: "15:00", kind: "class" as const, order: 4, pedagogicalHours: 1 },
+    ],
+    courses: [
+      {
+        id: "1A",
+        name: "1º Medio A",
+        grade: 1 as const,
+        section: "A",
+        specialty: "plan_general" as const,
+        room: "Sala 1A",
+        accentColor: "#0E4D64",
+      },
+    ],
+    subjects: [
+      { id: "sub-len", name: "Lenguaje", code: "LEN", category: "plan_general" as const, planTypes: ["plan_general" as const], accentColor: "#0E4D64", usesSpecialtyWorkshop: false, consecutiveHours: false },
+      { id: "sub-ccu", name: "Consejo de curso", code: "CCU", category: "jefatura" as const, planTypes: ["jefatura" as const], jefaturaKind: "consejo_curso" as const, accentColor: "#2563EB", usesSpecialtyWorkshop: false, consecutiveHours: false },
+      { id: "sub-ori", name: "Orientación", code: "ORI", category: "jefatura" as const, planTypes: ["jefatura" as const], jefaturaKind: "orientacion" as const, accentColor: "#059669", usesSpecialtyWorkshop: false, consecutiveHours: false },
+    ],
+    requirements: [
+      { courseId: "1A", subjectId: "sub-len", weeklyHours: 1, preferredTeacherId: "t-hr" },
+      { courseId: "1A", subjectId: "sub-ccu", weeklyHours: 1, preferredTeacherId: "t-hr" },
+      { courseId: "1A", subjectId: "sub-ori", weeklyHours: 1, preferredTeacherId: "t-hr" },
+    ],
+    entries: [],
+  };
+
+  // Case 1: Both lunes and martes available -> must separate regular Lenguaje from Consejo/Orientación
+  const twoDaysResult = autoGenerateSchedule(
+    {
+      ...baseData,
+      teachers: [
+        {
+          id: "t-hr",
+          name: "Prof. Jefe",
+          email: "jefe@test.cl",
+          role: "asignatura",
+          subjectIds: ["sub-len", "sub-ccu", "sub-ori"],
+          courseIds: ["1A"],
+          homeroomCourseId: "1A",
+          chronologicalHours: 44,
+          maxWeeklyBlocks: 20,
+          availability: mkDayAv(["lunes", "martes"], ["h1", "h4", "h5"]),
+        },
+      ],
+    },
+    { keepExisting: false, maxAttempts: 12, timeBudgetMs: 1000 }
+  );
+  assert.equal(twoDaysResult.unplacedCount, 0);
+  const lenEntry1 = twoDaysResult.entries.find((e) => e.subjectId === "sub-len")!;
+  const jefEntries1 = twoDaysResult.entries.filter((e) => e.subjectId !== "sub-len");
+  assert.ok(
+    jefEntries1.every((e) => e.day !== lenEntry1.day),
+    "Should prioritize putting regular subject and Consejo/Orientación on separate days when possible"
+  );
+
+  // Case 2: Only lunes available -> falls back to morning regular (h1) + afternoon Consejo & Orientación (h4, h5)
+  const oneDayResult = autoGenerateSchedule(
+    {
+      ...baseData,
+      teachers: [
+        {
+          id: "t-hr",
+          name: "Prof. Jefe",
+          email: "jefe@test.cl",
+          role: "asignatura",
+          subjectIds: ["sub-len", "sub-ccu", "sub-ori"],
+          courseIds: ["1A"],
+          homeroomCourseId: "1A",
+          chronologicalHours: 44,
+          maxWeeklyBlocks: 20,
+          availability: mkDayAv(["lunes"], ["h1", "h4", "h5"]),
+        },
+      ],
+    },
+    { keepExisting: false, maxAttempts: 12, timeBudgetMs: 1000 }
+  );
+  assert.equal(oneDayResult.unplacedCount, 0);
+  const lenEntry2 = oneDayResult.entries.find((e) => e.subjectId === "sub-len")!;
+  const ccuEntry2 = oneDayResult.entries.find((e) => e.subjectId === "sub-ccu")!;
+  const oriEntry2 = oneDayResult.entries.find((e) => e.subjectId === "sub-ori")!;
+  assert.equal(lenEntry2.blockId, "h1", "Regular subject must go in morning block");
+  assert.ok(
+    (ccuEntry2.blockId === "h4" || ccuEntry2.blockId === "h5") &&
+      (oriEntry2.blockId === "h4" || oriEntry2.blockId === "h5"),
+    "Consejo de curso and Orientación must go in afternoon blocks"
+  );
 });
 
 test("diagnoseMissingScheduleHours finds a verified conflict-free swap inside a 100%-full other course for teacher clashes", () => {

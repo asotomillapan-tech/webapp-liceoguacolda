@@ -24,7 +24,7 @@ import {
   SchoolData,
 } from "../types/schedule";
 import { LocalSnapshot } from "../utils/storage";
-import { getAuthHeaders } from "../utils/api";
+import { extractApiErrorMessage, getAuthHeaders } from "../utils/api";
 import {
   getClassBlocks,
   getCourseCoverageStats,
@@ -280,7 +280,13 @@ export function AuditReportsView({
       }
       const json = await response.json();
       if (!response.ok) {
-        throw new Error(json.error || "Error al ejecutar la evaluación.");
+        throw new Error(
+          extractApiErrorMessage(
+            json,
+            response.status,
+            "Error al ejecutar la evaluación."
+          )
+        );
       }
       setEvalResult(json as ScheduleDecisionEvaluation);
     } catch (err: unknown) {
@@ -346,7 +352,13 @@ export function AuditReportsView({
       }
       const json = await response.json();
       if (!response.ok) {
-        throw new Error(json.error || "Error al clasificar la solicitud.");
+        throw new Error(
+          extractApiErrorMessage(
+            json,
+            response.status,
+            "Error al clasificar la solicitud."
+          )
+        );
       }
       setReqResult(json as ScheduleDecisionEvaluation);
     } catch (err: unknown) {
