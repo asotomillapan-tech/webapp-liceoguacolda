@@ -2755,18 +2755,22 @@ test("diagnoseMissingScheduleHours produces verified conflict-free one-click fix
     ],
   };
 
-  // Case 1: t-mat is only available Monday h1 (occupied in 1B). Safe availability unlock must apply with 0 errors.
+  // Case 1: t-mat is only available Monday h1 (occupied in 1B). Teacher availability MUST ONLY be
+  // edited from Gestión, so diagnostics must NEVER propose changing availability as a fix or suggestion.
   const diags1 = diagnoseMissingScheduleHours(baseData);
   const mat1A = diags1.find((d) => d.courseId === "1A" && d.subjectId === "sub-mat");
   assert.ok(mat1A, "Expected missing hour diagnosis for 1A Matemática");
-  assert.ok(mat1A.recommendedFix, "Expected a verified conflict-free recommendedFix");
-  assert.equal(mat1A.recommendedFix!.kind, "grant_availability_and_place");
+  assert.equal(
+    mat1A.recommendedFix,
+    undefined,
+    "Must NEVER suggest an automatic fix that modifies teacher availability"
+  );
+  assert.ok(
+    mat1A.suggestions.every((s) => !/disponibilidad/i.test(s)),
+    `Suggestions must not propose modifying teacher availability, got: ${mat1A.suggestions.join(" | ")}`
+  );
 
-  const after1 = applyMissingHourFix(baseData, mat1A.recommendedFix!);
-  assert.equal(validateFullSchedule(after1).filter((v) => v.severity === "error").length, 0);
-  assert.equal(diagnoseMissingScheduleHours(after1).length, 0);
-
-  // Case 2: t-mat is available Monday h1 & h2, and 1B occupies h1 while 1A has another class at h2 => relocate_and_place resolves clash with 0 errors.
+  // Case 2: t-mat is available Monday h1 & h2, and 1B occupies h1 while 1A has another class at h2 => relocate_and_place resolves clash with 0 errors and never touches teacher availability.
   const clashData = {
     ...baseData,
     teachers: baseData.teachers.map((t) =>
@@ -2795,6 +2799,11 @@ test("diagnoseMissingScheduleHours produces verified conflict-free one-click fix
   const after2 = applyMissingHourFix(clashData, matClash!.recommendedFix!);
   assert.equal(validateFullSchedule(after2).filter((v) => v.severity === "error").length, 0);
   assert.equal(diagnoseMissingScheduleHours(after2).length, 0);
+  assert.deepEqual(
+    after2.teachers.map((t) => t.availability),
+    clashData.teachers.map((t) => t.availability),
+    "applyMissingHourFix must never mutate teacher availability"
+  );
 
   // Case 3: When teacher is already at MINEDUC max capacity, do NOT recommend unlocking availability.
   const cappedData = {
@@ -2814,6 +2823,80 @@ test("diagnoseMissingScheduleHours produces verified conflict-free one-click fix
   assert.ok(
     matCapped!.suggestions.some((s) => /tope|otro docente/i.test(s)),
     `Expected capacity-aware suggestion, got: ${matCapped!.suggestions.join(" | ")}`
+  );
+  assert.ok(
+    matCapped!.suggestions.every((s) => !/disponibilidad/i.test(s)),
+    `Capacity suggestions must not mention availability, got: ${matCapped!.suggestions.join(" | ")}`
+  );
+
+  // Case 4: Dual-division secondary teacher unavailable must never suggest modifying availability.
+  const dualData = {
+    ...baseData,
+    subjects: [
+      ...baseData.subjects,
+      {
+        id: "sub-art",
+        name: "Artes Visuales / Música",
+        code: "ART",
+        planTypes: ["plan_general" as const],
+        accentColor: "#DB2777",
+        dualDivision: true,
+        divisionLabels: ["Artes Visuales", "Música"] as [string, string],
+      },
+    ],
+    teachers: [
+      ...baseData.teachers,
+      {
+        id: "t-vis",
+        name: "Prof. Artes",
+        email: "vis@t.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-art"],
+        subjectDivisions: { "sub-art": 0 as const },
+        courseIds: ["1A"],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 30,
+        availability: fullAvail,
+      },
+      {
+        id: "t-mus",
+        name: "Prof. Música",
+        email: "mus@t.cl",
+        role: "asignatura" as const,
+        subjectIds: ["sub-art"],
+        subjectDivisions: { "sub-art": 1 as const },
+        courseIds: ["1A"],
+        homeroomCourseId: null,
+        chronologicalHours: 44,
+        maxWeeklyBlocks: 30,
+        availability: {
+          lunes: [],
+          martes: [],
+          miercoles: [],
+          jueves: [],
+          viernes: [],
+        },
+      },
+    ],
+    requirements: [
+      {
+        courseId: "1A",
+        subjectId: "sub-art",
+        weeklyHours: 1,
+        preferredTeacherId: "t-vis",
+        secondaryTeacherId: "t-mus",
+      },
+    ],
+    entries: [],
+  };
+  const diags4 = diagnoseMissingScheduleHours(dualData);
+  const artDiag = diags4.find((d) => d.courseId === "1A" && d.subjectId === "sub-art");
+  assert.ok(artDiag, "Expected missing hour diagnosis for dual-division Artes");
+  assert.equal(artDiag.recommendedFix, undefined, "Must never suggest modifying secondary teacher availability");
+  assert.ok(
+    artDiag.suggestions.every((s) => !/disponibilidad/i.test(s)),
+    `Dual-division suggestions must not mention modifying availability, got: ${artDiag.suggestions.join(" | ")}`
   );
 });
 
